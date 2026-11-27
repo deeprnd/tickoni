@@ -131,9 +131,9 @@ cmd_sanitize_check_tk() {
   # Route zig local cache to build/.zig-cache (defined in just/common.just)
   local _cache_dir
   _cache_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/build/.zig-cache"
-  run_step "zig releasesafe" \
+  run_step "zig sanitize" \
     export ZIG_VERSION=$(zig version)
-    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" compile-tk -Dfd-lib-dir=build/fd-tickoni-fd/lib -Doptimize=ReleaseSafe
+    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib test-unit-tk
 }
 
 # ── Qt Security Checks ────────────────────────────────────────────────────────
