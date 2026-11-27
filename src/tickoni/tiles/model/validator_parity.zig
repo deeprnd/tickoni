@@ -168,9 +168,9 @@ fn m_allowlist_and_over(r: *schema.TkModlRequest) void {
 }
 
 fn c_budget_tight(c: *schema.TkModlConfig) void {
-    // Output limit off; the per-run budget (512) is below the request's 512+1? no:
-    // request is 512, budget 511 -> deny_budget_exhausted.
-    c.hard_max_output_tokens = 0;
+    // Output limit high enough to pass; the per-run budget (511) denies the
+    // request's 512 output tokens.
+    c.hard_max_output_tokens = 999_999;
     c.per_run_token_budget = 511;
 }
 fn c_empty_allowlist(c: *schema.TkModlConfig) void {
@@ -204,8 +204,8 @@ const cases = [_]Case{
     .{ .name = "missing scope outranks limits", .mutate = m_missing_and_over },
     .{ .name = "allowlist outranks output limit", .mutate = m_allowlist_and_over },
     .{ .name = "per-run budget exhausted", .mutate = noMutate, .config = c_budget_tight },
-    .{ .name = "empty allowlist means no restriction", .mutate = m_model_other, .config = c_empty_allowlist },
-    .{ .name = "zero limits mean no enforcement", .mutate = m_output_over, .config = c_zero_limits },
+    .{ .name = "empty allowlist means deny (SEC-19)", .mutate = m_model_other, .config = c_empty_allowlist },
+    .{ .name = "zero limits mean deny (SEC-19)", .mutate = m_output_over, .config = c_zero_limits },
 };
 
 test "C tkmodl governance matches validator.zig for every branch and precedence" {

@@ -43,7 +43,8 @@ extern void tkmodl_set_event_count( uint64_t event_count );
 #define TKMODL_CFG_CONTENT_NO_FIXTURE 7   /* no configured fixture has this key */
 #define TKMODL_CFG_CONTENT_HASH       8   /* content does not hash to the fixture's response_hash */
 #define TKMODL_CFG_CONTENT_BOUND      9   /* empty, over the message bound, or over the store */
-#define TKMODL_CFG_CONTENT_DUPLICATE  10  /* content already installed for this fixture */
+#define TKMODL_CFG_CONTENT_DUPLICATE 10  /* content already installed for this fixture */
+#define TKMODL_CFG_ZERO_LIMIT      11  /* a required limit or allowlist count is zero (configure only) */
 extern int tkmodl_configure( TkModlRuntimeConfig const * cfg );
 
 /* Installs the captured response bytes for the fixture with this key, after

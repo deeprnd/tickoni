@@ -50,6 +50,8 @@ pub const ConfigError = error{
     /// Empty, over the message bound, or over the content store.
     ContentBound,
     ContentDuplicate,
+    /// A required limit or allowlist count is zero (configure only; SEC-19).
+    ZeroLimit,
     Unknown,
 };
 
@@ -115,6 +117,7 @@ pub fn configure(cfg: *const TkModlRuntimeConfig) ConfigError!void {
         4 => error.LiveProviderEnabled,
         5 => error.AllowlistBound,
         6 => error.FixtureBound,
+        11 => error.ZeroLimit,
         7 => error.ContentNoFixture,
         8 => error.ContentHash,
         9 => error.ContentBound,
@@ -189,6 +192,16 @@ fn baseConfig() TkModlRuntimeConfig {
     var cfg = std.mem.zeroes(TkModlRuntimeConfig);
     cfg.magic = config_magic;
     cfg.version = config_version;
+    // SEC-19: all limits must be non-zero (deny-by-default).
+    cfg.hard_max_output_tokens = 1024;
+    cfg.hard_max_context_tokens = 4096;
+    cfg.hard_max_retry_count = 3;
+    cfg.hard_timeout_ms = 30_000;
+    cfg.per_run_token_budget = 2048;
+    // One default model on the allowlist so configure does not reject it.
+    cfg.allowed_model_count = 1;
+    @memset(&cfg.allowed_model_ids[0], 0);
+    cfg.allowed_model_ids[0][0] = 'x';
     return cfg;
 }
 
@@ -264,6 +277,12 @@ test "tkmodl configure — rejects bad magic, bad version, and over-bound tables
     cfg = baseConfig();
     cfg.fixture_count = audit_mod.TKMODL_FIXTURE_CAP + 1;
     try std.testing.expectError(error.FixtureBound, configure(&cfg));
+}
+
+test "tkmodl configure — rejects zero limits (SEC-19)" {
+    var cfg = baseConfig();
+    cfg.hard_max_output_tokens = 0;
+    try std.testing.expectError(error.ZeroLimit, configure(&cfg));
 }
 
 fn goodRequest() ModelRequestMsg {

@@ -55,11 +55,11 @@ pub const TkModlConfig = struct {
     allowed_model_ids: [max_allowed_model_ids][]const u8 = undefined,
     allowed_model_id_count: u8 = 0,
     live_provider_enabled: bool = false,
-    hard_max_context_tokens: u32 = 0,
-    hard_max_output_tokens: u32 = 0,
-    hard_max_retry_count: u8 = 0,
-    hard_timeout_ms: u32 = 0,
-    per_run_token_budget: u32 = 0,
+    hard_max_context_tokens: u32 = 1,
+    hard_max_output_tokens: u32 = 1,
+    hard_max_retry_count: u8 = 1,
+    hard_timeout_ms: u32 = 1,
+    per_run_token_budget: u32 = 1,
     provider_endpoint: [256]u8 = std.mem.zeroes([256]u8),
 };
 

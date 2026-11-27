@@ -162,15 +162,20 @@ pub fn fixtureEntry(i: u64, class: TierClass, shape: Shape, scratch: []u8) tkmod
 }
 
 /// A tkmodl runtime configuration paired with this source: `model_id`
-/// allowlisted, a hard output limit, a live provider disabled, and
-/// `shape.fixtures` captured results of `class`. The captured response bytes
+/// allowlisted, hard limits on all bounded fields, a live provider disabled,
+/// and `shape.fixtures` captured results of `class`. The captured response bytes
 /// themselves are `fillResponse(.., class, i, shape)` for each fixture `i`; they
 /// are replay material kept outside this record.
 pub fn fixtureConfig(class: TierClass, shape: Shape, scratch: []u8) tkmodl.TkModlRuntimeConfig {
     var cfg = std.mem.zeroes(tkmodl.TkModlRuntimeConfig);
     cfg.magic = tkmodl.config_magic;
     cfg.version = tkmodl.config_version;
+    // SEC-19: all limits must be non-zero (deny-by-default).
     cfg.hard_max_output_tokens = hard_max_output_tokens;
+    cfg.hard_max_context_tokens = 4096;
+    cfg.hard_max_retry_count = 3;
+    cfg.hard_timeout_ms = shape.timeout_ms;
+    cfg.per_run_token_budget = 2048;
     cfg.allowed_model_count = 1;
     tkmodl.setField(&cfg.allowed_model_ids[0], model_id) catch unreachable;
     if (class == .embedding) {

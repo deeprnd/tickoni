@@ -219,6 +219,14 @@ tkmodl_configure( TkModlRuntimeConfig const * cfg ) {
     if( cfg->allowed_embedding_model_count > TKMODL_MAX_ALLOWED_MODELS ) return TKMODL_CFG_ALLOWLIST_BOUND;
     if( cfg->allowed_embedding_dimension_count > TKMODL_MAX_EMBEDDING_DIMENSIONS ) return TKMODL_CFG_ALLOWLIST_BOUND;
     if( cfg->fixture_count > TKMODL_FIXTURE_CAP )       return TKMODL_CFG_FIXTURE_BOUND;
+    /* Deny by default (SEC-19): required chat limits and allowlist must be
+       non-zero (misconfiguration — missing configuration resolves to deny).
+       Embedding allowlists are optional (0 = chat-only, no embedding governance). */
+    if( cfg->hard_max_output_tokens==0 || cfg->hard_max_context_tokens==0 ||
+        cfg->hard_timeout_ms==0 || cfg->per_run_token_budget==0 ||
+        cfg->hard_max_retry_count==0 ||
+        cfg->allowed_model_count==0 )
+        return TKMODL_CFG_ZERO_LIMIT;
     tkmodl_config_param      = *cfg;
     tkmodl_config_configured = 1;
     /* A new configuration invalidates any content loaded for the old one. */
@@ -290,9 +298,12 @@ tkmodl_validate_core( TkModlRuntimeConfig const * cfg,
     if( req->actor_role[0]==0 )             { tkmodl_set_scope_dim( scope_dim_out, "actor_role" );             return MODEL_DENY_MISSING_SCOPE; }
     if( req->workflow[0]==0 )               { tkmodl_set_scope_dim( scope_dim_out, "workflow" );               return MODEL_DENY_MISSING_SCOPE; }
 
-    /* Model allowlist.  count == 0 means no restriction. */
+    /* Model allowlist.  For chat requests the count is required non-zero
+       (enforced at configure time).  For embedding requests on a chat-only
+       config (allowed_embedding_model_count==0) this returns deny. */
     ulong n = is_embedding ? cfg->allowed_embedding_model_count : cfg->allowed_model_count;
-    if( n > 0 ) {
+    if( n == 0 ) return MODEL_DENY_MODEL_NOT_ALLOWED;
+    {
         int allowed = 0;
         for( ulong i=0UL; i<n; i++ ) {
             uint8_t const * id = is_embedding ? cfg->allowed_embedding_model_ids[i] : cfg->allowed_model_ids[i];
@@ -301,28 +312,28 @@ tkmodl_validate_core( TkModlRuntimeConfig const * cfg,
         if( !allowed ) return MODEL_DENY_MODEL_NOT_ALLOWED;
     }
 
-    /* Hard limits.  0 means no enforcement. */
-    if( cfg->hard_max_output_tokens > 0 && req->max_output_tokens > cfg->hard_max_output_tokens )
+    /* Hard limits — all non-zero (enforced at configure time). */
+    if( req->max_output_tokens > cfg->hard_max_output_tokens )
         return MODEL_DENY_OUTPUT_LIMIT;
-    if( cfg->hard_max_context_tokens > 0 && req->max_context_tokens > cfg->hard_max_context_tokens )
+    if( req->max_context_tokens > cfg->hard_max_context_tokens )
         return MODEL_DENY_CONTEXT_LIMIT;
-    if( cfg->hard_max_retry_count > 0 && req->retry_limit > cfg->hard_max_retry_count )
+    if( req->retry_limit > cfg->hard_max_retry_count )
         return MODEL_DENY_RETRY_LIMIT;
 
-    /* Hard timeout — the controller, not the producer, owns the deadline ceiling.
-       0 means no enforcement (caller may use the default timeout). */
-    if( cfg->hard_timeout_ms > 0 && req->timeout_ms > cfg->hard_timeout_ms )
+    /* Hard timeout — the controller, not the producer, owns the deadline ceiling. */
+    if( req->timeout_ms > cfg->hard_timeout_ms )
         return MODEL_DENY_TIMEOUT;
 
     /* Per-run budget: a single request cannot exceed the entire run budget. */
-    if( cfg->per_run_token_budget > 0 && req->max_output_tokens > cfg->per_run_token_budget )
+    if( req->max_output_tokens > cfg->per_run_token_budget )
         return MODEL_DENY_BUDGET_EXHAUSTED;
 
-    /* Embedding width: required, and within the instance's allowed set.  Never
-       truncated or padded to fit. */
+    /* Embedding width: required, and within the instance's allowed set.
+       When the instance is chat-only (embedding counts are 0), skip width
+       checks.  Never truncated or padded to fit. */
     if( is_embedding ) {
         if( req->embedding_dimensions==0U ) return MODEL_DENY_EMBEDDING_DIMENSION;
-        if( cfg->allowed_embedding_dimension_count > 0 ) {
+        if( cfg->allowed_embedding_dimension_count > 0U ) {
             int allowed = 0;
             for( ulong i=0UL; i<cfg->allowed_embedding_dimension_count; i++ )
                 if( cfg->allowed_embedding_dimensions[i]==req->embedding_dimensions ) { allowed = 1; break; }

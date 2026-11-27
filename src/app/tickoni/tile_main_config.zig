@@ -147,6 +147,16 @@ fn validModelConfig() c_abi.tkmodl.TkModlRuntimeConfig {
     var cfg = std.mem.zeroes(c_abi.tkmodl.TkModlRuntimeConfig);
     cfg.magic = c_abi.tkmodl.config_magic;
     cfg.version = c_abi.tkmodl.config_version;
+    // SEC-19: all limits must be non-zero (deny-by-default).
+    cfg.hard_max_output_tokens = 1024;
+    cfg.hard_max_context_tokens = 4096;
+    cfg.hard_max_retry_count = 3;
+    cfg.hard_timeout_ms = 30_000;
+    cfg.per_run_token_budget = 2048;
+    // One default model on the allowlist so configure does not reject it.
+    cfg.allowed_model_count = 1;
+    @memset(&cfg.allowed_model_ids[0], 0);
+    cfg.allowed_model_ids[0][0] = 'x';
     return cfg;
 }
 

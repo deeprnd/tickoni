@@ -394,8 +394,9 @@ typedef struct {
    src/app/tickoni/model_instances.zig) and passed to the C tile through
    tkmodl_configure().  This tile is fixture/replay only, so
    live_provider_enabled must be zero: the tile rejects a configuration that
-   enables a live provider.  Zero limits and an empty allowlist keep the
-   validator.zig meaning (no enforcement / no restriction). */
+   enables a live provider.  Chat limits and the chat model allowlist must be
+   non-zero (SEC-19: missing configuration resolves to deny); embedding
+   allowlists are optional (0 = chat-only, no embedding governance). */
 
 #define TKMODL_CONFIG_MAGIC          0x544b4d43u  /* "TKMC" */
 #define TKMODL_CONFIG_VERSION        2
@@ -425,14 +426,14 @@ typedef struct {
     uint16_t  version;                /* 4  - TKMODL_CONFIG_VERSION */
     uint8_t   allowed_model_count;    /* 6  - <= TKMODL_MAX_ALLOWED_MODELS */
     uint8_t   live_provider_enabled;  /* 7  - must be 0 for the fixture/replay tile */
-    uint32_t  hard_max_context_tokens; /* 8  - 0 = no enforcement */
-    uint32_t  hard_max_output_tokens;  /* 12 - 0 = no enforcement */
-    uint32_t  hard_timeout_ms;        /* 16 */
-    uint32_t  per_run_token_budget;   /* 20 - 0 = no enforcement */
-    uint8_t   hard_max_retry_count;   /* 24 - 0 = no enforcement */
+    uint32_t  hard_max_context_tokens; /* 8  - required, non-zero */
+    uint32_t  hard_max_output_tokens;  /* 12 - required, non-zero */
+    uint32_t  hard_timeout_ms;        /* 16 - required, non-zero */
+    uint32_t  per_run_token_budget;   /* 20 - required, non-zero */
+    uint8_t   hard_max_retry_count;   /* 24 - required, non-zero */
     uint8_t   fixture_count;          /* 25 - <= TKMODL_FIXTURE_CAP */
-    uint8_t   allowed_embedding_model_count;     /* 26 - <= TKMODL_MAX_ALLOWED_MODELS; 0 = no restriction */
-    uint8_t   allowed_embedding_dimension_count; /* 27 - <= TKMODL_MAX_EMBEDDING_DIMENSIONS; 0 = no restriction */
+    uint8_t   allowed_embedding_model_count;     /* 26 - <= TKMODL_MAX_ALLOWED_MODELS; 0 = chat-only, no embedding governance */
+    uint8_t   allowed_embedding_dimension_count; /* 27 - <= TKMODL_MAX_EMBEDDING_DIMENSIONS; 0 = chat-only */
     uint8_t   _pad[4];                /* 28 */
     uint8_t   allowed_model_ids[TKMODL_MAX_ALLOWED_MODELS][TKMODL_MODEL_ID_LEN]; /* 32 - chat/completion models */
     TkModlFixtureEntry fixtures[TKMODL_FIXTURE_CAP];
