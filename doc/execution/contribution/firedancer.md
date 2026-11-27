@@ -911,6 +911,36 @@ helper.
 
 ## Memory
 
+### Tickoni Use Of Retained C
+
+When this C substrate is used by Tickoni's process-per-tile production
+runtime, follow Tickoni's [deterministic resource and memory policy](../security.md#deterministic-resource-and-memory-management).
+This does not purport to change upstream Firedancer's coding rules or impose
+Tickoni-specific requirements on unrelated validator paths. For Tickoni,
+CPMI-IOSCO PFMI Principle 17 supplies financial operational-risk rationale;
+ISO/IEC 5055:2021 supplies a software-quality foundation; SEI CERT C/C++
+informs secure memory and boundary practices. JSF AV C++ Rule 206 is the
+specific allocation reference, supported by NASA Power of Ten Rule 3.
+These inform Tickoni's own requirements, not certification or wholesale
+adoption of C++ standards for C code. Bloomberg BDE and TigerStyle remain
+engineering inspirations, not normative references.
+
+For a retained C tile or shared primitive on a Tickoni core path:
+
+- Validate footprint arithmetic, alignment, and configured capacity before
+  startup; fail initialization if provisioning fails.
+- Give workspaces, scratch, joins, and pool slots explicit owners and
+  lifetimes. Quiesce consumers before teardown or reuse.
+- Do not allocate, free, reallocate, or implicitly grow backing memory after
+  tile initialization, including in callbacks, errors, logging, or library
+  calls. Preallocated pool-slot reuse is permitted.
+- Bound loops, recursion, and tile-process stack use; make capacity
+  exhaustion observable through backpressure or explicit rejection, not
+  silent truncation or on-demand heap growth.
+- Test the no-allocation boundary across C and Zig calls, including normal,
+  saturation, malformed-input, and failure paths. Sanitizers complement,
+  but do not replace, allocation-boundary checks.
+
 ### Address Spaces
 
 Do not assume a pointer is globally meaningful.
@@ -2475,6 +2505,9 @@ Before changing a tile or shared primitive, answer:
   all been updated together?
 - Which topology object, workspace, or link owns the new memory?
 - Is capacity fixed at startup?  If not, why not?
+- For a Tickoni core path, have footprint overflow, explicit ownership,
+  process stack and recursion bounds, post-initialization allocations in
+  transitive calls, and observable capacity exhaustion been checked?
 - Is each shared field single-writer, locked, atomically published, or
   protected by sequence validation?
 - Are read-only mappings preserved where possible?

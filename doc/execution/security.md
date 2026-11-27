@@ -36,6 +36,11 @@ bounded queues, stable event hashes, append-only audit records, replay checks,
 observable backpressure, and crash diagnostics. It does not yet grant agents
 tool authority or privileged external actions.
 
+Tickoni's security model draws on CPMI-IOSCO PFMI Principle 17 for operational
+risk in financial infrastructure, ISO/IEC 5055:2021 for software quality, and
+SEI CERT C/C++ for secure-coding practices. These inform Tickoni's own
+requirements; they are not claims of certification or blanket adoption.
+
 ## Secure Coding Guidelines
 
 These are financial-industry-baseline coding rules. They apply to every
@@ -118,55 +123,123 @@ checks a contributor or reviewer can apply line by line.
   explicitly declared before they are reachable. Nothing should become
   callable purely because the underlying function exists.
 
-### Static, Preallocated Memory (Critical-Systems Discipline)
+### Deterministic Resource and Memory Management
 
-Tickoni follows the same discipline Firedancer already applies to the
-ultra-TPS event path, and the same discipline critical/industrial systems
-(avionics, control systems) apply to memory: capacity is a build- or
-config-time property, proven by construction. A memory or stack overflow must
-be impossible by design, not merely unobserved so far in testing.
+Tickoni requires **allocation-free steady-state execution** in its core
+process-per-tile runtime. This is Tickoni's own, language-independent
+engineering requirement for financial infrastructure, covering retained
+Firedancer C code, Zig code, C ABI calls, and dependencies used on these
+paths. Capacity is validated and provisioned at initialization, not grown
+in response to incoming traffic. The goal is bounded memory use,
+predictable resource capacity, explicit ownership, and deterministic,
+observable failure when limits are reached.
+
+#### References And Rationale
+
+| Reference | Role in this policy |
+| --- | --- |
+| CPMI-IOSCO PFMI Principle 17 | Financial-industry rationale for managing operational risk and capacity. |
+| ISO/IEC 5055:2021 | Software quality foundation for assessing implementation risks. |
+| SEI CERT C/C++ | Memory-safety and secure-coding foundation for the C/C++ boundary. |
+| [JSF AV C++ Rule 206](https://www.open-std.org/jtc1/sc22/wg23/docs/s0006.html) | Concrete technical reference for avoiding heap allocation after initialization. |
+| NASA Power of Ten Rule 3 | Supporting rule against dynamic memory allocation after initialization. |
+
+The financial and software-quality references frame the security goal;
+Rule 206 and Rule 3 inform the allocation lifecycle below. Tickoni does
+not adopt these documents wholesale or claim compliance with a C++ coding
+standard. Bloomberg BDE and TigerStyle may inform engineering practice,
+but are not normative references for this policy.
+
+#### Allocation Lifecycle
+
+- **Initialization:** Compute, validate, and provision all required memory
+  before a tile becomes ready. This includes workspaces, queues, scratch
+  buffers, caches, state tables, memory pools, and required dependency state.
+  Fail startup if the configured capacity cannot be provisioned.
+- **Steady state:** Do not allocate, reallocate, or free backing heap memory
+  after initialization, including on slow paths, error paths, and recovery
+  paths within an active core tile. Reuse fixed-capacity buffers and previously
+  provisioned pool slots; acquiring or returning a slot must not grow or free
+  the backing storage. Ordinary bounded stack storage is permitted.
+- **Shutdown:** After a tile stops accepting work and all users of its memory
+  have quiesced, release owned resources through their matching lifecycle
+  and allocator. Teardown is explicitly outside the steady-state restriction.
+
+#### Implementation Rules
 
 - Compute every buffer's size (`footprint`) from topology/config at startup —
   channel depth, MTU, replay cap, scratch size — and allocate it once, before
-  a tile enters its run loop. No allocator call should occur in the
-  steady-state hot path.
+  a tile enters its run loop.
 - Prefer static, workspace/scratch-backed layout (`FD_LAYOUT_*`,
   `scratch_align`/`scratch_footprint`, Zig comptime-sized arrays and
   fixed-capacity buffers) over runtime-growable containers (`ArrayList`,
   dynamic `HashMap`, `malloc`/`realloc` in a loop) for anything on the event,
-  policy, audit, or replay path.
+  policy, audit, or replay path. A container backed by preallocated storage
+  is acceptable only if its operations cannot allocate or grow that storage.
 - Every loop, buffer, and recursion depth on the hot path must have a fixed,
   computable upper bound derived from configuration or a comptime constant —
   not an assumption inferred from what traffic happened to look like during
-  testing. "It hasn't overflowed yet" is not an acceptable bound.
+  testing. Account for stack usage, including call depth and each tile
+  process's stack limits. "It hasn't overflowed yet" is not an acceptable
+  bound.
 - When capacity is genuinely exceeded (queue full, buffer full, depth
   exceeded), the correct behavior is a bounded, observable failure —
-  backpressure, explicit rejection, or a counted/audited drop — never a
-  silent grow, an on-demand allocation to "make it fit," or silent
-  truncation.
-- If a config value determines a footprint, validate it against overflow and
-  against the maximum representable/allowed size before it sizes an
+  backpressure, explicit rejection, or a counted/audited drop where policy
+  permits — never silent growth, fallback heap allocation, or truncation.
+- If a config value determines a footprint, validate it against arithmetic
+  overflow and the maximum representable/allowed size before it sizes an
   allocation; reject the config at startup instead of allocating an
   under- or oversized buffer.
-- Allocation is acceptable only for genuinely one-time startup/init work
-  (supervisor bring-up, topology construction, test harnesses) or explicitly
-  out-of-band, non-hot-path tooling — never inside a tile's per-event or
-  per-request run loop.
+- Keep one explicit owner for each allocation and document the lifetime of
+  borrowed pointers, slices, shared-memory references, and pool slots. Return
+  slots only after all consumers have finished using them. Release backing
+  storage only at teardown (or on failed initialization).
 
 No-nos:
 
 - Do not allocate per event, per request, or per message inside a tile's run
-  loop, even for something that looks small or short-lived.
+  loop, even for something that looks small or short-lived. This includes
+  Zig allocator calls, C `malloc`/`calloc`/`realloc`/`free`, C++ heap
+  `new`/`delete`, and implicit allocations inside libraries.
 - Do not grow a queue, buffer, or cache at runtime because a consumer fell
   behind, traffic spiked, or a fixed limit felt inconvenient. Resize the
-  configured capacity instead, deliberately, as a reviewed config change.
-- Do not hide an allocation inside a helper (parse/hash/enqueue/format) whose
-  caller assumes it is allocation-free — that hides the capacity limit a
-  reviewer needs in order to reason about overflow risk.
+  configured capacity instead, deliberately, as a reviewed config change
+  applied through initialization, not in-place heap growth.
+- Do not hide an allocation inside a helper (parse/hash/enqueue/format/log),
+  C ABI wrapper, or dependency whose caller assumes it is allocation-free.
+  Lazy initialization on a first request is not startup initialization.
 - Do not size a stack array, heap buffer, or recursion bound from an
   unvalidated runtime value with no fixed upper bound. A value influenced by
   external input must be clamped or rejected against a compile-time or
   config-time maximum before it can affect a buffer's size or a loop's bound.
+
+#### Scope And Exceptions
+
+The restriction applies to the core and production runtime tiles, not merely
+performance-sensitive functions. Dynamic allocation is permitted in test
+harnesses and explicitly out-of-band tooling. Non-core components (such as
+the Qt UI or isolated, non-core agent/plugin services) may use dynamic memory
+where necessary, provided their resource limits and ownership are explicit and
+they cannot bypass the core's bounded channels or execution policy. A plugin
+running inside the core's production runtime is not exempt by virtue of being
+a plugin. Any change to the core policy requires explicit runtime-foundation
+review; a slow path is not an implicit exception.
+
+#### Verification And Enforcement
+
+- Review memory footprints, ownership, lifecycle boundaries, and transitive
+  calls into C/C++ libraries and Zig allocators for every affected core path.
+- Require tests that detect post-initialization backing allocation,
+  reallocation, or deallocation (for example, a guarded Zig allocator and
+  appropriate C/C++ allocator instrumentation). Exercise normal operation,
+  saturation, malformed input, and error/recovery paths. Coverage must include
+  relevant dependency calls; a Zig-only allocator guard is not sufficient.
+- Test configured limits, exhaustion behavior, and repeated reuse of pools
+  and scratch buffers. Run the applicable sanitizer and safety-check recipes
+  listed below and in the next section. Sanitizers and allocation guards
+  detect different classes of defects; neither alone proves memory safety.
+- Allocation-free tests and enforcement are requirements, not a claim that a
+  dedicated post-initialization allocation checker already exists in CI.
 
 ### C/Zig Memory And Stack Safety
 
@@ -189,7 +262,8 @@ Best practices:
 - Keep one clear owner per allocation and free it through `defer`/`errdefer`
   at the scope that owns it, mirroring the C `new`/`join`/`leave`/`delete`
   lifecycle for C-owned objects instead of inventing a Zig-side lifetime for
-  them.
+  them. For core backing allocations, cleanup belongs to failed initialization
+  or quiesced shutdown, never to a steady-state request/event scope.
 - Validate `extern struct` size, alignment, and field offsets with a test
   (`@sizeOf`, `@alignOf`, `@offsetOf`) whenever the struct mirrors a C layout,
   so an ABI drift shows up as a failing test, not a corrupted read.

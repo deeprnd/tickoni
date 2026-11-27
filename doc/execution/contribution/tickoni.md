@@ -31,12 +31,14 @@ Do not use this guide as permission to edit `src/app/firedancer`,
 Those paths remain upstream substrate unless a change is genuinely generic and
 reviewed as such.
 
-This guide also adopts the parts of TigerStyle that fit Tickoni: safety before
+This guide also draws engineering inspiration from TigerStyle: safety before
 performance, performance before developer convenience; bounded control flow;
 startup allocation; dense executable invariants; deliberate naming; and design
-work before implementation. These rules are adapted to Tickoni's financial,
-auditable, replayable, process-isolated runtime rather than copied as
-ledger-specific policy.
+work before implementation. These are adapted to Tickoni's financial,
+auditable, replayable, process-isolated runtime, not adopted as an external
+standard. Bloomberg BDE is likewise an engineering inspiration, not a
+normative requirement. The governing Tickoni policy is in
+[`security.md`](../security.md).
 
 ## Design Priorities
 
@@ -1466,11 +1468,22 @@ invariants, and swap one implementation for another — without reading a
 framework, a base class, or a registry. That is achievable in Zig, and it is
 expected in Tickoni.
 
-## Memory And Allocation
+## Deterministic Resource and Memory Management
 
-The deterministic production runtime allocates and formats its working memory
-during topology construction or startup. It does not allocate, free, or grow
-memory in the steady-state event path.
+The policy in [`security.md`](../security.md) is Tickoni's own requirement for
+its process-per-tile production core. CPMI-IOSCO PFMI Principle 17 supplies
+the financial operational-risk rationale; ISO/IEC 5055:2021 informs software
+quality; SEI CERT C/C++ informs secure memory and boundary practices. JSF AV
+C++ Rule 206 is the concrete allocation reference, supported by NASA Power
+of Ten Rule 3. These are guidance, not claims of full compliance or
+certification for Zig/C code.
+
+The production core provisions and formats backing memory during topology
+construction or tile initialization. After a tile becomes ready, do not
+allocate, reallocate, free, or implicitly grow backing storage in any
+steady-state path, including errors, recovery, and dependency calls. Release
+owned backing memory only after consumers quiesce at shutdown or failed
+initialization.
 
 This means:
 
@@ -1479,12 +1492,20 @@ This means:
 - footprint calculations validate overflow, alignment, and configured maxima;
 - startup fails if required memory cannot be allocated or mapped;
 - a slow consumer does not cause a queue or transcript buffer to grow;
-- no event path hides allocation inside parsing, hashing, logging, or dispatch.
+- no runtime path hides allocation inside parsing, hashing, logging,
+  dispatch, a C ABI wrapper, or a dependency;
+- each allocation, shared-memory mapping, and pool slot has one explicit
+  owner and a documented release point;
+- loops and recursion have explicit bounds, including tile process stack use;
+- capacity exhaustion results in bounded backpressure or explicit,
+  observable rejection, never silent truncation or fallback heap growth.
 
-External boundaries such as HTTP, model providers, adapters, and administrative
-commands may need call-scoped allocation. Those allocations must have explicit
-byte limits, ownership, and cleanup, and must not become the correctness queue
-for the deterministic runtime.
+Out-of-band tooling or isolated non-core components (such as a UI) may need
+call-scoped allocation with explicit byte limits, ownership, and cleanup.
+An HTTP handler, model gateway, or adapter inside a production core tile is
+**not** exempt simply because it handles an external request. Its backing
+storage must be provisioned before steady-state execution and its work must
+remain bounded by the core's channel and execution policies.
 
 Prefer explicitly sized integers for schema fields, wire values, persistent
 identifiers, capacities, timestamps, money quantities, and C ABI contracts.
@@ -1533,9 +1554,12 @@ Bad:
 - return large state by value when an in-place result is clearer;
 - hide payload copies inside generic helpers.
 
-The Phase 0 synthetic pipeline may use ordinary in-process state to prove
-lifecycle, but any exception to production allocation rules must remain
-test-only, explicitly bounded, and easy to remove.
+Test harnesses may allocate for setup and assertions; their behavior does
+not establish an exception for a production tile. Review transitive Zig
+allocator and retained C/C++ calls, and verify the post-initialization
+allocation boundary under normal traffic, saturation, malformed input, and
+error paths. A dedicated cross-language allocation checker is a verification
+requirement, not a claim about current CI coverage.
 
 ## Concurrency
 
@@ -1962,7 +1986,7 @@ Repository-wide tooling ownership, recipe naming, command selection, test
 layers, and handoff requirements are defined in
 [`CONTRIBUTING.md`](../../../CONTRIBUTING.md). The current test matrix and
 command semantics are documented in
-[`doc/testing-tickoni.md`](../../testing-tickoni.md) and the root `justfile`.
+[`doc/execution/testing-tickoni.md`](../testing-tickoni.md) and the root `justfile`.
 
 Keep the following Tickoni-specific constraints:
 
@@ -1990,9 +2014,6 @@ Keep the following Tickoni-specific constraints:
 
 Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
 
-
-
-
 ## Hard Constraints
 
 ### Security Posture
@@ -2015,7 +2036,10 @@ Before merging Tickoni runtime work, check:
 2. Does this preserve the product/runtime/substrate boundary?
 3. Does each mutable object have one owner?
 4. Are every queue, loop, retry, payload, batch, and buffer explicitly bounded?
-5. Is allocation completed outside the deterministic steady-state path?
+5. Are footprint arithmetic, initialization capacity, explicit ownership,
+   stack/recursion bounds, and post-initialization allocation (including
+   dependencies and error paths) verified? Does exhaustion fail observably
+   without implicit heap growth?
 6. Are process, sandbox, network, storage, model, and tool permissions explicit?
 7. Does the topology state tile identity, links, reliability, restart,
    overrun, shutdown, and diagnostics?

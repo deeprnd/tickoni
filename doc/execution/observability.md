@@ -1,103 +1,90 @@
 # Tickoni Observability
 
-This document summarizes the current Tickoni observability surface and the
-operator signals expected from the tile runtime.
-
-The current repo does not ship a local Prometheus/Grafana/Loki/Tempo Compose
-stack for Tickoni. Phase 0 exposes runtime metrics and diagnostics through the
-Zig supervisor and in-memory tile snapshots. The intended production direction
-is still Firedancer-style per-tile metrics through `tkmetr` and diagnostics
-through `tkdiag`.
+Tickoni runs one OS process per tile. This document describes operator
+visibility through process status, per-tile CNC counters, the `metric` tile's
+`/metrics` endpoint, and `tkdiag` diagnostic fan-in. The repo does not ship
+a local Prometheus/Grafana/Loki/Tempo Compose stack. SF AV C++, NASA JPL,
+and MISRA C++ safety guidance motivates explicit state, bounded failure
+handling, and verifiable evidence here; this is not a claim of C++ standards
+compliance for a Zig/C runtime.
 
 ## Principle
 
 No black boxes.
 
-Every tile, every future agent, every tool call, and every policy decision
-should expose runtime state. Observability is not log text added after the
-fact; it is part of the tile ownership model.
+Each implemented tile should expose bounded state that lets an operator
+identify its owner, progress, and failure mode. Future agent, tool, and
+policy surfaces are requirements, not evidence that those features ship.
+Observability is part of tile ownership, not an after-the-fact log message.
 
-For V2.21 and V2.22 retail runtime support, this observability surface remains local-first
-and evidence-oriented: CLI host reports, deterministic demo output, local audit
-artifacts, replay artifacts, and linked conformance evidence. CaseOps UI
-surfacing and hosted observability stacks are explicitly deferred work, not
-implied current behavior. Windows, macOS and Linux share the same
-privacy defaults (telemetry disabled by default, no outbound telemetry required)
-and the same evidence-oriented trust surface.
+Retail runtime support remains local-first: CLI host reports, deterministic
+demo output, local audit and replay artifacts, and conformance evidence.
+CaseOps UI observability and hosted stacks are deferred. Windows, macOS,
+and Linux share the same privacy defaults: no outbound telemetry is
+required and retail outbound telemetry is disabled by default. The
+process-mode HTTP scrape listener is not outbound collection, but currently
+binds to `0.0.0.0`; restrict inbound access to trusted clients.
 
 ## Current Runtime Commands
 
-Build the Tickoni supervisor:
+Build the supervisor with `just build-tk`. The CLI entry point in
+`src/app/tickoni/main.zig` supports `status` and `start-process <run-dir>`;
+it does **not** support the former `start` command. For example:
 
 ```bash
-just build-tk
+build/zig-out/bin/tickoni-supervisor status
+build/zig-out/bin/tickoni-supervisor start-process /tmp/tickoni-run
 ```
 
-Print the Phase 0 topology:
-
-```bash
-zig build run -- status
-```
-
-Run the Phase 0 payment pipeline:
-
-```bash
-zig build run -- start
-```
-
-The `start` command prints:
-
-- tile states for the Phase 0 topology
-- payment pipeline metric counters
-- diagnostic counters
-- replay status
-
-Example output shape:
-
-```text
-tickoni-supervisor: Phase 0 pipeline completed
-tiles:
-  [0] ingest_tile  state=stopped
-  ...
-metrics: produced=10000 audited=10000 duplicates=1 denied=1 backpressure_waits=...
-diag: sandbox_failures=0 replay_checked=true replay_match=true
-tickoni-supervisor: stopped
-```
+Use an existing, writable, per-run directory for `<run-dir>`. `status`
+prints tile names and IDs. `start-process` prints tile PID/state, periodic
+per-tile counter deltas, and a final `metrics:` line with `produced`,
+`normalized`, `invalid`, `duplicates`, `allowed`, `denied`, and `audited`,
+and a `policy:` line with the payment policy tkpoly holds.
+It does not print a final `diag:` line or a replay verdict. The metric
+tile listens on port `7999` by default, on all interfaces; use a firewall
+or other network isolation before running it on an untrusted network. In this
+product topology `tkgate` has no terminal producer yet, so `start-process`
+idles without external input; do not treat zero counters as a completed
+pipeline. The supervisor's polling loop is bounded to 600 one-second
+samples, after which it prints totals and stops the process topology.
 
 ## What Is Exposed
 
 | Signal | Current source | Meaning |
 | --- | --- | --- |
-| Produced events | `PaymentPipelineState.produced` | Synthetic payments accepted by `tkings` |
-| Normalized events | `normalized` | Events with valid framing and stable hashes |
-| Invalid events | `invalid` | Malformed payment frames rejected by `tknorm` |
-| Duplicate events | `duplicates` | Idempotency-key and event-hash duplicates found by `tkdedu` |
-| Policy allows | `allowed` | Events allowed by `tkpoly` |
-| Policy denies | `denied` | Events denied by `tkpoly` |
-| Audit records | `audited` | Hash-chained records appended by `tkaudt` |
-| Backpressure waits | queue `pushWaits()` | Producer waits caused by bounded queue saturation |
-| Max queue depth | queue `maxDepth()` | Highest observed depth across Phase 0 queues |
-| Max latency hops | `max_latency_hops` | Largest stage-hop count seen at audit append |
-| Sandbox failures | `sandbox_failures` | Simulated tile sandbox failures |
-| Crashed tile | `crashed_tile` | Tile index marked crashed by the supervisor path |
-| Replay checked | `replay_checked` | Replay comparison completed |
-| Replay match | `replay_match` | Replay matched recorded audit output |
+| Tile lifecycle | Supervisor process monitor | PID and running, stopped, or crashed state per tile |
+| Ingress events and rejects | `tkgate` / `tkings` CNC counters | Accepted events and wire/framing rejects before normalization |
+| Normalized and invalid events | `tknorm` CNC counters | Events accepted or rejected at normalization |
+| Duplicates | `tkdedu` CNC counter | Duplicate events detected |
+| Policy allows and denies | `tkpoly` CNC counters | Policy decisions |
+| Payment policy | `tkpoly` CNC gauges and the audit chain | Current limit, version and presence; each update's outcome is one `policy_decision` audit record |
+| Audit records | `tkaudt` CNC counter | Committed audit records |
+| Replay checked and match | `tkrepl` CNC counters | Verdict; match matters only after a replay check |
+| Diagnostic faults and coverage | `tkdiag` CNC counters and metric tile `/metrics` | Fault counts, reporting tiles, accepted and rejected diagnostic fragments |
+| Tile and link metrics | Metric tile `/metrics` | Firedancer-format process and link observations, not a substitute for audit evidence |
+
+The CLI displays process status, event counters, and per-tile deltas, but
+not the full diagnostic or scrape output. Diagnostic links are
+lossy/latest-wins; an absent fragment is not proof of health. For the
+exact CNC owners and field meanings, see [Telemetry](telemetry.md).
 
 ## Per-Tile Visibility
 
 Observability follows the tile boundary.
 
-Phase 0 tiles:
+Payment process topology tiles:
 
 | Tile | Signal focus |
 | --- | --- |
-| `tkings` / `ingest_tile` | produced events, ingress backpressure, sandbox failure simulation |
+| `tkgate` / `caseops_api_tile` | ingress handoff to `tkings`; no terminal producer in the CLI topology yet |
+| `tkings` / `ingest_tile` | accepted events and invalid ingress framing |
 | `tknorm` / `normalize_tile` | valid framing, invalid drops, stable event hashes |
 | `tkdedu` / `dedupe_tile` | duplicate detection by idempotency key and event hash |
 | `tkpoly` / `policy_tile` | allow, deny, and duplicate-drop decisions |
 | `tkaudt` / `audit_tile` | append-only audit ordering and hash-chain records |
-| `tkrepl` / `replay_tile` | deterministic replay comparison and divergence count |
-| `tkmetr` / `metric_tile` | metric snapshots from runtime state |
+| `tkrepl` / `replay_tile` | replay verdict when a case capsule is provided; idle otherwise |
+| `metric` / `metric_tile` | Firedancer-format tile and link metrics at `/metrics` |
 | `tkdiag` / `diag_tile` | crash, sandbox, audit, and replay diagnostics |
 
 Future agent and tool tiles should expose the same bounded categories:
@@ -116,7 +103,9 @@ Use the narrowest command that checks the surface you changed:
 
 - `just test-unit-tk` for Zig runtime, topology, supervisor, queue, sandbox,
   and payment pipeline behavior
-- `zig build run -- start` for a manual supervisor output check
+- `build/zig-out/bin/tickoni-supervisor status` for a topology check
+- `start-process <run-dir>` only with an external producer or an explicit
+  idle-path check; inspect `/metrics` while the metric tile is running
 - `just test-unit-fd` for Firedancer-derived C unit tests
 - `just test-all` for the repo test aggregate
 - `just tests-all` for build, quality, security, and tests
@@ -125,10 +114,13 @@ Use the narrowest command that checks the surface you changed:
 
 Failures are not silent.
 
-The target model is crash-only: if a tile process exits unexpectedly, the
-supervisor tears down the topology instead of hiding partial degraded state.
-Phase 0 simulates this with `sandbox_fail_at`, records the failed tile, stops
-the topology, and reports diagnostics through `snapshotDiag()`.
+The process-per-tile model is crash-only: unexpected tile exit must be
+visible and must not be misreported as a successful run. The supervisor
+owns process liveness and shutdown; `tkdiag` aggregates diagnostic
+fragments and process faults. Neither an absent diagnostic fragment nor a
+zero counter proves that an idle or crashed tile is healthy. Check tile
+liveness and audit/replay evidence separately; fail closed if required
+evidence is missing.
 
 Failure categories to preserve as the architecture hardens:
 
@@ -144,4 +136,4 @@ Failure categories to preserve as the architecture hardens:
 
 - [Telemetry](./telemetry.md)
 - [Architecture](../knowledge/architecture.md)
-- [Tickoni Testing](../execution/testing-tickoni.md)
+- [Tickoni Testing](testing-tickoni.md)

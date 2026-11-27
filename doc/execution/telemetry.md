@@ -1,49 +1,38 @@
 # Telemetry
 
-This document focuses on Tickoni runtime metrics, diagnostics, and telemetry
-semantics.
+Tickoni's operational runtime runs one process per tile. This document
+covers its shared-memory CNC counters, the `metric` tile's Prometheus scrape
+endpoint, and `tkdiag` diagnostics. Telemetry must expose failures without
+changing the event/audit correctness path or leaking sensitive evidence.
+SF AV C++, NASA JPL, and MISRA C++ are safety-review guidance here, not
+C++ compliance claims for this Zig/C runtime.
 
-The current Tickoni implementation exposes telemetry as in-memory snapshots and
-supervisor output. It does not yet expose a Tickoni-specific scrape endpoint.
-Firedancer's existing metrics substrate remains under `src/disco/metrics` and
-should be reused where practical when `tkmetr` becomes a production metrics
-tile.
+## Current Interfaces
 
-## Current Endpoints
+| Interface | Scope |
+| --- | --- |
+| Tile CNC application counters | Each tile owns its counters; `Supervisor.snapshotProcessMetrics()` aggregates them and `snapshotProcessMetricsForTile()` reads one tile before shutdown |
+| `metric` tile | HTTP `/metrics` on the configured port (default `7999`); Firedancer-format tile, link, and observer metrics |
+| `tkdiag` tile | Collects diagnostic fragments and process status; publishes counters in its CNC region and aggregate metrics through the metric tile |
 
-There are no Tickoni-specific Prometheus endpoints in the current Phase 0
-supervisor.
-
-## Retail Runtime Privacy Defaults
-
-V2.21 retail runtime support is local-first:
-
-- installer telemetry is disabled by default
-- `tickoni --version`, `tickoni doctor`, and the deterministic demo flows do not
-  require outbound telemetry
-- evidence generation is local/offline by default
-- a later story may add opt-in diagnostics or managed export, but V2.21 does
-  not claim that remote telemetry is part of the retail support path
-
-The retail trust surface is therefore inspectable without network-side
-collection, background exporters, or hosted analytics dependencies.
-
-Current manual telemetry output is available through:
-
-```bash
-zig build run -- start
-```
-
-The command prints a final metric line and diagnostic line after the Phase 0
-pipeline completes.
+The metric tile reuses Firedancer's substrate under `src/disco/metrics/`.
+The `/metrics` endpoint exists only while the process-mode topology is
+running; it does not itself send metrics outbound. The current metric tile
+binds to `0.0.0.0` (all interfaces), so it may be reachable from other
+hosts. Restrict inbound access with host/network controls before running
+process mode on an untrusted network. The supervisor CLI prints only a
+subset of CNC counters, not every series available at `/metrics`.
+For commands and limitations, see [Observability](observability.md).
 
 ## Implementation Locations
 
 Tickoni telemetry lives in:
 
-- `src/tickoni/tiles/payment_pipeline.zig`
-- `src/app/tickoni/supervisor.zig`
-- `src/app/tickoni/main.zig`
+- `src/app/tickoni/tile_registry.zig` (CNC counter mapping)
+- `src/app/tickoni/supervisor.zig` (process supervision and snapshots)
+- `src/app/tickoni/main.zig` (CLI reporting)
+- `src/tickoni/c_abi/shim/tk_metric_tile.c` (metric tile)
+- `src/tickoni/c_abi/shim/tk_diag_stem.c` (diagnostic tile)
 
 Firedancer metrics infrastructure lives in:
 
@@ -51,47 +40,48 @@ Firedancer metrics infrastructure lives in:
 
 Architecture and expected tile ownership are documented in:
 
-- `doc/architecture.md`
+- `doc/knowledge/architecture.md`
 - `doc/knowledge/tile-topology.md`
 - `doc/execution/tile-delivery-status.md`
 
-## Phase 0 Metrics
+## Process-Per-Tile Counters
 
-`PaymentPipelineState.snapshotMetrics()` returns:
+`Supervisor.ProcessMetricSnapshot` reads the tile CNC regions while the
+process topology is running. `tile_registry.zig` defines the owner and
+slot for each counter. The supervisor's final CLI line prints only the
+seven event-flow fields shown below; other fields require a snapshot
+caller or the metric tile's `/metrics` output.
 
-| Field | Type | Meaning |
+| Owner | CNC fields | Interpretation |
 | --- | --- | --- |
-| `produced` | counter | Synthetic payment events produced by `tkings` |
-| `normalized` | counter | Events accepted by `tknorm` after framing validation |
-| `invalid` | counter | Malformed or invalid payment events rejected by `tknorm` |
-| `duplicates` | counter | Duplicate idempotency-key and event-hash pairs detected by `tkdedu` |
-| `allowed` | counter | Policy allow decisions from `tkpoly` |
-| `denied` | counter | Policy deny decisions from `tkpoly` |
-| `audited` | counter | Audit records appended by `tkaudt` |
-| `backpressure_waits` | counter | Total producer waits across bounded queues |
-| `max_queue_depth` | gauge | Highest queue depth observed across Phase 0 links |
-| `max_latency_hops` | gauge | Largest event hop count observed at audit append |
+| `tkgate` | `api_published`, `api_wire_invalid` | Events forwarded to `tkings`; rejected wire fragments |
+| `tkings` | `produced`, `ingest_invalid` | Accepted ingress events; framing rejects before normalization |
+| `tknorm` | `normalized`, `invalid` | Accepted normalized events; rejects at normalization |
+| `tkdedu` | `duplicates` | Duplicate events detected |
+| `tkpoly` | `allowed`, `denied`, `policy_updates_applied`, `policy_updates_denied`, `policy_limit_cents`, `policy_version`, `policy_present` | Payment and agent-request decisions; policy update outcomes; the payment policy tkpoly holds (the limit is 0 while `policy_present` is 0; the version increments on each applied change) |
+| `tkaudt` | `audited` | Audit records committed |
+| `tkrepl` | `replay_checked`, `replay_match` | Replay verdict; only evaluate match after checked is set |
+| `metric` | `metric_snapshots`, `metric_backpressure_waits`, `metric_boot_timestamp` | Observer activity and initialization |
+| `tkdiag` | `diag_crash_count`, `diag_sandbox_count`, `diag_tiles_reporting`, `diag_fragments_accepted`, `diag_fragments_rejected` | Faults and diagnostic fan-in; see interpretation below |
 
-These are low-cardinality runtime signals. They are suitable for future
-Prometheus counters and gauges.
-
-## Phase 0 Diagnostics
-
-`PaymentPipelineState.snapshotDiag()` returns:
-
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `crashed_tile` | gauge | Tile index marked crashed, or `-1` when no crash was recorded |
-| `sandbox_failures` | counter | Simulated sandbox failures recorded by the runtime |
-| `audit_records` | counter | Current audit record count |
-| `replay_checked` | boolean gauge | Whether replay comparison completed |
-| `replay_match` | boolean gauge | Whether replay matched recorded audit output |
-
-The supervisor prints these diagnostics at the end of `zig build run -- start`.
+The CLI prints `produced`, `normalized`, `invalid`, `duplicates`,
+`allowed`, `denied`, and `audited`, then a `policy:` line with the tkpoly
+policy gauges and update counters. Its per-tile deltas reflect CNC
+samples, not wall-clock latency. `diag_crash_count` counts tiles that died
+abnormally or reported a fatal fault; despite its name,
+`diag_sandbox_count` counts tiles that died before they ran. These names
+are historical: do not equate the latter with a count of OS sandbox
+denials. Diagnostic fragments are lossy/latest-wins, so their absence
+does not prove the source tile is healthy. Cross-check process liveness,
+audit completion, and replay status. In a topology without a case capsule,
+`tkrepl` does not perform a replay; a zero `replay_checked` is not a pass.
 
 ## Alerting Policy
 
-No Tickoni alert rules are committed yet.
+No Tickoni alert rules are committed yet. The severities and sources below
+are design guidance, not configured paging behavior. A future rule must
+state its data source, threshold, evaluation window, missing-data behavior,
+and operator action; validate it with a failure-injection test before paging.
 
 Future alerting should use a bounded severity taxonomy:
 
@@ -101,32 +91,36 @@ Future alerting should use a bounded severity taxonomy:
 | `warning` | Degradation, sustained backpressure, repeated denials, or elevated failures needing operator action soon |
 | `info` | Non-paging operational signal for awareness, correlation, or audit trails |
 
-Phase 0 signals that should become alert sources once a metrics endpoint and
-rule files exist:
+Signals that could become alert sources once rules and operational
+thresholds are defined (the metrics endpoint already exists):
 
 - tile crash or sandbox failure
 - replay mismatch
 - audit append failure
-- sustained backpressure waits
+- sustained backpressure waits (compare counter deltas over a time window)
 - sustained invalid-event rate
-- unexpected policy deny rate
-- queue depth saturation
+- unexpected policy deny rate (use a documented baseline)
+- queue depth saturation (compare with the configured link capacity)
+
+Missing or stale metrics must not be interpreted as zero failures: check
+tile liveness and scrape freshness independently. Never use telemetry
+availability as a substitute for audit or replay verification.
 
 ## Retail Runtime Privacy Defaults (V2.21 / V2.22)
 
-Both V2.21 (macOS) and V2.22 (Windows) retail runtime support share the same
-privacy defaults:
+Retail runtime support on Windows, macOS, and Linux shares these defaults:
 
 - **Telemetry is disabled by default** on every platform
 - `tickoni --version`, `tickoni doctor`, and the deterministic demo flows do not
   require outbound telemetry
 - Evidence generation is local/offline by default
-- A later story may add opt-in diagnostics or managed export, but V2.21 and
-  V2.22 do not claim that remote telemetry is part of the retail support path
+- Opt-in diagnostics or managed export are future work; no remote collection
+  is required for the retail support path
 - Installers do not request broker, payment, crypto, approved execution ledger,
   or live model-provider credentials
-- The retail trust surface is inspectable without network-side collection,
-  background exporters, or hosted analytics dependencies
+- Local evidence inspection does not require hosted analytics or a remote
+  exporter. The process-mode `/metrics` HTTP listener is a separate inbound
+  interface; it binds to all interfaces by default and needs access controls
 
 ## Label Policy
 
@@ -142,8 +136,10 @@ Allowed future label shapes:
 - `capability`
 - `environment`
 
-Do not put high-cardinality identifiers into metric labels. These belong in
-audit records, logs, trace attributes, or evidence stores instead.
+Keep label values from bounded enumerations. Do not put high-cardinality or
+sensitive identifiers into metric names, labels, or error-derived label
+values. Put necessary identifiers in access-controlled audit or evidence
+records; redact them from logs and traces unless explicitly authorized.
 
 Forbidden examples:
 

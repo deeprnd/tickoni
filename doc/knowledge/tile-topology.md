@@ -423,7 +423,7 @@ and demo paths are Tickoni-owned support roots around the runtime.
 | `tkmodl` | `model_gateway_tile` | Own model-provider or LLM-server network access, in-process GPU inference, routing, context limits, retry limits, token accounting, and spend caps. Supported providers: OpenAI, Anthropic (Claude), Qwen, DeepSeek, and a configured local/dev LLM endpoint. |
 | `tktool` | `tool_broker_tile` | Normalize model-native function calls and MCP requests into finance-native adapter or proposal envelopes, validate capability scope, and route approved requests to signed or stub adapters |
 | `tkadpt` | `adapter_tile` | Run a signed, manifest-scoped financial adapter or local stub adapter with narrowly allowed destinations, rails, accounts, venues, instruments, and network access |
-| `tkgate` | `caseops_api_tile` | Serve CaseOps board queries, evidence reads, approvals, and audit timeline reads |
+| `tkgate` | `caseops_api_tile` | Serve CaseOps board queries, evidence reads, approvals, and audit timeline reads; forward the terminal's policy update requests to the spine (they reach `tkpoly` through `tkings`, `tknorm` and `tkdedu`, which decides them) |
 | `tkexec` | `action_executor_tile` | Execute only approved, signed downstream financial mutations within destination, amount, frequency, and approval scope; own privileged accounting ledger credentials |
 
 `tkagnt` and `tkadpt` are tile classes and may have multiple instances. Start
@@ -441,7 +441,7 @@ configured event source
   -> tkaudt
 
 tkdisp -> tkagnt                    bounded investigation
-tkcase -> tkdisp -> tkagnt          case-scoped investigation
+tkpoly -> tkdisp -> tkagnt          case-scoped investigation
 
 tkagnt -> tkmodl                    model calls
 tkagnt -> tktool -> tkadpt          finance-capability-scoped reads and proposals
