@@ -791,8 +791,9 @@ tk_topo_tile_obj_id( void const * topo, ulong tile_id ) {
 void
 tk_topo_tile_set_metric_port( void * topo, ulong tile_id, ushort port ) {
   ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_port = port;
-  /* Hardcode 0.0.0.0 to bind all interfaces (avoids byte-order issues). */
-  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = 0U;
+/* Loopback-only by default. The prometheus endpoint is unauthenticated;
+   binding to 0.0.0.0 exposes it on all network interfaces. */
+  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = 0x0100007FU; /* 127.0.0.1 */
 }
 
 /* Debug: print workspace-to-object mapping.
