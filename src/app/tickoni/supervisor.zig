@@ -42,11 +42,11 @@ pub const ProcessPipelineConfig = struct {
     stuck_tile_idx: ?u32 = null,
     stuck_after_heartbeats: u32 = 0,
     /// Payment pipeline behavior for process-mode (event_count gates every
-    /// spine tile's shutdown; policy_limit_cents is tkpoly's limit). The events
-    /// themselves are not configuration: a producer publishes them on tkings's
-    /// input link.
+    /// spine tile's shutdown). The events themselves are not configuration: a
+    /// producer publishes them on tkings's input link. Nor is the payment
+    /// policy: tkpoly starts with none and changes it only through an allowed
+    /// policy update event from the terminal.
     event_count: u64 = 10_000,
-    policy_limit_cents: i64 = 100_000,
     /// Seed of tkcase's case-id generator. 0, the default, seeds it from the
     /// tile's tick counter, so every run opens its case under a fresh random
     /// id. A nonzero seed makes the case id, and so the audit chain, repeat
@@ -742,7 +742,6 @@ pub const Supervisor = struct {
         try tiles_mod.process.writeProcessConfig(.{
             .pipeline = .{
                 .event_count = config.event_count,
-                .policy_limit_cents = config.policy_limit_cents,
                 .dispatch_template = config.dispatch_template,
             },
         }, io, std.Io.Dir.cwd(), payment_config_path);
@@ -1067,6 +1066,13 @@ pub const Supervisor = struct {
         duplicates: u64 = 0,
         allowed: u64 = 0,
         denied: u64 = 0,
+        /// tkpoly: policy update events applied and denied, and the payment policy
+        /// it holds (limit_cents is 0 while none is present; present is 0 or 1).
+        policy_updates_applied: u64 = 0,
+        policy_updates_denied: u64 = 0,
+        policy_limit_cents: u64 = 0,
+        policy_version: u64 = 0,
+        policy_present: u64 = 0,
         audited: u64 = 0,
         // Observer counters (tkrepl, metric, tkdiag)
         replay_checked: u64 = 0,
@@ -1157,6 +1163,11 @@ pub const Supervisor = struct {
                                         .duplicates => snap.duplicates = v,
                                         .allowed => snap.allowed += v,
                                         .denied => snap.denied += v,
+                                        .policy_updates_applied => snap.policy_updates_applied = v,
+                                        .policy_updates_denied => snap.policy_updates_denied = v,
+                                        .policy_limit_cents => snap.policy_limit_cents = v,
+                                        .policy_version => snap.policy_version = v,
+                                        .policy_present => snap.policy_present = v,
                                         .audited => snap.audited = v,
                                         .replay_checked => snap.replay_checked = v,
                                         .replay_match => snap.replay_match = v,
@@ -1220,6 +1231,11 @@ pub const Supervisor = struct {
                                             .duplicates => snap.duplicates = v,
                                             .allowed => snap.allowed += v,
                                             .denied => snap.denied += v,
+                                            .policy_updates_applied => snap.policy_updates_applied = v,
+                                            .policy_updates_denied => snap.policy_updates_denied = v,
+                                            .policy_limit_cents => snap.policy_limit_cents = v,
+                                            .policy_version => snap.policy_version = v,
+                                            .policy_present => snap.policy_present = v,
                                             .audited => snap.audited = v,
                                             .replay_checked => snap.replay_checked = v,
                                             .replay_match => snap.replay_match = v,
@@ -1273,6 +1289,11 @@ pub const Supervisor = struct {
                     .duplicates => snap.duplicates = v,
                     .allowed => snap.allowed += v,
                     .denied => snap.denied += v,
+                    .policy_updates_applied => snap.policy_updates_applied = v,
+                    .policy_updates_denied => snap.policy_updates_denied = v,
+                    .policy_limit_cents => snap.policy_limit_cents = v,
+                    .policy_version => snap.policy_version = v,
+                    .policy_present => snap.policy_present = v,
                     .audited => snap.audited = v,
                     .replay_checked => snap.replay_checked = v,
                     .replay_match => snap.replay_match = v,
@@ -1306,6 +1327,13 @@ pub const Supervisor = struct {
         duplicates: u64 = 0,
         allowed: u64 = 0,
         denied: u64 = 0,
+        /// tkpoly: policy update events applied and denied, and the payment policy
+        /// it holds (limit_cents is 0 while none is present; present is 0 or 1).
+        policy_updates_applied: u64 = 0,
+        policy_updates_denied: u64 = 0,
+        policy_limit_cents: u64 = 0,
+        policy_version: u64 = 0,
+        policy_present: u64 = 0,
         audited: u64 = 0,
         replay_checked: u64 = 0,
         replay_match: u64 = 0,
@@ -1383,6 +1411,11 @@ pub const Supervisor = struct {
                 .duplicates => snap.duplicates = v,
                 .allowed => snap.allowed += v,
                 .denied => snap.denied += v,
+                .policy_updates_applied => snap.policy_updates_applied = v,
+                .policy_updates_denied => snap.policy_updates_denied = v,
+                .policy_limit_cents => snap.policy_limit_cents = v,
+                .policy_version => snap.policy_version = v,
+                .policy_present => snap.policy_present = v,
                 .audited => snap.audited = v,
                 .replay_checked => snap.replay_checked = v,
                 .replay_match => snap.replay_match = v,

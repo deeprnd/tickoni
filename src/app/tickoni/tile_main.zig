@@ -54,9 +54,12 @@ pub fn stemRun(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) 
         return 1;
     };
     std.debug.print("[tile-main] stemRun: topo_build.build ok\n", .{});
-    var built_opt: ?rt.topo_build.BuiltTopo = built;
-    errdefer c_abi.boot.haltForTileProcess();
-    errdefer if (built_opt) |*b| b.deinit(allocator);
+    // Teardown owner: process exit. Every failure below returns 1 and
+    // main.zig passes it straight to std.process.exit, which reclaims the
+    // topology buffer, the Firedancer boot state and the workspace joins
+    // (crash-only, the rule boot.haltForTileProcess documents for tile
+    // processes). There is no errdefer here: this function returns u8, not an
+    // error union, so an errdefer would never run.
 
     // Boot Firedancer AFTER topology build (avoids allocator interference)
     rt.boot.bootWithSyntheticArgv(spec.shmemPath(), "") catch |err| {
@@ -88,24 +91,11 @@ pub fn stemRun(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) 
     // Test-build liveness faults apply to whichever stem tile the supervisor
     // selected, through the shared stem liveness path (stk_cnc_liveness).
     if (rt.test_build.enabled) c_abi.cnc.setLivenessFaults(spec.crash_after_heartbeats, spec.stuck_after_heartbeats);
-    // tkpoly is the only stem tile with a behavior parameter outside
-    // TopologySpec: the signed policy limit lives in payment_pipeline.config,
-    // written by the supervisor beside topology.spec. Load it here, before
-    // the C harness runs — neither privileged_init nor a fragment callback
-    // may read a file. Fail closed: tk_policy_stem.c's privileged_init
-    // rejects an unconfigured limit rather than falling back to a default.
-    if (rt.tile_ids.tkpoly.eql(spec.tile_id)) {
-        config.loadPolicyLimit(io, &spec, topo_spec.event_count, null) catch |err| {
-            std.debug.print(
-                "tile_main: tkpoly policy limit handoff failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
+    // tkpoly takes no configuration: it starts with no payment policy and
+    // changes it only through an allowed policy update event.
 
     // tkmodl's limits, allowlist and fixture table live in this instance's own
-    // tkmodl.<kind_id>.config. Same fail-closed rule as the policy limit:
+    // tkmodl.<kind_id>.config. Fail closed:
     // tk_model_stem.c's privileged_init rejects an unconfigured tile, and
     // loadModelConfig installs nothing from a missing, swapped, stale,
     // malformed or live-enabled file.

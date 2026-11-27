@@ -237,6 +237,14 @@ fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: 
         .{ metrics.produced, metrics.normalized, metrics.invalid, metrics.duplicates, metrics.allowed, metrics.denied, metrics.audited },
     );
     try File.writeStreamingAll(stdout, init.io, metrics_line);
+    // The payment policy tkpoly holds (set only by policy update events from
+    // the terminal; none until one is created).
+    const policy_line = try std.fmt.bufPrint(
+        &buf,
+        "policy: present={d} limit_cents={d} version={d} updates_applied={d} updates_denied={d}\n",
+        .{ metrics.policy_present, metrics.policy_limit_cents, metrics.policy_version, metrics.policy_updates_applied, metrics.policy_updates_denied },
+    );
+    try File.writeStreamingAll(stdout, init.io, policy_line);
 
     try sup.stopProcess(init.io);
     try File.writeStreamingAll(stdout, init.io, "tickoni-supervisor: process-mode pipeline stopped\n");
