@@ -30,6 +30,7 @@
 
 #include "../../../util/fd_util.h"
 #include "../../../util/pod/fd_pod_format.h"
+#include "../../../util/net/fd_ip4.h"
 #include "../../../disco/topo/fd_topob.h"
 #include "../../../disco/metrics/fd_metrics.h"
 #include "../../../tango/cnc/fd_cnc.h"
@@ -792,8 +793,9 @@ void
 tk_topo_tile_set_metric_port( void * topo, ulong tile_id, ushort port ) {
   ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_port = port;
 /* Loopback-only by default. The prometheus endpoint is unauthenticated;
-   binding to 0.0.0.0 exposes it on all network interfaces. */
-  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = 0x0100007FU; /* 127.0.0.1 */
+   binding to 0.0.0.0 exposes it on all network interfaces. FD_IP4_ADDR
+   yields the network-byte-order uint the socket layer expects. */
+  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = FD_IP4_ADDR( 127, 0, 0, 1 );
 }
 
 /* Debug: print workspace-to-object mapping.

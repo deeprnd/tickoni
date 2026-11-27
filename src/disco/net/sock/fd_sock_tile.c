@@ -5,7 +5,6 @@
 #include "../../../util/net/fd_eth.h"
 #include "../../../util/net/fd_ip4.h"
 #include "../../../util/net/fd_udp.h"
-#include "../../../util/bits/fd_bits.h"
 
 #include <stdalign.h> /* alignof */
 #include <errno.h>
@@ -131,7 +130,7 @@ create_udp_socket( int    sock_fd,
 
   struct sockaddr_in saddr = {
     .sin_family      = AF_INET,
-    .sin_addr.s_addr = fd_uint_bswap( bind_addr ),
+    .sin_addr.s_addr = bind_addr,
     .sin_port        = fd_ushort_bswap( udp_port ),
   };
   if( FD_UNLIKELY( 0!=bind( orig_fd, fd_type_pun_const( &saddr ), sizeof(struct sockaddr_in) ) ) ) {

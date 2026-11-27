@@ -2,6 +2,7 @@
 #include "fd_http_server.h"
 #include "fd_http_server_private.h"
 #include "../../util/fd_util.h"
+#include "../../util/net/fd_ip4.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -172,11 +173,14 @@ test_content_length_overflow_close( void ) {
 
   fd_http_server_t * http = fd_http_server_join( fd_http_server_new( scratch, params, callbacks, &state ) );
   FD_TEST( http );
-  FD_TEST( fd_http_server_listen( http, 0U, 0U ) );
+  /* The listen address is a network-byte-order uint (FD_IP4_ADDR), as
+     everywhere in Firedancer; the transport must not byte-swap it. */
+  FD_TEST( fd_http_server_listen( http, FD_IP4_ADDR( 127, 0, 0, 1 ), 0U ) );
 
   struct sockaddr_in server_addr = {0};
   socklen_t server_addr_sz = sizeof( server_addr );
   FD_TEST( !getsockname( fd_http_server_fd( http ), fd_type_pun( &server_addr ), &server_addr_sz ) );
+  FD_TEST( server_addr.sin_addr.s_addr==htonl( INADDR_LOOPBACK ) );
   ushort server_port = ntohs( server_addr.sin_port );
 
   int client_fd = socket( AF_INET, SOCK_STREAM, 0 );

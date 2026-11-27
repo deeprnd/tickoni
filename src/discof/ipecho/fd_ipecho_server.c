@@ -3,7 +3,6 @@
 
 #include "../../util/fd_util.h"
 #include "../../util/net/fd_ip4.h"
-#include "../../util/bits/fd_bits.h"
 
 #include <errno.h>
 #include <unistd.h>
@@ -157,7 +156,7 @@ fd_ipecho_server_init( fd_ipecho_server_t * server,
   struct sockaddr_in addr = {
     .sin_family      = AF_INET,
     .sin_port        = fd_ushort_bswap( port ),
-    .sin_addr.s_addr = fd_uint_bswap( address ),
+    .sin_addr.s_addr = address,
   };
 
   if( FD_UNLIKELY( -1==bind( server->sockfd, fd_type_pun( &addr ), sizeof( addr ) ) ) ) {
