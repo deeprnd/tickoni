@@ -89,8 +89,8 @@ tkgate_during_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulon
     (void)in_idx; (void)seq;
     ctx->stage_valid = 0;
     ctx->stage_ok    = 0;
-    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
     ctx->stage_valid = 1;
+    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
     if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT || sz!=TK_EVENT_SIZE ) ) return;
     if( FD_UNLIKELY( !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
     memcpy( &ctx->stage, stk_link_in_laddr( &ctx->in, chunk ), TK_EVENT_SIZE );
@@ -113,6 +113,10 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->published++;
     }
+    if( ctx->event_count && ctx->published+ctx->wire_invalid==ctx->event_count ) {
+        TkGateEndMsg end = { .accepted_count = ctx->published };
+        stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_GATE_END, &end, sizeof(end) );
+    }
     stk_publish_counter( ctx->cnc, 0UL, ctx->published );
     stk_publish_counter( ctx->cnc, 1UL, ctx->wire_invalid );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
@@ -121,7 +125,7 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
 }
 
 #define STEM_NAME tkgate
-#define STEM_BURST (1UL)
+#define STEM_BURST (2UL)
 #define STEM_LAZY ((long)10e6)
 #define STEM_CALLBACK_CONTEXT_TYPE tkgate_ctx_t
 #define STEM_CALLBACK_CONTEXT_ALIGN TKGATE_CTX_ALIGN

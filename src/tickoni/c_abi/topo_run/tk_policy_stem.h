@@ -23,15 +23,33 @@ extern void * tk_get_policy_run_unprivileged_init( void );
 extern ulong tkpoly_tile_scratch_align( void );
 extern ulong tkpoly_tile_scratch_footprint( void );
 
-/* These configure behavior only.  Scratch queries remain valid before either
-   setter is called because the policy context has a fixed footprint. */
+/* Configures behavior only.  Scratch queries remain valid before the setter
+   is called because the policy context has a fixed footprint.  The payment
+   policy is not configuration: tkpoly starts with none and changes it only
+   through an allowed policy update event. */
 extern void tkpoly_set_event_count( uint64_t event_count );
-extern void tkpoly_set_policy_limit_cents( int64_t policy_limit_cents );
 
 extern uint8_t tkpoly_policy_helper( uint8_t decision,
                                      int is_duplicate,
                                      int64_t amount_cents,
                                      int64_t policy_limit_cents );
+
+/* A payment's outcome with the policy the tile holds: malformed > duplicate >
+   no policy (deny) > high-amount. */
+extern uint8_t tkpoly_payment_helper( uint8_t decision,
+                                      int is_duplicate,
+                                      int64_t amount_cents,
+                                      int policy_present,
+                                      int64_t policy_limit_cents );
+
+/* A policy update's outcome: malformed > duplicate > actor role > state.
+   `*result` receives a TK_POLICY_RESULT_* code (tk_event_wire.h). */
+extern uint8_t tkpoly_policy_update_helper( uint8_t decision,
+                                            int is_duplicate,
+                                            uint8_t op,
+                                            uint8_t actor_role,
+                                            int policy_present,
+                                            uint8_t * result );
 
 /* The argument is the owning tile object's scratch base, not a child-process
    pointer.  These accessors expose committed counters without leaking the

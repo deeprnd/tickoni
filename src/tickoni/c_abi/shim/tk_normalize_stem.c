@@ -72,7 +72,9 @@ typedef struct {
     int      input_exhausted;
 
     /* Output dcache allocation state */
-    stk_link_out_t out;   /* the pipeline output */
+    stk_link_out_t out[2]; /* normal path and required rejection audit path */
+    ulong normal_out;
+    ulong audit_out;
 
     /* Optional diagnostic link to tkdiag (stem_diag.h) */
     stk_diag_out_t diag;
@@ -100,8 +102,7 @@ static void tknorm_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
 #define STEM_CALLBACK_DURING_FRAG         tknorm_during_frag
 #define STEM_CALLBACK_AFTER_FRAG          tknorm_after_frag
 #define STEM_CALLBACK_SHOULD_SHUTDOWN(ctx) \
-  ( (ctx)->input_exhausted || \
-    ( (ctx)->idle_ticks > 10000L ) || \
+    ( (ctx)->input_exhausted || \
     ( (ctx)->cnc && fd_cnc_signal_query( (fd_cnc_t *)(ctx)->cnc ) == FD_CNC_SIGNAL_HALT ) )
 
 #include "disco/metrics/fd_metrics.h"
@@ -141,10 +142,20 @@ static uint64_t
 tknorm_event_hash( TkEvent const * ev ) {
     uint64_t h = 0ULL;  /* AUDIT_INITIAL_HASH == 0 in audit_consts.h */
     if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST ) {
-        TkAgentRequestMsg canon = ev->body.agent_request;
+        /* Byte copy, then zero every padding byte: a producer controls them,
+           so hashing them would give equivalent requests different hashes and
+           let a duplicate past tkdedu.  That includes the implicit tail of
+           ModelRequestMsg after case_id (static asserts in audit_schema.h). */
+        TkAgentRequestMsg canon;
+        memcpy( &canon, &ev->body.agent_request, sizeof(canon) );
         canon._pad             = 0U;
+        memset( canon._pad1, 0, sizeof(canon._pad1) );
         canon.prompt_ref._pad  = 0U;
         canon.scope._pad0      = 0U;
+        {
+            ulong tail = offsetof(ModelRequestMsg, case_id) + sizeof(canon.scope.case_id);
+            memset( (uint8_t *)&canon.scope + tail, 0, sizeof(canon.scope) - tail );
+        }
         canon.scope.run_id     = 0UL;
         memset( canon.scope.trace_id, 0, sizeof(canon.scope.trace_id) );
         canon.scope.request_id = 0UL;
@@ -153,6 +164,20 @@ tknorm_event_hash( TkEvent const * ev ) {
         tknorm_fnv_bytes( &h, &kind, 1UL );
         tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
         tknorm_fnv_bytes( &h, (uint8_t const *)&canon, sizeof(canon) );
+        return h;
+    }
+    if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
+        /* The request's own fields only: result and applied_version are
+           tkpoly's, and the padding is the producer's, so none of them is
+           hashed. */
+        TkEventPolicyUpdate const * u = &ev->body.policy_update;
+        uint8_t kind = ev->kind;
+        tknorm_fnv_bytes( &h, &kind, 1UL );
+        tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
+        tknorm_fnv_u64( &h, (uint64_t)u->limit_cents, 8 );
+        tknorm_fnv_u64( &h, (uint64_t)u->op, 1 );
+        tknorm_fnv_u64( &h, (uint64_t)u->actor_role, 1 );
+        tknorm_fnv_bytes( &h, u->currency, 3UL );
         return h;
     }
     TkEventPayment const * p = &ev->body.payment;
@@ -181,6 +206,17 @@ tknorm_event_valid( TkEvent const * ev ) {
         if( r->prompt_ref.prompt_len==0U ||
             r->prompt_ref.prompt_len>(uint32_t)TKAGNT_PROMPT_MAX_BYTES )       return 0;
         return 1;
+    }
+    if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
+        /* Shape only.  Whether the actor may do this, and whether the policy is
+           in the state the operation needs, is tkpoly's decision.  The limit has
+           one canonical encoding per operation, so equivalent requests hash
+           alike. */
+        TkEventPolicyUpdate const * u = &ev->body.policy_update;
+        if( memcmp( u->currency, "USD", 3 )!=0 )                         return 0;
+        if( u->op==TK_POLICY_OP_CREATE || u->op==TK_POLICY_OP_UPDATE )   return u->limit_cents>0;
+        if( u->op==TK_POLICY_OP_DELETE )                                 return u->limit_cents==0;
+        return 0;
     }
     return 0;
 }
@@ -279,13 +315,24 @@ tknorm_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     /* Shared boilerplate: find CNC and set ctx->cnc */
     STK_UNPRIV_INIT(topo, tile, ctx);
 
-    /* One pipeline output (index 0), plus the optional diagnostic link last. */
-    stk_diag_out_init(&ctx->diag, topo, tile, 1UL);
+    /* Cardinality before indexing the link arrays: one input, as tkpoly. */
+    if (FD_UNLIKELY(tile->in_cnt != 1UL))
+        FD_LOG_ERR(( "tknorm: expected exactly one input link, found %lu", tile->in_cnt ));
+
+    ulong pipeline_outs = tile->out_cnt - (stk_diag_out_find( topo, tile )!=ULONG_MAX ? 1UL : 0UL);
+    if( FD_UNLIKELY( pipeline_outs<1UL || pipeline_outs>2UL ) )
+        FD_LOG_ERR(( "tknorm: expected one or two pipeline outputs, found %lu", pipeline_outs ));
+    stk_diag_out_init(&ctx->diag, topo, tile, pipeline_outs);
+    ctx->audit_out = stk_out_find_consumer( topo, tile, TILE_ID_TKAUDT );
+    ctx->normal_out = stk_out_find_consumer( topo, tile, TILE_ID_TKDEDU );
+    if( FD_UNLIKELY( ctx->audit_out==ULONG_MAX ) )
+        FD_LOG_ERR(( "tknorm: a direct tkaudt rejection link is required" ));
+    if( ctx->normal_out==ULONG_MAX ) ctx->normal_out = ctx->audit_out;
     stk_link_in_init (&ctx->in,  topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
-    stk_link_out_init(&ctx->out, topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
+    for( ulong o=0UL; o<pipeline_outs; o++ ) stk_link_out_init(&ctx->out[o], topo, tile, o, (ulong)TK_EVENT_SIZE);
 
     FD_LOG_NOTICE(( "tknorm: unprivileged init tile_id=%lu cnc=%p out_chunk0=%lu out_wmark=%lu",
-                    tile->id, ctx->cnc, ctx->out.chunk0, ctx->out.wmark ));
+                    tile->id, ctx->cnc, ctx->out[ctx->normal_out].chunk0, ctx->out[ctx->normal_out].wmark ));
 }
 
 static void
@@ -296,7 +343,7 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
                     ulong          chunk,
                     ulong          sz,
                     ulong          ctl ) {
-    (void)in_idx; (void)seq; (void)sig; (void)ctl;
+    (void)in_idx; (void)seq; (void)ctl;
 
     /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
        overrun), and a stale stage_valid would let the next AFTER_FRAG publish
@@ -304,7 +351,7 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
     ctx->stage_valid = 0;
 
     /* Shared boilerplate: empty check, size check, wksp check, chunk→gaddr */
-    if (!stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
+    if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
         return;
     if (FD_UNLIKELY(!stk_link_in_contains(&ctx->in, chunk)))
         return;
@@ -314,6 +361,15 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
        the staged copy; counters, progress and the publish are committed in
        AFTER_FRAG, after fd_stem has confirmed the fragment was intact. */
     memcpy(ctx->output_msg, msg_in, sizeof(TkEvent));
+
+    if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
+        if( FD_UNLIKELY( !tk_event_run_end_ok( ctx->output_msg ) ) )
+            FD_LOG_ERR(( "tknorm: malformed run-end event" ));
+        ctx->output_msg->pipeline_hops += 1;
+        ctx->stage_valid = 1;
+        ctx->stage_sz = TK_EVENT_SIZE;
+        return;
+    }
 
     int valid = tknorm_event_valid(ctx->output_msg);
     ctx->output_msg->event_hash = tknorm_event_hash(ctx->output_msg);
@@ -352,11 +408,20 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
         return;
     ctx->stage_valid = 0;
 
+    if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
+        stk_link_out_publish(&ctx->out[ctx->normal_out], stem, ctx->normal_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+        if( ctx->audit_out!=ctx->normal_out )
+            stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+        ctx->input_exhausted = 1;
+        return;
+    }
+
     if (ctx->output_msg->decision == (uint8_t)POLICY_MALFORMED_DROP) ctx->invalid += 1;
     else                                                             ctx->normalized += 1;
 
     /* Publish the staged message. */
-    stk_link_out_publish(&ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+    ulong out_idx = ctx->output_msg->decision==(uint8_t)POLICY_MALFORMED_DROP ? ctx->audit_out : ctx->normal_out;
+    stk_link_out_publish(&ctx->out[out_idx], stem, out_idx, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
 
     /* Publish the two registry-owned counters (tile_registry.zig maps
        app[0]=normalized, app[1]=invalid for tknorm). */
@@ -369,7 +434,6 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
 
     /* Shared boilerplate: event-count gating, checked against the
        post-increment total so the gate fires on the Nth fragment. */
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->normalized + ctx->invalid);
 }
 
 /* ─── Run entry point ─── */

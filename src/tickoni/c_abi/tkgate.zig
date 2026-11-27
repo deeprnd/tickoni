@@ -45,10 +45,12 @@ test "tkgate stem descriptor and scratch" {
     try std.testing.expect(tkgate_tile_scratch_footprint() >= @sizeOf(TkEvent));
 }
 
-test "tkgate wire: a user request passes, of either kind" {
+test "tkgate wire: a user request passes, of every kind" {
     var ev = validEvent();
     try std.testing.expect(wireOk(&ev));
     ev.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
+    try std.testing.expect(wireOk(&ev));
+    ev.kind = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
     try std.testing.expect(wireOk(&ev));
 }
 
@@ -73,7 +75,7 @@ test "tkgate wire: each malformed field fails closed" {
         }.f,
         struct {
             fn f(e: *TkEvent) void {
-                e.kind = 3;
+                e.kind = audit_mod.TK_EVENT_KIND_RUN_END;
             }
         }.f,
         struct {
@@ -101,6 +103,11 @@ test "tkgate wire: each malformed field fails closed" {
         struct {
             fn f(e: *TkEvent) void {
                 e.flags = 0x80;
+            }
+        }.f,
+        struct {
+            fn f(e: *TkEvent) void {
+                e.flags = audit_mod.TK_EVENT_FLAG_DISPATCHED;
             }
         }.f,
         struct {

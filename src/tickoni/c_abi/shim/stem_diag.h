@@ -49,7 +49,7 @@
 
 /* Inputs whose backlog a tile tracks.  tkaudt has the most (one per audit
    producer); eight covers every payment topology. */
-#define STK_DIAG_MAX_IN (8UL)
+#define STK_DIAG_MAX_IN FD_TOPO_MAX_TILE_IN_LINKS
 
 typedef struct {
     int      present;    /* 1 when this tile has a diagnostic link; 0 (the zeroed state) when it has none */

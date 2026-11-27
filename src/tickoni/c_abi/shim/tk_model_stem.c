@@ -79,6 +79,8 @@ typedef struct {
 
     /* Staged fragment (written in during_frag, fed in after_frag) */
     int      stage_valid;
+    int      stage_is_end;
+    TkRunEndMsg stage_end;
     int      stage_som;
     int      stage_eom;
     ulong    stage_sz;
@@ -469,7 +471,7 @@ tkmodl_during_frag( tkmodl_ctx_t * ctx,
                     ulong          chunk,
                     ulong          sz,
                     ulong          ctl ) {
-    (void)in_idx; (void)seq; (void)sig;
+    (void)in_idx; (void)seq;
 
     ctx->stage_valid = 0;
 
@@ -482,6 +484,17 @@ tkmodl_during_frag( tkmodl_ctx_t * ctx,
     /* Chunk bounds: [chunk0, wmark] of the input dcache, workspace-relative. */
     if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) )
         return;
+
+    if( sig==TK_LINK_SIG_RUN_END ) {
+        if( FD_UNLIKELY( sz!=sizeof(TkRunEndMsg) ||
+                         !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
+        memcpy( &ctx->stage_end, stk_link_in_laddr( &ctx->in, chunk ), sizeof(TkRunEndMsg) );
+        ctx->stage_is_end = 1;
+        ctx->stage_valid = 1;
+        return;
+    }
+    if( FD_UNLIKELY( sig!=TK_LINK_SIG_MODEL_REQUEST ) ) return;
+    ctx->stage_is_end = 0;
 
     /* Copy first, then judge the copy: the producer may overrun while we
        read, and fd_stem discards the fragment in that case. */
@@ -640,9 +653,6 @@ tkmodl_handle_request( tkmodl_ctx_t * ctx, fd_stem_context_t * stem ) {
     stk_publish_counter( ctx->cnc, 0UL, ctx->allowed );
     stk_publish_counter( ctx->cnc, 1UL, ctx->denied );
 
-    /* Gate on processed: allowed and denied both count toward completion.  The
-       shutdown condition also waits for the result to finish sending. */
-    STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->processed );
 }
 
 static void
@@ -659,6 +669,13 @@ tkmodl_after_frag( tkmodl_ctx_t *      ctx,
     if( !ctx->stage_valid )
         return;
     ctx->stage_valid = 0;
+
+    if( ctx->stage_is_end ) {
+        if( FD_UNLIKELY( ctx->stage_end.count<ctx->processed || ctx->tx_active ) )
+            FD_LOG_ERR(( "tkmodl: invalid run-end while a result is pending" ));
+        ctx->input_exhausted = 1;
+        return;
+    }
 
     tk_ns_t now = (tk_ns_t)fd_log_wallclock_nanos();
     tk_mp_status_t st = tk_mp_rx_feed( &ctx->rx, ctx->stage, ctx->stage_sz, ctx->stage_som, ctx->stage_eom, now );

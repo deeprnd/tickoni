@@ -32,7 +32,7 @@ extern void tkcase_set_rng_seed( ulong seed );
 
 /* Read from the tile object's scratch base (any process). */
 extern ulong tkcase_consumed( void * scratch );             /* events committed */
-extern ulong tkcase_forwarded( void * scratch );            /* event fragments published, summed over tkpoly and tkdisp */
+extern ulong tkcase_forwarded( void * scratch );            /* event fragments published to tkpoly */
 extern ulong tkcase_case_audit_emitted( void * scratch );   /* lifecycle records published */
 extern ulong tkcase_capsule_count( void * scratch );        /* events in the capsule */
 extern ulong tkcase_capsule_hash( void * scratch );         /* their capsule hash (tk_capsule_hash.h) */

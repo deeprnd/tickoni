@@ -77,7 +77,7 @@ test "tkings framing: each malformed envelope field fails closed" {
         }.f,
         struct {
             fn f(e: *TkEvent) void {
-                e.kind = 3;
+                e.kind = audit_mod.TK_EVENT_KIND_RUN_END;
             }
         }.f,
         struct {
@@ -98,6 +98,11 @@ test "tkings framing: each malformed envelope field fails closed" {
         struct {
             fn f(e: *TkEvent) void {
                 e.flags = 0x80;
+            }
+        }.f,
+        struct {
+            fn f(e: *TkEvent) void {
+                e.flags = audit_mod.TK_EVENT_FLAG_DISPATCHED;
             }
         }.f,
         // Only tkrepl may mark an event as a replay.

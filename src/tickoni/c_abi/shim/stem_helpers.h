@@ -60,6 +60,25 @@
 
 #include "disco/topo/fd_topo.h"
 #include "util/wksp/fd_wksp.h"
+#include <string.h>
+
+/* Output index bound by the receiving tile's identity.  A missing or
+   ambiguous destination is a topology error for correctness-bearing links. */
+static inline ulong
+stk_out_find_consumer( fd_topo_t const * topo, fd_topo_tile_t const * tile, char const * name ) {
+    ulong found = ULONG_MAX;
+    for( ulong o=0UL; o<tile->out_cnt; o++ )
+        for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+            fd_topo_tile_t const * other = &topo->tiles[t];
+            if( strcmp( other->name, name ) ) continue;
+            for( ulong i=0UL; i<other->in_cnt; i++ )
+                if( other->in_link_id[i]==tile->out_link_id[o] ) {
+                    if( FD_UNLIKELY( found!=ULONG_MAX ) ) FD_LOG_ERR(( "%s: more than one output to %s", tile->name, name ));
+                    found = o;
+                }
+        }
+    return found;
+}
 
 // ── Context, Workspace, and CNC ──
 

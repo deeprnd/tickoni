@@ -1,7 +1,8 @@
 /* tk_audit_stem.c — Stem fd_stem tile for tkaudt.
 
-   Phase 1: wire the stem tile, verify it runs without crashing.
-   Phase 3.2: build real audit events with hash chain (in-progress).
+   Appends records in global tkings ingress-ordinal order. Inputs from
+   tknorm and tkdedu carry rejected events directly to the audit chain.
+   Run-end controls close each event input after its last event.
 
    Stem tile behavior, per the fd_stem callback contract in stem_helpers.h:
    - DURING_FRAG: validate framing and build the AuditEvent into the next,
@@ -105,6 +106,10 @@ typedef struct {
     /* Staging flag: set by DURING_FRAG once the record is built into the
        uncommitted ring slot, cleared by AFTER_FRAG once it is committed. */
     int32_t  stage_valid;
+    /* Set by DURING_FRAG when it refuses a fragment (unknown input, chunk out
+       of range, wrong sig, size, wire version or field value); AFTER_FRAG,
+       reached only for an intact fragment, counts it in `rejected`. */
+    int32_t  stage_reject;
 
     /* Per-input fragment bounds.  tkaudt is a fan-in sink (the spine event link
        plus one model-audit link per tkmodl instance), and each input has its
@@ -137,7 +142,18 @@ typedef struct {
        committed only once the policy record of its own event is. */
     int      has_event_input;   /* a spine event link feeds an ordered tkaudt */
     uint64_t event_committed;   /* policy records committed (ordered mode) */
-    uint64_t rejected;            /* records refused: late, duplicate, out of order, or no room */
+    uint64_t dispatched_committed; /* event records that require an agent record */
+    uint64_t source_next[TK_EVENT_SOURCE_CNT];
+    uint64_t end_source_next[TK_EVENT_SOURCE_CNT];
+    uint64_t end_ordinal;
+    uint8_t  event_input_end[TKAUDT_MAX_INPUTS];
+    uint8_t  event_input_held[TKAUDT_MAX_INPUTS];
+    uint64_t event_input_held_ordinal[TKAUDT_MAX_INPUTS];
+    ulong    event_input_cnt;
+    ulong    event_end_cnt;
+    int      end_target_set;
+    int      event_end_complete;
+    uint64_t rejected;            /* records refused: malformed, late, duplicate, out of order, or no room */
 
     /* Committed-order watermark (fseq, single writer).  Holds the admission
        ordinal of the last agent record committed; ULONG_MAX before the first.
@@ -147,6 +163,9 @@ typedef struct {
     /* Case order (a tkcase input): see the file comment.  One case per run. */
     int      has_case_input;
     int      case_opened;         /* the creation record is committed */
+    int      case_open_held;
+    AuditEvent case_open_ev;
+    uint64_t case_seen;
     int      case_closed;         /* the completion record is committed */
     uint64_t case_id;             /* the creation record's */
     int      case_close_held;     /* a completion record waits for the case's last records */
@@ -161,6 +180,12 @@ typedef struct {
     uint8_t  stage_role;
     uint64_t stage_seq;           /* model: request_id; agent: agent_seq; case: event_count */
     uint8_t  stage_has_model;     /* agent: a model record precedes it */
+    uint8_t  stage_is_end;
+    uint8_t  stage_source;
+    uint8_t  stage_dispatched;
+    uint64_t stage_ordinal;
+    uint64_t stage_source_offset;
+    TkEventRunEnd stage_end;
     AuditEvent stage;
 
     ulong    model_held_cnt;
@@ -177,6 +202,21 @@ typedef struct {
 #define TKAUDT_CTX_ALIGN alignof(tk_audit_ctx_t)
 #define TKAUDT_AUDIT_CAPACITY 16384
 
+/* The exact fragment size a role's input carries.  One definition for
+   DURING_FRAG's size check and unprivileged_init's MTU check.  An IDLE input
+   carries no record, so it only needs a dcache. */
+static inline ulong
+tk_audit_role_frag_sz( uint8_t role ) {
+    switch( role ) {
+    case TKAUDT_ROLE_CASE:   return sizeof(TkCaseAuditMsg);
+    case TKAUDT_ROLE_REPLAY: return sizeof(TkReplAuditMsg);
+    case TKAUDT_ROLE_MODEL:  return sizeof(ModelAuditMsg);
+    case TKAUDT_ROLE_AGENT:  return sizeof(TkAgentAuditMsg);
+    case TKAUDT_ROLE_IDLE:   return 1UL;
+    default:                 return (ulong)TK_EVENT_SIZE;
+    }
+}
+
 /* Forward declarations for Firedancer callback typedefs (2 params each).
    All callback functions MUST be static — they are used by the
    STEM_CALLBACK_* macros which fd_stem.c expands into calls within
@@ -190,6 +230,9 @@ typedef struct {
 static void tk_audit_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile );
 static void tk_audit_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile );
 static int  tk_audit_before_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig );
+static int  tk_audit_returnable_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig,
+                                      ulong chunk, ulong sz, ulong ctl, ulong tsorig, ulong tspub,
+                                      fd_stem_context_t * stem );
 static void tk_audit_during_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig,
                                    ulong chunk, ulong sz, ulong ctl );
 static void tk_audit_after_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig,
@@ -205,6 +248,7 @@ static void tk_audit_run( fd_topo_t * topo, fd_topo_tile_t * tile );
 #define STEM_CALLBACK_DURING_HOUSEKEEPING(ctx) stk_cnc_liveness( (ctx)->cnc )
 #define STEM_CALLBACK_BEFORE_FRAG   tk_audit_before_frag
 #define STEM_CALLBACK_DURING_FRAG   tk_audit_during_frag
+#define STEM_CALLBACK_RETURNABLE_FRAG tk_audit_returnable_frag
 #define STEM_CALLBACK_AFTER_FRAG    tk_audit_after_frag
 #define STEM_CALLBACK_SHOULD_SHUTDOWN(ctx) \
   ( (ctx)->input_exhausted || \
@@ -219,6 +263,7 @@ static void tk_audit_run( fd_topo_t * topo, fd_topo_tile_t * tile );
 #undef STEM_CALLBACK_DURING_HOUSEKEEPING
 #undef STEM_CALLBACK_BEFORE_FRAG
 #undef STEM_CALLBACK_DURING_FRAG
+#undef STEM_CALLBACK_RETURNABLE_FRAG
 #undef STEM_CALLBACK_AFTER_FRAG
 #undef STEM_CALLBACK_SHOULD_SHUTDOWN
 
@@ -323,14 +368,14 @@ tk_audit_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile 
     /* A sink: no pipeline output, only the optional diagnostic link. */
     stk_diag_out_init( &ctx->diag, topo, tile, 0UL );
 
-    /* Per-input fragment bounds.  Fail closed: an unjoined workspace or a
-       missing dcache has no range to check against. */
     if( FD_UNLIKELY( tile->in_cnt<1UL || tile->in_cnt>TKAUDT_MAX_INPUTS ) )
         FD_LOG_ERR(( "tkaudt: expected 1..%lu input links, found %lu", TKAUDT_MAX_INPUTS, tile->in_cnt ));
-    for( ulong i=0UL; i<tile->in_cnt; i++ ) stk_link_in_init( &ctx->in[i], topo, tile, i, 1UL );
     ctx->in_cnt = tile->in_cnt;
 
-    /* Bind each input to its producer's identity. */
+    /* Bind each input to its producer's identity.  Deny by default: a spine
+       event link comes from a spine tile, or from outside the tile graph (no
+       producer: a link fed by a test harness); any other producer is a
+       topology this tile does not audit. */
     for( ulong i=0UL; i<tile->in_cnt; i++ ) {
         char const * producer = NULL;
         for( ulong t=0UL; t<topo->tile_cnt && !producer; t++ ) {
@@ -344,11 +389,21 @@ tk_audit_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile 
                                strcmp( producer, TILE_ID_TKADPT )==0 ) ) ctx->in_role[i] = TKAUDT_ROLE_IDLE;
         else if( producer && strcmp( producer, TILE_ID_TKCASE )==0 ) ctx->in_role[i] = TKAUDT_ROLE_CASE;
         else if( producer && strcmp( producer, TILE_ID_TKREPL )==0 ) ctx->in_role[i] = TKAUDT_ROLE_REPLAY;
-        else                                                         ctx->in_role[i] = TKAUDT_ROLE_EVENT;
+        else if( !producer ||
+                 strcmp( producer, TILE_ID_TKINGS )==0 || strcmp( producer, TILE_ID_TKNORM )==0 ||
+                 strcmp( producer, TILE_ID_TKDEDU )==0 || strcmp( producer, TILE_ID_TKPOLY )==0 )
+                                                                     ctx->in_role[i] = TKAUDT_ROLE_EVENT;
+        else
+            FD_LOG_ERR(( "tkaudt: input link %lu is produced by %s, which has no audit record", i, producer ));
         if( ctx->in_role[i]==TKAUDT_ROLE_AGENT ) ctx->ordered = 1;
+        /* Per-input fragment bounds, sized for the record this input carries:
+           a short MTU would let a full-size fragment near the watermark read
+           past the dcache.  Fail closed: an unjoined workspace or a missing
+           dcache has no range to check against. */
+        stk_link_in_init( &ctx->in[i], topo, tile, i, tk_audit_role_frag_sz( ctx->in_role[i] ) );
     }
     for( ulong i=0UL; i<tile->in_cnt; i++ ) {
-        if( ctx->in_role[i]==TKAUDT_ROLE_EVENT ) ctx->has_event_input = 1;
+        if( ctx->in_role[i]==TKAUDT_ROLE_EVENT ) { ctx->has_event_input = 1; ctx->event_input_cnt++; }
         if( ctx->in_role[i]==TKAUDT_ROLE_CASE ) {
             if( FD_UNLIKELY( ctx->has_case_input ) )
                 FD_LOG_ERR(( "tkaudt: more than one case-audit input" ));
@@ -529,11 +584,40 @@ tk_audit_before_frag( tk_audit_ctx_t * ctx,
     (void)seq; (void)sig;
     if( FD_UNLIKELY( in_idx>=ctx->in_cnt ) ) return 0;
     uint8_t role = ctx->in_role[in_idx];
-    if( ctx->has_case_input && role!=TKAUDT_ROLE_CASE && !ctx->case_opened ) return -1;
     if( role==TKAUDT_ROLE_REPLAY ) return ctx->case_closed ? 0 : -1;
-    if( FD_LIKELY( !ctx->ordered || !ctx->has_event_input ) ) return 0;
-    if( role!=TKAUDT_ROLE_EVENT ) return 0;
-    return ctx->event_committed > ctx->agent_committed ? -1 : 0;
+    return 0;
+}
+
+/* Every event input is reliable.  Hold only a future ordinal (or the event
+   after a dispatched run) on its own link; the other event inputs remain
+   pollable, so the missing ordinal can reach the chain. */
+static int
+tk_audit_returnable_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig,
+                          ulong chunk, ulong sz, ulong ctl, ulong tsorig, ulong tspub,
+                          fd_stem_context_t * stem ) {
+    (void)seq; (void)sig; (void)chunk; (void)sz; (void)ctl;
+    (void)tsorig; (void)tspub; (void)stem;
+    if( !ctx->stage_valid || ctx->stage_role!=TKAUDT_ROLE_EVENT || ctx->stage_is_end ) return 0;
+    if( FD_UNLIKELY( ctx->event_input_end[in_idx] || ctx->stage_ordinal<ctx->event_committed ) )
+        FD_LOG_ERR(( "tkaudt: repeated event ordinal %lu", (ulong)ctx->stage_ordinal ));
+    if( ctx->stage_ordinal>ctx->event_committed ) {
+        ctx->event_input_held[in_idx] = 1;
+        ctx->event_input_held_ordinal[in_idx] = ctx->stage_ordinal;
+        ulong known = 0UL;
+        int have_next = 0;
+        for( ulong i=0UL; i<ctx->in_cnt; i++ ) {
+            if( ctx->in_role[i]!=TKAUDT_ROLE_EVENT ) continue;
+            if( ctx->event_input_end[i] || ctx->event_input_held[i] ) known++;
+            if( ctx->event_input_held[i] && ctx->event_input_held_ordinal[i]==ctx->event_committed ) have_next = 1;
+        }
+        if( FD_UNLIKELY( known==ctx->event_input_cnt && !have_next ) )
+            FD_LOG_ERR(( "tkaudt: missing event ordinal %lu", (ulong)ctx->event_committed ));
+        return 1;
+    }
+    if( ctx->dispatched_committed>ctx->agent_committed ) return 1;
+    if( ctx->stage.header.case_id && ctx->has_case_input && !ctx->case_opened && !ctx->case_open_held ) return 1;
+    ctx->event_input_held[in_idx] = 0;
+    return 0;
 }
 
 static void
@@ -548,8 +632,10 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
 
     /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
        overrun), and a stale stage_valid would let the next AFTER_FRAG commit
-       a record built from an abandoned fragment. */
-    ctx->stage_valid = 0;
+       a record built from an abandoned fragment.  Every return below that
+       does not stage a record is a refusal, counted by AFTER_FRAG. */
+    ctx->stage_valid  = 0;
+    ctx->stage_reject = 1;
 
     /* The chunk is only meaningful against the input it arrived on: reject an
        unknown input, and a chunk outside that input's own dcache range,
@@ -580,8 +666,7 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
         if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT ) ) return;
     }
 
-    ulong want = is_case ? sizeof(TkCaseAuditMsg) : is_repl ? sizeof(TkReplAuditMsg) : is_model ? sizeof(ModelAuditMsg) : is_agent ? sizeof(TkAgentAuditMsg) : (ulong)TK_EVENT_SIZE;
-    if( !stk_validate_frag( sz, want, in->wksp ) )
+    if( !stk_validate_frag( sz, tk_audit_role_frag_sz( role ), in->wksp ) )
         return;
 
     /* Build into the single staging event: nothing observes it until
@@ -599,6 +684,7 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
     ctx->stage_role      = role;
     ctx->stage_seq       = 0UL;
     ctx->stage_has_model = 0;
+    ctx->stage_is_end    = 0;
 
     if( is_case ) {
         TkCaseAuditMsg c;
@@ -689,6 +775,31 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
 
     TkEvent const * msg = stk_link_in_laddr( in, chunk );
 
+    if( msg->kind==TK_EVENT_KIND_RUN_END ) {
+        if( !tk_event_run_end_ok( msg ) ) return;
+        ctx->stage_end = msg->body.run_end;
+        ctx->stage_is_end = 1;
+        ctx->stage_valid = 1;
+        return;
+    }
+
+    /* Same rule as every other role: the wire version, and a decision that is
+       a PolicyOutcome.  Read once: the value checked is the value chained. */
+    uint8_t decision = msg->decision;
+    if( msg->version!=TK_EVENT_WIRE_VERSION ) return;
+    if( decision>POLICY_REQUIRE_MORE_EVIDENCE ) return;
+    if( msg->source==0U || msg->source>=TK_EVENT_SOURCE_CNT ) return;
+    if( msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+        msg->kind!=TK_EVENT_KIND_POLICY_UPDATE ) return;
+    if( (msg->flags & TK_EVENT_FLAG_DISPATCHED) &&
+        (decision!=(uint8_t)POLICY_ALLOW ||
+         (msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+         memcmp( msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by) )) ) return;
+    ctx->stage_source = msg->source;
+    ctx->stage_ordinal = msg->global_ordinal;
+    ctx->stage_source_offset = msg->source_offset;
+    ctx->stage_dispatched = !!(msg->flags & TK_EVENT_FLAG_DISPATCHED);
+
     /* Populate header from available sources.
        TkEvent provides: trace_id, case_id, source_offset, event_hash,
        decision, decided_by.
@@ -703,23 +814,49 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
 
     /* Populate payload — this is a policy_decision record. */
     event->record_type       = RECORD_POLICY_DECISION;
-    event->policy_decision.outcome         = (PolicyOutcome)msg->decision;
+    event->policy_decision.outcome         = (PolicyOutcome)decision;
     event->policy_decision.rule_id         = 0; /* stub */
     event->policy_decision.source_event_hash = msg->event_hash;
     /* failed_scope_dim, taxonomy_id, etc. are zeroed by memset above. */
+
+    /* A policy update records what tkpoly decided: the policy version after the
+       event (rule_id), the operation (classification_code) and, for a denial,
+       the dimension that failed.  A malformed update carries no result.  The
+       new limit is not in the record; the source event hash identifies the
+       request that carries it. */
+    if( msg->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
+        TkEventPolicyUpdate const * u = &msg->body.policy_update;
+        uint8_t const result = u->result;
+        uint8_t const op     = u->op;
+        event->policy_decision.rule_id = u->applied_version;
+        char const * dim = NULL;
+        if( result==TK_POLICY_RESULT_DENIED_ROLE )        dim = "actor_role";
+        else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
+        else if( result==TK_POLICY_RESULT_DENIED_ABSENT ) dim = "policy_absent";
+        else if( result==TK_POLICY_RESULT_DENIED_OP )     dim = "policy_op";
+        if( dim ) memcpy( event->policy_decision.failed_scope_dim, dim, strlen( dim ) );
+        char const * cls = op==TK_POLICY_OP_CREATE ? "policy_update.create" :
+                           op==TK_POLICY_OP_UPDATE ? "policy_update.update" :
+                           op==TK_POLICY_OP_DELETE ? "policy_update.delete" : "policy_update";
+        memcpy( event->policy_decision.classification_code, cls, strlen( cls ) );
+    }
 
     ctx->stage_valid = 1;
 }
 
 /* Appends one event to the hash chain.  The slot becomes observable only once
-   audit_count advances. */
-static int
+   audit_count advances.
+
+   Fails closed when the chain is full: a record that cannot be appended is
+   never dropped, because every caller then treats the event as audited (the
+   event gate, the case gate, and the watermark tkagnt releases results on).
+   The tile stops instead, which the supervisor observes as a crash and which
+   back-pressures every producer on its reliable links. */
+static void
 tk_audit_commit( tk_audit_ctx_t * ctx, AuditEvent const * src ) {
-    if( FD_UNLIKELY( ctx->audit_count >= TKAUDT_AUDIT_CAPACITY ) ) {
-        FD_LOG_WARNING(( "tkaudt: audit ring buffer full at %lu", ctx->audit_count ));
-        ctx->rejected += 1;
-        return 0;
-    }
+    if( FD_UNLIKELY( ctx->audit_count >= TKAUDT_AUDIT_CAPACITY ) )
+        FD_LOG_ERR(( "tkaudt: audit chain full at %lu records; refusing to drop a record",
+                     (ulong)ctx->audit_count ));
     AuditEvent * event = &ctx->audit_records[ctx->audit_count];
     *event = *src;
 
@@ -732,7 +869,6 @@ tk_audit_commit( tk_audit_ctx_t * ctx, AuditEvent const * src ) {
 
     ctx->audit_count += 1;
     ctx->audited += 1;
-    return 1;
 }
 
 /* Commits, in admission order, every agent record whose model record (if it
@@ -744,7 +880,7 @@ tk_audit_drain( tk_audit_ctx_t * ctx ) {
         uint64_t seq = ctx->agent_held[head].seq;
 
         /* Event order: this event's policy record comes first. */
-        if( ctx->has_event_input && ctx->event_committed<seq ) return;
+        if( ctx->has_event_input && ctx->dispatched_committed<seq ) return;
 
         if( ctx->agent_held[head].has_model ) {
             ulong m = TKAUDT_HOLD;
@@ -774,9 +910,12 @@ static void
 tk_audit_case_drain( tk_audit_ctx_t * ctx ) {
     if( !ctx->case_close_held ) return;
     uint64_t n = ctx->case_close_events;
-    if( ctx->has_event_input && ctx->event_committed<n ) return;
-    if( ctx->ordered && ctx->agent_committed<n ) return;
-    if( tk_audit_commit( ctx, &ctx->case_close_ev ) ) ctx->case_closed = 1;
+    if( !ctx->event_end_complete ) return;
+    if( FD_UNLIKELY( ctx->case_seen!=n ) )
+        FD_LOG_ERR(( "tkaudt: case has %lu events, expected %lu", (ulong)ctx->case_seen, (ulong)n ));
+    if( ctx->ordered && ctx->agent_committed<ctx->dispatched_committed ) return;
+    tk_audit_commit( ctx, &ctx->case_close_ev );
+    ctx->case_closed = 1;
     ctx->case_close_held = 0;
 }
 
@@ -787,14 +926,13 @@ tk_audit_case_drain( tk_audit_ctx_t * ctx ) {
 static void
 tk_audit_case_stage( tk_audit_ctx_t * ctx ) {
     if( ctx->stage.record_type==RECORD_CASE_CREATION ) {
-        if( ctx->case_opened ) { ctx->rejected += 1UL; return; }
-        if( tk_audit_commit( ctx, &ctx->stage ) ) {
-            ctx->case_opened = 1;
-            ctx->case_id     = ctx->stage.header.case_id;
-        }
+        if( ctx->case_opened || ctx->case_open_held ) { ctx->rejected += 1UL; return; }
+        ctx->case_open_ev = ctx->stage;
+        ctx->case_open_held = 1;
+        ctx->case_id     = ctx->stage.header.case_id;
         return;
     }
-    if( !ctx->case_opened || ctx->case_closed || ctx->case_close_held ||
+    if( (!ctx->case_opened && !ctx->case_open_held) || ctx->case_closed || ctx->case_close_held ||
         ctx->stage.header.case_id!=ctx->case_id ) {
         ctx->rejected += 1UL;
         return;
@@ -812,7 +950,8 @@ tk_audit_replay_stage( tk_audit_ctx_t * ctx ) {
         ctx->rejected += 1UL;
         return;
     }
-    if( tk_audit_commit( ctx, &ctx->stage ) ) ctx->replay_committed = 1;
+    tk_audit_commit( ctx, &ctx->stage );
+    ctx->replay_committed = 1;
 }
 
 /* AFTER_FRAG is the commit point: the first callback fd_stem reaches after
@@ -832,21 +971,70 @@ tk_audit_after_frag( tk_audit_ctx_t *    ctx,
                      fd_stem_context_t * stem ) {
     (void)sig; (void)sz; (void)tsorig; (void)tspub;
 
-    if( !ctx->stage_valid )
+    if( !ctx->stage_valid ) {
+        /* An intact fragment DURING_FRAG refused: a counted drop, never a
+           silent one. */
+        if( ctx->stage_reject ) ctx->rejected += 1UL;
+        ctx->stage_reject = 0;
         return;
-    ctx->stage_valid = 0;
+    }
+    ctx->stage_valid  = 0;
+    ctx->stage_reject = 0;
+    int const control_end = ctx->stage_role==TKAUDT_ROLE_EVENT && ctx->stage_is_end;
 
     if( ctx->stage_role==TKAUDT_ROLE_CASE ) {
         tk_audit_case_stage( ctx );
     } else if( ctx->stage_role==TKAUDT_ROLE_REPLAY ) {
         tk_audit_replay_stage( ctx );
-    } else if( ctx->stage_role==TKAUDT_ROLE_EVENT || !ctx->ordered ) {
-        /* Arrival order is the order: a single deterministic producer chain,
-           or no agent to order against.  (With both, BEFORE_FRAG has already
-           held this record back until the previous event's agent record is
-           committed: see the event-order note in the context.) */
-        if( tk_audit_commit( ctx, &ctx->stage ) && ctx->stage_role==TKAUDT_ROLE_EVENT )
-            ctx->event_committed += 1UL;
+    } else if( ctx->stage_role==TKAUDT_ROLE_EVENT ) {
+        if( ctx->stage_is_end ) {
+            if( FD_UNLIKELY( ctx->event_input_end[in_idx] ) )
+                FD_LOG_ERR(( "tkaudt: repeated run-end on event input %lu", in_idx ));
+            ctx->event_input_end[in_idx] = 1;
+            ctx->event_end_cnt++;
+            if( !ctx->end_target_set ) {
+                memcpy( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) );
+                ctx->end_ordinal = ctx->stage_end.next_ordinal;
+                ctx->end_target_set = 1;
+            } else if( FD_UNLIKELY( ctx->end_ordinal!=ctx->stage_end.next_ordinal ||
+                        memcmp( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) ) ) )
+                FD_LOG_ERR(( "tkaudt: event inputs disagree on run-end counts" ));
+            if( ctx->event_end_cnt==ctx->event_input_cnt ) {
+                if( FD_UNLIKELY( ctx->event_committed!=ctx->end_ordinal ||
+                    memcmp( ctx->source_next, ctx->end_source_next, sizeof(ctx->source_next) ) ) )
+                    FD_LOG_ERR(( "tkaudt: run ended with an event ordinal or source-offset gap" ));
+                ctx->event_end_complete = 1;
+            }
+        } else {
+            if( FD_UNLIKELY( ctx->stage_ordinal!=ctx->event_committed ||
+                             ctx->stage_source_offset!=ctx->source_next[ctx->stage_source] ) )
+                FD_LOG_ERR(( "tkaudt: out-of-order event ordinal %lu, source %u offset %lu",
+                             (ulong)ctx->stage_ordinal, (uint)ctx->stage_source, (ulong)ctx->stage_source_offset ));
+            if( ctx->stage.header.case_id && ctx->has_case_input ) {
+                if( !ctx->case_opened ) {
+                    if( FD_UNLIKELY( !ctx->case_open_held ||
+                                     ctx->case_open_ev.header.case_id!=ctx->stage.header.case_id ||
+                                     ctx->case_open_ev.header.source_offset!=ctx->stage_source_offset ||
+                                     memcmp( ctx->case_open_ev.header.trace_id, ctx->stage.header.trace_id,
+                                             sizeof(ctx->stage.header.trace_id) ) ) )
+                        FD_LOG_ERR(( "tkaudt: case creation does not match its opening event" ));
+                    tk_audit_commit( ctx, &ctx->case_open_ev );
+                    ctx->case_opened = 1;
+                    ctx->case_open_held = 0;
+                } else if( FD_UNLIKELY( ctx->case_id!=ctx->stage.header.case_id ) )
+                    FD_LOG_ERR(( "tkaudt: event case id changed" ));
+                ctx->case_seen++;
+            }
+            tk_audit_commit( ctx, &ctx->stage );
+            ctx->event_committed++;
+            ctx->source_next[ctx->stage_source]++;
+            if( ctx->stage_dispatched ) {
+                if( FD_UNLIKELY( !ctx->ordered ) ) FD_LOG_ERR(( "tkaudt: dispatched event has no agent audit input" ));
+                ctx->dispatched_committed++;
+            }
+        }
+    } else if( !ctx->ordered ) {
+        tk_audit_commit( ctx, &ctx->stage );
     } else if( ctx->stage_role==TKAUDT_ROLE_MODEL ) {
         /* A record for an ordinal already committed (or an absent one) is late:
            its agent record said no model record would come, or it is a replay. */
@@ -882,28 +1070,24 @@ tk_audit_after_frag( tk_audit_ctx_t *    ctx,
     if( ctx->ordered ) tk_audit_drain( ctx );
     if( ctx->has_case_input ) tk_audit_case_drain( ctx );
 
-    /* Event-count gating: in ordered mode an agent run is the unit (one per
-       accepted request), and when a spine event chain also feeds this tile its
-       records must all be in as well; otherwise the record count, less the case
-       records.  With a case input the case must also be closed, and with a
-       replay input its replay result committed.  Checked after the commit so
-       the gate fires on the Nth unit and the tile exits promptly. */
-    uint64_t gate = ctx->audited - (uint64_t)ctx->case_opened - (uint64_t)ctx->case_closed
-                  - (uint64_t)ctx->replay_committed;
-    if( ctx->ordered ) {
-        gate = ctx->agent_committed;
-        if( ctx->has_event_input && ctx->event_committed<gate ) gate = ctx->event_committed;
+    if( ctx->event_end_complete ) {
+        if( FD_UNLIKELY( ctx->case_open_held ) )
+            FD_LOG_ERR(( "tkaudt: case creation has no opening event" ));
+        if( FD_UNLIKELY( ctx->ordered && ctx->agent_committed>ctx->dispatched_committed ) )
+            FD_LOG_ERR(( "tkaudt: more agent records than dispatched events" ));
+        if( (!ctx->ordered || ctx->agent_committed==ctx->dispatched_committed) &&
+            (!ctx->has_case_input || !ctx->case_opened || ctx->case_closed) &&
+            (!ctx->has_replay_input || !ctx->case_opened || ctx->replay_committed) )
+            ctx->input_exhausted = 1;
     }
-    if( ctx->has_case_input && !ctx->case_closed ) gate = 0UL;
-    if( ctx->has_replay_input && !ctx->replay_committed ) gate = 0UL;
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, gate);
 
     /* Publish progress to CNC app[0] for supervisor snapshots. */
     stk_publish_counter(ctx->cnc, 0UL, ctx->audited);
 
     /* Diagnostic fragment: the cumulative counters just committed.  tkaudt's
        only publish, to an unreliable link, so it draws no credit. */
-    stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->audited, ctx->rejected, ctx->audit_count );
+    if( !control_end )
+        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->audited, ctx->rejected, ctx->audit_count );
 }
 
 /* ─── Run entry point ─── */
@@ -1054,6 +1238,26 @@ tk_audit_record_decided_by( void * scratch, ulong idx, uint8_t * dst ) {
 ulong
 tk_audit_record_source_event_hash( void * scratch, ulong idx ) {
     return tk_audit_record_at( scratch, idx )->policy_decision.source_event_hash;
+}
+
+/* A policy-decision record's rule id (a policy update: the policy version
+   after the event), failed scope dimension and classification code.  Each
+   string is copied out NUL-terminated into a 33-byte destination. */
+uint
+tk_audit_record_rule_id( void * scratch, ulong idx ) {
+    return (uint)tk_audit_record_at( scratch, idx )->policy_decision.rule_id;
+}
+
+void
+tk_audit_record_failed_scope_dim( void * scratch, ulong idx, uint8_t * dst33 ) {
+    memcpy( dst33, tk_audit_record_at( scratch, idx )->policy_decision.failed_scope_dim, 32 );
+    dst33[32] = 0;
+}
+
+void
+tk_audit_record_classification_code( void * scratch, ulong idx, uint8_t * dst33 ) {
+    memcpy( dst33, tk_audit_record_at( scratch, idx )->policy_decision.classification_code, 32 );
+    dst33[32] = 0;
 }
 
 /* ─── Model-call / denial record accessors ───

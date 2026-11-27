@@ -65,6 +65,9 @@ extern ulong tk_audit_record_case_id( void * scratch, ulong idx );
 extern uint  tk_audit_record_outcome( void * scratch, ulong idx );
 extern void  tk_audit_record_decided_by( void * scratch, ulong idx, uint8_t * dst );
 extern ulong tk_audit_record_source_event_hash( void * scratch, ulong idx );
+extern uint  tk_audit_record_rule_id( void * scratch, ulong idx );
+extern void  tk_audit_record_failed_scope_dim( void * scratch, ulong idx, uint8_t * dst33 );
+extern void  tk_audit_record_classification_code( void * scratch, ulong idx, uint8_t * dst33 );
 
 /* tkmodl records (record_type RECORD_MODEL_CALL / RECORD_DENIAL).  The model
    and denial accessors abort if the record at idx is not that type. */

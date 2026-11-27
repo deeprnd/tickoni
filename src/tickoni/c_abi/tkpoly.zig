@@ -18,13 +18,27 @@ const run_desc = stem_run.RunDescriptor("policy", TopoRunTile);
 
 extern fn tkpoly_tile_scratch_footprint() usize;
 extern fn tkpoly_tile_scratch_align() usize;
-extern fn tkpoly_set_policy_limit_cents(policy_limit_cents: i64) void;
 extern fn tkpoly_set_event_count(event_count: u64) void;
 extern fn tkpoly_policy_helper(
     decision: u8,
     is_duplicate: c_int,
     amount_cents: i64,
     policy_limit_cents: i64,
+) u8;
+extern fn tkpoly_payment_helper(
+    decision: u8,
+    is_duplicate: c_int,
+    amount_cents: i64,
+    policy_present: c_int,
+    policy_limit_cents: i64,
+) u8;
+extern fn tkpoly_policy_update_helper(
+    decision: u8,
+    is_duplicate: c_int,
+    op: u8,
+    actor_role: u8,
+    policy_present: c_int,
+    result: *u8,
 ) u8;
 extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
 
@@ -78,13 +92,6 @@ pub fn policyScratchAlign() usize {
     return tkpoly_tile_scratch_align();
 }
 
-/// Sets the policy limit in cents for this process.
-///
-/// Zero is a valid configured policy limit; callers must set it explicitly.
-pub fn setPolicyLimitCents(policy_limit_cents: i64) void {
-    tkpoly_set_policy_limit_cents(policy_limit_cents);
-}
-
 /// Sets the event count for this process.
 ///
 /// This value gates the tile's shutdown when it processes N events.
@@ -106,6 +113,61 @@ pub fn policyOutcome(
         amount_cents,
         policy_limit_cents,
     );
+}
+
+/// A payment's outcome under the policy tkpoly holds: malformed > duplicate >
+/// no policy (deny) > high-amount. Mirrors `tkpoly_payment_helper`.
+pub fn paymentOutcome(
+    incoming_decision: u8,
+    is_duplicate: bool,
+    amount_cents: i64,
+    policy_present: bool,
+    policy_limit_cents: i64,
+) u8 {
+    return tkpoly_payment_helper(
+        incoming_decision,
+        @intFromBool(is_duplicate),
+        amount_cents,
+        @intFromBool(policy_present),
+        policy_limit_cents,
+    );
+}
+
+/// The policy update wire values (shim/tk_event_wire.h), for producers and
+/// tests: the kind, the operations, the one authorized role and the results
+/// tkpoly stamps.
+pub const kind_policy_update: u8 = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
+pub const op_create: u8 = audit_mod.TK_POLICY_OP_CREATE;
+pub const op_update: u8 = audit_mod.TK_POLICY_OP_UPDATE;
+pub const op_delete: u8 = audit_mod.TK_POLICY_OP_DELETE;
+pub const role_admin: u8 = audit_mod.TK_POLICY_ROLE_ADMIN;
+pub const result_applied: u8 = audit_mod.TK_POLICY_RESULT_APPLIED;
+pub const result_denied_role: u8 = audit_mod.TK_POLICY_RESULT_DENIED_ROLE;
+pub const result_denied_exists: u8 = audit_mod.TK_POLICY_RESULT_DENIED_EXISTS;
+pub const result_denied_absent: u8 = audit_mod.TK_POLICY_RESULT_DENIED_ABSENT;
+pub const result_denied_op: u8 = audit_mod.TK_POLICY_RESULT_DENIED_OP;
+
+pub const PolicyUpdateOutcome = struct { outcome: u8, result: u8 };
+
+/// A policy update's outcome and result code: malformed > duplicate > actor
+/// role > state. Mirrors `tkpoly_policy_update_helper`.
+pub fn policyUpdateOutcome(
+    incoming_decision: u8,
+    is_duplicate: bool,
+    op: u8,
+    actor_role: u8,
+    policy_present: bool,
+) PolicyUpdateOutcome {
+    var result: u8 = 0;
+    const outcome = tkpoly_policy_update_helper(
+        incoming_decision,
+        @intFromBool(is_duplicate),
+        op,
+        actor_role,
+        @intFromBool(policy_present),
+        &result,
+    );
+    return .{ .outcome = outcome, .result = result };
 }
 
 // ---------------------------------------------------------------------------
@@ -172,11 +234,8 @@ test "tkpoly scratch footprint — fixed across behavior configuration" {
 
     for ([_]u64{ 0, 1, 32 }) |event_count| {
         setEventCount(event_count);
-        for ([_]i64{ std.math.minInt(i64), -1, 0, 1, std.math.maxInt(i64) }) |limit| {
-            setPolicyLimitCents(limit);
-            try std.testing.expectEqual(footprint, policyScratchFootprint());
-            try std.testing.expectEqual(@as(usize, 0), policyScratchFootprint() % alignment);
-        }
+        try std.testing.expectEqual(footprint, policyScratchFootprint());
+        try std.testing.expectEqual(@as(usize, 0), policyScratchFootprint() % alignment);
     }
 }
 
@@ -386,4 +445,72 @@ test "tkpoly FFI parity — bulk sweep (amount, limit)" {
             try std.testing.expectEqual(c_got, z_got);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Policy CRUD (plans/v2.NN-sXX-tkpoly-policy-crud.md)
+// ---------------------------------------------------------------------------
+
+const OP_CREATE = op_create;
+const OP_UPDATE = op_update;
+const OP_DELETE = op_delete;
+const ROLE_ADMIN = role_admin;
+const RESULT_APPLIED = result_applied;
+const RESULT_ROLE = result_denied_role;
+const RESULT_EXISTS = result_denied_exists;
+const RESULT_ABSENT = result_denied_absent;
+
+test "tkpoly payment: no policy denies, whatever the amount" {
+    try std.testing.expectEqual(POLICY_DENY, paymentOutcome(POLICY_ALLOW, false, 1, false, 0));
+    try std.testing.expectEqual(POLICY_DENY, paymentOutcome(POLICY_ALLOW, false, 1, false, std.math.maxInt(i64)));
+}
+
+test "tkpoly payment: malformed and duplicate keep precedence over a missing policy" {
+    try std.testing.expectEqual(POLICY_MALFORMED_DROP, paymentOutcome(POLICY_MALFORMED_DROP, true, 1, false, 0));
+    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, paymentOutcome(POLICY_ALLOW, true, 1, false, 0));
+}
+
+test "tkpoly payment: with a policy the signed limit decides, equality allows" {
+    try std.testing.expectEqual(POLICY_ALLOW, paymentOutcome(POLICY_ALLOW, false, 1_000, true, 1_000));
+    try std.testing.expectEqual(POLICY_DENY, paymentOutcome(POLICY_ALLOW, false, 1_001, true, 1_000));
+}
+
+test "tkpoly policy update: only the admin role changes the policy" {
+    for ([_]u8{ 0, 2, 255 }) |role| {
+        const got = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, role, false);
+        try std.testing.expectEqual(POLICY_DENY, got.outcome);
+        try std.testing.expectEqual(RESULT_ROLE, got.result);
+    }
+    const ok = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, false);
+    try std.testing.expectEqual(POLICY_ALLOW, ok.outcome);
+    try std.testing.expectEqual(RESULT_APPLIED, ok.result);
+}
+
+test "tkpoly policy update: create needs no policy, update and delete need one" {
+    const create_present = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, true);
+    try std.testing.expectEqual(POLICY_DENY, create_present.outcome);
+    try std.testing.expectEqual(RESULT_EXISTS, create_present.result);
+    for ([_]u8{ OP_UPDATE, OP_DELETE }) |op| {
+        const absent = policyUpdateOutcome(POLICY_ALLOW, false, op, ROLE_ADMIN, false);
+        try std.testing.expectEqual(POLICY_DENY, absent.outcome);
+        try std.testing.expectEqual(RESULT_ABSENT, absent.result);
+        const present = policyUpdateOutcome(POLICY_ALLOW, false, op, ROLE_ADMIN, true);
+        try std.testing.expectEqual(POLICY_ALLOW, present.outcome);
+        try std.testing.expectEqual(RESULT_APPLIED, present.result);
+    }
+}
+
+test "tkpoly policy update: malformed and duplicate precede the role check and apply nothing" {
+    const malformed = policyUpdateOutcome(POLICY_MALFORMED_DROP, true, OP_CREATE, 0, false);
+    try std.testing.expectEqual(POLICY_MALFORMED_DROP, malformed.outcome);
+    try std.testing.expectEqual(@as(u8, 0), malformed.result);
+    const duplicate = policyUpdateOutcome(POLICY_ALLOW, true, OP_CREATE, ROLE_ADMIN, false);
+    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, duplicate.outcome);
+    try std.testing.expectEqual(@as(u8, 0), duplicate.result);
+}
+
+test "tkpoly policy update: an unknown operation is denied, never applied" {
+    const got = policyUpdateOutcome(POLICY_ALLOW, false, 0, ROLE_ADMIN, true);
+    try std.testing.expectEqual(POLICY_DENY, got.outcome);
+    try std.testing.expectEqual(result_denied_op, got.result);
 }

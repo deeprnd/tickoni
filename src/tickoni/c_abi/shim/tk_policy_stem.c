@@ -5,8 +5,10 @@
  *   input dcache into the staged copy. Stages only — no decision, no
  *   counters, no progress, no publish.
  * - AFTER_FRAG: increment hops, apply the preserved branch order
- *   (malformed > duplicate > high-amount, signed, for a payment; malformed >
- *   duplicate > allow for an agent request), stamp tkpoly attribution
+ *   (malformed > duplicate > no policy > high-amount, signed, for a payment;
+ *   malformed > duplicate > allow for an agent request; malformed > duplicate >
+ *   role > state for a policy update, which changes the policy this tile
+ *   holds), stamp tkpoly attribution
  *   for owned decisions, publish once to the precomputed output chunk, bump
  *   allowed/denied and processed, publish both CNC slots, then apply the
  *   event gate.
@@ -46,7 +48,9 @@ typedef struct {
     TkEvent staged_message;
 
     /* The pipeline output (to tkaudt), joined in unprivileged_init */
-    stk_link_out_t out;
+    stk_link_out_t out[2];
+    ulong audit_out;
+    ulong disp_out;
 
     /* CNC reference for shutdown detection */
     void     *cnc;
@@ -56,8 +60,15 @@ typedef struct {
        unprivileged_init */
     stk_link_in_t in;
 
-    /* Explicit behavior configuration copied at initialization. */
-    int64_t policy_limit_cents;
+    /* The payment policy this tile holds and changes only through an allowed
+       policy update event (no storage: a restart loses it).  Absent at start:
+       every payment is denied until a policy is created. */
+    int      policy_present;
+    int64_t  policy_limit_cents;
+    uint32_t policy_version;           /* increments on each applied change */
+    uint64_t policy_updates_applied;
+    uint64_t policy_updates_denied;
+    int      warned_no_policy;
 
     /* Event count gating */
     uint64_t event_count;
@@ -119,18 +130,10 @@ tkpoly_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
 /* ─── Fixed-width behavior configuration ─── */
 
 static uint64_t tkpoly_event_count_param;
-static int64_t   tkpoly_policy_limit_param;
-static int       tkpoly_policy_limit_configured;
 
 void
 tkpoly_set_event_count( uint64_t event_count ) {
     tkpoly_event_count_param = event_count;
-}
-
-void
-tkpoly_set_policy_limit_cents( int64_t policy_limit_cents ) {
-    tkpoly_policy_limit_param = policy_limit_cents;
-    tkpoly_policy_limit_configured = 1;
 }
 
 /* ─── Pure policy helper ───
@@ -151,6 +154,62 @@ tkpoly_policy_helper( uint8_t  decision,
         return POLICY_DUPLICATE_DROP;
     if (amount_cents > policy_limit_cents)
         return POLICY_DENY;
+    return POLICY_ALLOW;
+}
+
+/* A payment's outcome under the policy the tile holds.  Same precedence as
+   tkpoly_policy_helper, with no policy denying: malformed > duplicate > no
+   policy > high-amount.  Pure. */
+uint8_t
+tkpoly_payment_helper( uint8_t  decision,
+                       int      is_duplicate,
+                       int64_t  amount_cents,
+                       int      policy_present,
+                       int64_t  policy_limit_cents ) {
+    if (decision == POLICY_MALFORMED_DROP)
+        return POLICY_MALFORMED_DROP;
+    if (is_duplicate)
+        return POLICY_DUPLICATE_DROP;
+    if (!policy_present)
+        return POLICY_DENY;
+    return tkpoly_policy_helper(decision, is_duplicate, amount_cents, policy_limit_cents);
+}
+
+/* A policy update's outcome and result code.  Precedence: malformed >
+   duplicate > actor role > state.  Only the admin role may change the policy;
+   create needs no policy, update and delete need one.  A denial leaves the
+   policy untouched.  Pure: the caller applies an APPLIED result. */
+uint8_t
+tkpoly_policy_update_helper( uint8_t   decision,
+                             int       is_duplicate,
+                             uint8_t   op,
+                             uint8_t   actor_role,
+                             int       policy_present,
+                             uint8_t * result ) {
+    *result = TK_POLICY_RESULT_NONE;
+    if (decision == POLICY_MALFORMED_DROP)
+        return POLICY_MALFORMED_DROP;
+    if (is_duplicate)
+        return POLICY_DUPLICATE_DROP;
+    if (actor_role != TK_POLICY_ROLE_ADMIN) {
+        *result = TK_POLICY_RESULT_DENIED_ROLE;
+        return POLICY_DENY;
+    }
+    if (op == TK_POLICY_OP_CREATE && policy_present) {
+        *result = TK_POLICY_RESULT_DENIED_EXISTS;
+        return POLICY_DENY;
+    }
+    if ((op == TK_POLICY_OP_UPDATE || op == TK_POLICY_OP_DELETE) && !policy_present) {
+        *result = TK_POLICY_RESULT_DENIED_ABSENT;
+        return POLICY_DENY;
+    }
+    if (op != TK_POLICY_OP_CREATE && op != TK_POLICY_OP_UPDATE && op != TK_POLICY_OP_DELETE) {
+        /* tknorm drops an unknown op; a fragment that gets here anyway is not
+           a change to apply. */
+        *result = TK_POLICY_RESULT_DENIED_OP;
+        return POLICY_DENY;
+    }
+    *result = TK_POLICY_RESULT_APPLIED;
     return POLICY_ALLOW;
 }
 
@@ -204,9 +263,13 @@ tkpoly_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     ctx->cnc = NULL;
     ctx->event_count = 0;
     ctx->input_exhausted = 0;
-    if (FD_UNLIKELY(!tkpoly_policy_limit_configured))
-        FD_LOG_ERR(( "tkpoly: policy limit was not configured" ));
-    ctx->policy_limit_cents = tkpoly_policy_limit_param;
+    /* No policy until one is created: payments are denied (fail closed). */
+    ctx->policy_present = 0;
+    ctx->policy_limit_cents = 0;
+    ctx->policy_version = 0U;
+    ctx->policy_updates_applied = 0UL;
+    ctx->policy_updates_denied = 0UL;
+    ctx->warned_no_policy = 0;
     ctx->event_count = tkpoly_event_count_param;
 
     FD_LOG_NOTICE(( "tkpoly: privileged init ctx=%p", ctx ));
@@ -231,16 +294,25 @@ tkpoly_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
        Validate before indexing the link arrays. */
     if (FD_UNLIKELY(tile->in_cnt != 1UL))
         FD_LOG_ERR(( "tkpoly: expected exactly one input link, found %lu", tile->in_cnt ));
-    stk_diag_out_init(&ctx->diag, topo, tile, 1UL);
+    ulong pipeline_outs = tile->out_cnt - (stk_diag_out_find( topo, tile )!=ULONG_MAX ? 1UL : 0UL);
+    if( FD_UNLIKELY( pipeline_outs<1UL || pipeline_outs>2UL ) )
+        FD_LOG_ERR(( "tkpoly: expected one or two pipeline outputs, found %lu", pipeline_outs ));
+    stk_diag_out_init(&ctx->diag, topo, tile, pipeline_outs);
+    ctx->audit_out = stk_out_find_consumer( topo, tile, TILE_ID_TKAUDT );
+    ctx->disp_out  = stk_out_find_consumer( topo, tile, TILE_ID_TKDISP );
+    if( FD_UNLIKELY( ctx->audit_out==ULONG_MAX || (pipeline_outs==2UL && ctx->disp_out==ULONG_MAX) ) )
+        FD_LOG_ERR(( "tkpoly: outputs must feed tkaudt then optional tkdisp" ));
+    if( FD_UNLIKELY( ctx->audit_out!=0UL || (ctx->disp_out!=ULONG_MAX && ctx->disp_out!=1UL) ) )
+        FD_LOG_ERR(( "tkpoly: output order must be tkaudt then tkdisp" ));
 
     /* Fail startup on a missing join, a missing dcache or a short MTU:
        otherwise every fragment would be silently rejected. */
     stk_link_in_init (&ctx->in,  topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
-    stk_link_out_init(&ctx->out, topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
+    for( ulong o=0UL; o<pipeline_outs; o++ ) stk_link_out_init(&ctx->out[o], topo, tile, o, (ulong)TK_EVENT_SIZE);
 
     FD_LOG_NOTICE(( "tkpoly: unprivileged init tile_id=%lu cnc=%p in_chunk0=%lu in_wmark=%lu out_chunk0=%lu out_wmark=%lu",
                     tile->id, ctx->cnc, ctx->in.chunk0, ctx->in.wmark,
-                    ctx->out.chunk0, ctx->out.wmark ));
+                    ctx->out[ctx->audit_out].chunk0, ctx->out[ctx->audit_out].wmark ));
 }
 
 static void
@@ -251,11 +323,11 @@ tkpoly_during_frag( tkpoly_ctx_t * ctx,
                     ulong          chunk,
                     ulong          sz,
                     ulong          ctl ) {
-    (void)in_idx; (void)seq; (void)sig; (void)ctl;
+    (void)in_idx; (void)seq; (void)ctl;
 
     ctx->stage_valid = 0;
 
-    if (!stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
+    if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
         return;
 
     /* Chunk bounds: must be [in_chunk0, in_wmark].  Prevents out-of-bounds
@@ -289,17 +361,59 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
 
     TkEvent * msg = &ctx->staged_message;
 
+    if( msg->kind==TK_EVENT_KIND_RUN_END ) {
+        if( FD_UNLIKELY( !tk_event_run_end_ok( msg ) ) ) FD_LOG_ERR(( "tkpoly: malformed run-end event" ));
+        msg->pipeline_hops += 1;
+        stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+        if( ctx->disp_out!=ULONG_MAX )
+            stk_link_out_publish(&ctx->out[ctx->disp_out], stem, ctx->disp_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+        ctx->input_exhausted = 1;
+        return;
+    }
+    msg->flags &= (uint8_t)~TK_EVENT_FLAG_DISPATCHED;
+
     /* One hop per consumed event, counted on the commit path so an
        abandoned speculative read never inflates it. */
     msg->pipeline_hops += 1;
 
-    uint8_t const outcome = msg->kind == TK_EVENT_KIND_PAYMENT
-        ? tkpoly_policy_helper(
-              msg->decision,
-              (int)msg->duplicate,
-              msg->body.payment.amount_cents,
-              ctx->policy_limit_cents)
-        : tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
+    uint8_t outcome;
+    if (msg->kind == TK_EVENT_KIND_POLICY_UPDATE) {
+        TkEventPolicyUpdate * u = &msg->body.policy_update;
+        uint8_t result = TK_POLICY_RESULT_NONE;
+        outcome = tkpoly_policy_update_helper(
+            msg->decision, (int)msg->duplicate, u->op, u->actor_role, ctx->policy_present, &result);
+        if (result == TK_POLICY_RESULT_APPLIED) {
+            if (u->op == TK_POLICY_OP_DELETE) {
+                ctx->policy_present = 0;
+                ctx->policy_limit_cents = 0;
+            } else {
+                ctx->policy_present = 1;
+                ctx->policy_limit_cents = u->limit_cents;
+            }
+            ctx->policy_version += 1U;
+            ctx->policy_updates_applied += 1UL;
+        } else if (result != TK_POLICY_RESULT_NONE) {
+            ctx->policy_updates_denied += 1UL;
+        }
+        u->result = result;
+        u->applied_version = ctx->policy_version;
+        FD_LOG_NOTICE(( "tkpoly: policy update op=%u role=%u result=%u version=%u present=%d limit=%ldc",
+                        (uint)u->op, (uint)u->actor_role, (uint)result, (uint)ctx->policy_version,
+                        ctx->policy_present, (long)ctx->policy_limit_cents ));
+    } else if (msg->kind == TK_EVENT_KIND_PAYMENT) {
+        outcome = tkpoly_payment_helper(
+            msg->decision,
+            (int)msg->duplicate,
+            msg->body.payment.amount_cents,
+            ctx->policy_present,
+            ctx->policy_limit_cents);
+        if (outcome == (uint8_t)POLICY_DENY && !ctx->policy_present && !ctx->warned_no_policy) {
+            ctx->warned_no_policy = 1;
+            FD_LOG_WARNING(( "tkpoly: payment denied: no policy is set (a policy_admin must create one)" ));
+        }
+    } else {
+        outcome = tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
+    }
 
     /* The helper returns MALFORMED_DROP only for an incoming malformed_drop,
        which tknorm already decided and attributed.  Preserving both is the
@@ -312,10 +426,14 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
            the field. */
         memcpy(msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by));
 
-        if (outcome == (uint8_t)POLICY_DENY)
-            ctx->denied += 1;
-        else if (outcome == (uint8_t)POLICY_ALLOW)
-            ctx->allowed += 1;
+        /* allowed/denied count payment and agent-request decisions; policy
+           updates have their own counters. */
+        if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE) {
+            if (outcome == (uint8_t)POLICY_DENY)
+                ctx->denied += 1;
+            else if (outcome == (uint8_t)POLICY_ALLOW)
+                ctx->allowed += 1;
+        }
         /* DUPLICATE_DROP is owned by tkpoly but is neither allowed nor
            denied; tkdedu already counted it. */
     }
@@ -323,13 +441,26 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
     /* Publish the decided message.  A financial rejection is still a valid
        transport message, so every committed event is forwarded — allow, deny,
        duplicate and malformed alike. */
-    stk_link_out_publish(&ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+    if( outcome==(uint8_t)POLICY_ALLOW &&
+        (msg->kind==TK_EVENT_KIND_PAYMENT || msg->kind==TK_EVENT_KIND_AGENT_REQUEST) &&
+        ctx->disp_out!=ULONG_MAX ) msg->flags |= TK_EVENT_FLAG_DISPATCHED;
+    stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+    if( msg->flags & TK_EVENT_FLAG_DISPATCHED )
+        stk_link_out_publish(&ctx->out[ctx->disp_out], stem, ctx->disp_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
 
     ctx->processed += 1;
 
     /* CNC slot schema from tile_registry.zig: app[0]=allowed, app[1]=denied. */
     stk_publish_counter(ctx->cnc, 0UL, ctx->allowed);
     stk_publish_counter(ctx->cnc, 1UL, ctx->denied);
+    /* The policy the tile holds, readable without a reply link: updates
+       applied and denied, then the gauges.  limit_cents is a non-negative
+       gauge (0 while no policy is present). */
+    stk_publish_counter(ctx->cnc, 2UL, ctx->policy_updates_applied);
+    stk_publish_counter(ctx->cnc, 3UL, ctx->policy_updates_denied);
+    stk_publish_counter(ctx->cnc, 4UL, (uint64_t)ctx->policy_limit_cents);
+    stk_publish_counter(ctx->cnc, 5UL, (uint64_t)ctx->policy_version);
+    stk_publish_counter(ctx->cnc, 6UL, (uint64_t)ctx->policy_present);
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
@@ -338,7 +469,6 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
     /* Gate on processed, never allowed+denied: duplicate and malformed events
        count toward completion too, so the tile self-exits on the Nth
        committed message instead of waiting for an (N+1)th that never comes. */
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->processed);
 }
 
 /* ─── Run entry point ─── */

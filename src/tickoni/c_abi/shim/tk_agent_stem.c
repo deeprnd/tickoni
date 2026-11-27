@@ -179,6 +179,8 @@ typedef struct {
        fragment in `stage`, or a whole agent request in `stage_req`. */
     int       stage_valid;
     int       stage_is_req;
+    int       stage_is_end;
+    TkRunEndMsg stage_end;
     TkAgentRequestMsg stage_req;
     ulong     stage_in;
     ulong     stage_sz;
@@ -203,6 +205,8 @@ typedef struct {
     uint64_t  event_count;
     int       input_exhausted;
     int       draining;
+    int       end_seen;
+    int       end_sent;
     tk_ns_t   drain_deadline;
 } tkagnt_ctx_t;
 
@@ -564,8 +568,9 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
    input that admits requests). */
 static int
 tkagnt_before_frag( tkagnt_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig ) {
-    (void)seq; (void)sig;
+    (void)seq;
     if( in_idx!=ctx->req_in ) return 0;
+    if( sig==TK_LINK_SIG_RUN_END ) return 0;
     if( tkagnt_free_slot( ctx )<0 || !tkagnt_has_run_room( ctx ) ) return -1;
     return 0;
 }
@@ -588,10 +593,20 @@ tkagnt_during_frag( tkagnt_ctx_t * ctx,
     if( FD_UNLIKELY( !stk_link_in_contains( in, chunk ) ) ) return;
 
     /* What the link carries is fixed by who produces it; the sig must agree. */
-    ulong want = ctx->in_tier[in_idx]>=0 ? TK_LINK_SIG_MODEL_RESULT : TK_LINK_SIG_AGENT_REQUEST;
+    ulong want = ctx->in_tier[in_idx]>=0 ? TK_LINK_SIG_MODEL_RESULT :
+                 sig==TK_LINK_SIG_RUN_END ? TK_LINK_SIG_RUN_END : TK_LINK_SIG_AGENT_REQUEST;
     if( FD_UNLIKELY( sig!=want ) ) return;
 
     if( in_idx==ctx->req_in ) {
+        if( sig==TK_LINK_SIG_RUN_END ) {
+            if( FD_UNLIKELY( sz!=sizeof(TkRunEndMsg) ||
+                             !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
+            memcpy( &ctx->stage_end, stk_link_in_laddr( in, chunk ), sizeof(TkRunEndMsg) );
+            ctx->stage_is_end = 1;
+            ctx->stage_valid = 1;
+            return;
+        }
+        ctx->stage_is_end = 0;
         /* One whole, fixed-size request per fragment; anything else is dropped. */
         ctx->stage_is_req = 1;
         ctx->stage_in     = in_idx;
@@ -838,6 +853,14 @@ tkagnt_after_frag( tkagnt_ctx_t *      ctx,
         return;
     ctx->stage_valid = 0;
 
+    if( ctx->stage_is_end ) {
+        if( FD_UNLIKELY( ctx->end_seen || ctx->stage_end.count!=ctx->admitted ) )
+            FD_LOG_ERR(( "tkagnt: run-end count %lu disagrees with %lu admitted runs",
+                         (ulong)ctx->stage_end.count, (ulong)ctx->admitted ));
+        ctx->end_seen = 1;
+        return;
+    }
+
     if( ctx->stage_is_req ) {
         /* A malformed request fragment was never accepted. */
         if( !ctx->stage_sz ) { ctx->transport_dropped += 1UL; return; }
@@ -1069,7 +1092,12 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
                              (ulong)(ctx->admitted - ctx->terminal_done) ));
             ctx->input_exhausted = 1;
         }
-    } else if( ctx->event_count && ctx->terminal_done>=ctx->event_count && all_done ) {
+    } else if( ctx->end_seen && all_done && !ctx->end_sent ) {
+        TkRunEndMsg end = { .count = ctx->admitted };
+        for( ulong t=0UL; t<TK_AGENT_TIER_COUNT; t++ )
+            if( ctx->model_out[t]!=ULONG_MAX )
+                tkagnt_publish_one( ctx, stem, ctx->model_out[t], TK_LINK_SIG_RUN_END, &end, sizeof(end) );
+        ctx->end_sent = 1;
         ctx->input_exhausted = 1;
     }
 

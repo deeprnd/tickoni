@@ -120,6 +120,11 @@ typedef struct {
 #define TK_LINK_SIG_MODEL_REQUEST 0x4d51UL   /* "MQ": tkagnt -> tkmodl request fragments */
 #define TK_LINK_SIG_AGENT_RESULT  0x4152UL   /* "AR": tkagnt -> tkdisp */
 #define TK_LINK_SIG_AGENT_REQUEST 0x4151UL   /* "AQ": tkdisp -> tkagnt request */
+#define TK_LINK_SIG_RUN_END       0x5245UL   /* "RE": upstream run finished */
+
+typedef struct {
+    uint64_t count; /* number of runs sent by this producer */
+} TkRunEndMsg;
 
 /* Link MTUs for the single-fragment records. */
 enum {

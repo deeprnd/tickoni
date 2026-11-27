@@ -55,7 +55,9 @@ typedef struct {
     uint64_t stage_sz;
 
     /* Output dcache allocation state (computed in unprivileged_init) */
-    stk_link_out_t out;   /* the pipeline output */
+    stk_link_out_t out[2]; /* normal path and required rejection audit path */
+    ulong normal_out;
+    ulong audit_out;
 
     /* CNC reference for shutdown detection */
     void     *cnc;
@@ -163,10 +165,18 @@ tkdedu_set_event_count( ulong event_count ) {
 /* Single resolution point for the reserved entry count.  The footprint
    reservation and privileged_init's pointer arithmetic MUST agree, or
    seen_hashes and output_msg land outside the reserved block. */
+/* Largest entry count whose footprint (context + two u64 arrays + output,
+   aligned) cannot wrap a ulong: an arithmetic bound, not a capacity policy.
+   A larger count would reserve an undersized block that the table overruns. */
+#define TKDEDU_MAX_EVENT_COUNT ( ULONG_MAX / 4UL / (2UL*sizeof(uint64_t)) )
+
 static ulong
 tkdedu_layout_event_count( void ) {
-    return tkdedu_event_count_param ? tkdedu_event_count_param
-                                    : TKDEDU_DEFAULT_EVENT_COUNT;
+    ulong n = tkdedu_event_count_param ? tkdedu_event_count_param
+                                       : TKDEDU_DEFAULT_EVENT_COUNT;
+    if( FD_UNLIKELY( n>TKDEDU_MAX_EVENT_COUNT ) )
+        FD_LOG_ERR(( "tkdedu: event count %lu exceeds the largest table %lu", n, (ulong)TKDEDU_MAX_EVENT_COUNT ));
+    return n;
 }
 
 static ulong
@@ -248,13 +258,25 @@ tkdedu_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     /* Shared boilerplate: find CNC and set ctx->cnc */
     STK_UNPRIV_INIT(topo, tile, ctx);
 
-    /* One pipeline output (index 0), plus the optional diagnostic link last. */
-    stk_diag_out_init(&ctx->diag, topo, tile, 1UL);
+    /* Cardinality before indexing the link arrays: one input, as tkpoly. */
+    if (FD_UNLIKELY(tile->in_cnt != 1UL))
+        FD_LOG_ERR(( "tkdedu: expected exactly one input link, found %lu", tile->in_cnt ));
+
+    ulong pipeline_outs = tile->out_cnt - (stk_diag_out_find( topo, tile )!=ULONG_MAX ? 1UL : 0UL);
+    if( FD_UNLIKELY( pipeline_outs<1UL || pipeline_outs>2UL ) )
+        FD_LOG_ERR(( "tkdedu: expected one or two pipeline outputs, found %lu", pipeline_outs ));
+    stk_diag_out_init(&ctx->diag, topo, tile, pipeline_outs);
+    ctx->audit_out = stk_out_find_consumer( topo, tile, TILE_ID_TKAUDT );
+    ctx->normal_out = stk_out_find_consumer( topo, tile, TILE_ID_TKCASE );
+    if( ctx->normal_out==ULONG_MAX ) ctx->normal_out = stk_out_find_consumer( topo, tile, TILE_ID_TKPOLY );
+    if( FD_UNLIKELY( ctx->audit_out==ULONG_MAX ) )
+        FD_LOG_ERR(( "tkdedu: a direct tkaudt rejection link is required" ));
+    if( ctx->normal_out==ULONG_MAX ) ctx->normal_out = ctx->audit_out;
     stk_link_in_init (&ctx->in,  topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
-    stk_link_out_init(&ctx->out, topo, tile, 0UL, (ulong)TK_EVENT_SIZE);
+    for( ulong o=0UL; o<pipeline_outs; o++ ) stk_link_out_init(&ctx->out[o], topo, tile, o, (ulong)TK_EVENT_SIZE);
 
     FD_LOG_NOTICE(( "tkdedu: unprivileged init tile_id=%lu cnc=%p out_chunk0=%lu out_wmark=%lu",
-                    tile->id, ctx->cnc, ctx->out.chunk0, ctx->out.wmark ));
+                    tile->id, ctx->cnc, ctx->out[ctx->normal_out].chunk0, ctx->out[ctx->normal_out].wmark ));
 }
 
 static void
@@ -265,7 +287,7 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
                     ulong          chunk,
                     ulong          sz,
                     ulong          ctl ) {
-    (void)in_idx; (void)seq; (void)sig; (void)ctl;
+    (void)in_idx; (void)seq; (void)ctl;
 
     /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
        overrun), and a stale stage_valid would let the next AFTER_FRAG publish
@@ -273,7 +295,7 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
     ctx->stage_valid = 0;
 
     /* Shared boilerplate: empty check, size check, wksp check, chunk→gaddr */
-    if (!stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
+    if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
         return;
     if (FD_UNLIKELY(!stk_link_in_contains(&ctx->in, chunk)))
         return;
@@ -283,6 +305,9 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
        the staged copy; the dedupe table, counters and publish are committed
        in AFTER_FRAG, after fd_stem has confirmed the fragment was intact. */
     memcpy(ctx->output_msg, msg_in, sizeof(TkEvent));
+    if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END &&
+        FD_UNLIKELY( !tk_event_run_end_ok( ctx->output_msg ) ) )
+        FD_LOG_ERR(( "tkdedu: malformed run-end event" ));
     ctx->output_msg->pipeline_hops += 1;
 
     ctx->stage_valid = 1;
@@ -310,6 +335,14 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
         return;
     ctx->stage_valid = 0;
 
+    if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
+        stk_link_out_publish(&ctx->out[ctx->normal_out], stem, ctx->normal_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+        if( ctx->audit_out!=ctx->normal_out )
+            stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+        ctx->input_exhausted = 1;
+        return;
+    }
+
     /* Dedup check: skip for malformed_drop (tknorm already rejected it) */
     if (ctx->output_msg->decision != (uint8_t)POLICY_MALFORMED_DROP) {
         /* Linear scan for duplicate */
@@ -324,6 +357,8 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
 
         if (is_dup) {
             ctx->output_msg->duplicate = 1;
+            ctx->output_msg->decision = (uint8_t)POLICY_DUPLICATE_DROP;
+            memcpy(ctx->output_msg->decided_by, TILE_ID_TKDEDU, sizeof(ctx->output_msg->decided_by));
             ctx->duplicates += 1;
         } else if (FD_UNLIKELY( ctx->seen_count >= ctx->seen_cap )) {
             /* Fail closed: writing past seen_cap would corrupt the
@@ -344,7 +379,9 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
     }
 
     /* Publish the staged message, duplicate flag included. */
-    stk_link_out_publish(&ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
+    ulong out_idx = ( ctx->output_msg->duplicate ||
+                      ctx->output_msg->decision==(uint8_t)POLICY_MALFORMED_DROP ) ? ctx->audit_out : ctx->normal_out;
+    stk_link_out_publish(&ctx->out[out_idx], stem, out_idx, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
 
     ctx->processed += 1;
 
@@ -360,7 +397,6 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
        post-increment count so the gate fires on the Nth fragment and the
        tile self-exits, rather than waiting for an (N+1)th that never
        arrives and only stopping on CNC HALT. */
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->processed);
 }
 
 /* ─── Run entry point ─── */

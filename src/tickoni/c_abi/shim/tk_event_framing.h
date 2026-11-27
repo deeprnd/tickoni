@@ -24,7 +24,8 @@ tk_event_trace_id_is_zero( uint8_t const id[ TK_TRACE_ID_SZ ] ) {
 static inline int
 tk_event_envelope_ok( TkEvent const * ev ) {
     if( ev->version!=TK_EVENT_WIRE_VERSION )                                       return 0;
-    if( ev->kind!=TK_EVENT_KIND_PAYMENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST ) return 0;
+    if( ev->kind!=TK_EVENT_KIND_PAYMENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+        ev->kind!=TK_EVENT_KIND_POLICY_UPDATE )                                    return 0;
     if( ev->source!=TK_EVENT_SOURCE_TKGATE && ev->source!=TK_EVENT_SOURCE_TKREPL )  return 0;
     if( ev->flags & (uint8_t)~TK_EVENT_FLAGS_KNOWN )                               return 0;
     if( (ev->flags & TK_EVENT_FLAG_REPLAY) && ev->source!=TK_EVENT_SOURCE_TKREPL ) return 0;

@@ -176,7 +176,9 @@ tk_metric_run( fd_topo_t *      topo,
     ulong verify = ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2];
     FD_LOG_NOTICE(( "tk_metric_run: verify write boot_ts=%lu", (ulong)verify ));
   } else {
-    FD_LOG_NOTICE(( "tk_metric_run: cnc not found for tile, cnc_obj_id=ULONG_MAX" ));
+    /* Fail closed, as every other stem tile: without its CNC the tile can
+       neither see HALT nor report liveness, so it could only be killed. */
+    FD_LOG_ERR(( "tk_metric_run: CNC object not found for tile %lu", tile->id ));
   }
 
   /* Use the metric tile's own stem specialization.  Its run callback is

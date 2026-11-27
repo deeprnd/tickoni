@@ -254,6 +254,24 @@ test "an agent request's hash is its content, not the identities tiles stamp" {
     try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
 }
 
+test "an agent request's hash ignores every padding byte a producer controls" {
+    // Padding is not content: two requests that differ only there are the same
+    // request, or a producer could pass a duplicate past tkdedu.
+    const base = agentFixture();
+    var padded = agentFixture();
+    const r = &padded.body.agent_request;
+    r._pad = 0xffff_ffff;
+    @memset(&r._pad1, 0xa5);
+    r.prompt_ref._pad = 0xffff_ffff;
+    r.scope._pad0 = 0xffff_ffff;
+    // ModelRequestMsg's implicit tail, after case_id.
+    const scope_bytes = std.mem.asBytes(&r.scope);
+    const tail = @offsetOf(@TypeOf(r.scope), "case_id") + @sizeOf(@TypeOf(r.scope.case_id));
+    try std.testing.expect(tail < scope_bytes.len);
+    @memset(scope_bytes[tail..], 0x5a);
+    try std.testing.expectEqual(eventHash(&base), eventHash(&padded));
+}
+
 test "tknorm validates each kind's own fields" {
     try std.testing.expect(eventValid(&makeFixture()));
     var bad_currency = makeFixture();
@@ -282,4 +300,57 @@ test "tknorm validates each kind's own fields" {
     var bad_scope = agentFixture();
     bad_scope.body.agent_request.scope.version = audit_mod.TKMODL_WIRE_VERSION + 1;
     try std.testing.expect(!eventValid(&bad_scope));
+}
+
+fn policyUpdateFixture(op: u8, limit_cents: i64) TkEvent {
+    var ev = makeFixture();
+    ev.kind = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
+    ev.body = std.mem.zeroes(@TypeOf(ev.body));
+    const u = &ev.body.policy_update;
+    u.op = op;
+    u.actor_role = audit_mod.TK_POLICY_ROLE_ADMIN;
+    u.currency = .{ 'U', 'S', 'D' };
+    u.limit_cents = limit_cents;
+    return ev;
+}
+
+test "tknorm validates a policy update's shape, not who may send it" {
+    try std.testing.expect(eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1)));
+    try std.testing.expect(eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 100_000)));
+    try std.testing.expect(eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_DELETE, 0)));
+
+    // A limit has one canonical encoding per operation.
+    try std.testing.expect(!eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 0)));
+    try std.testing.expect(!eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, -1)));
+    try std.testing.expect(!eventValid(&policyUpdateFixture(audit_mod.TK_POLICY_OP_DELETE, 1)));
+    try std.testing.expect(!eventValid(&policyUpdateFixture(0, 1)));
+    try std.testing.expect(!eventValid(&policyUpdateFixture(4, 1)));
+
+    var eur = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
+    eur.body.policy_update.currency = .{ 'E', 'U', 'R' };
+    try std.testing.expect(!eventValid(&eur));
+
+    // The role is tkpoly's to judge: a non-admin update is still well formed.
+    var other_role = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
+    other_role.body.policy_update.actor_role = 0;
+    try std.testing.expect(eventValid(&other_role));
+}
+
+test "a policy update's hash is its request: not what tkpoly stamps, not padding" {
+    const base = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
+    var stamped = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
+    stamped.trace_id = trace_id.fromInt(9);
+    stamped.source_offset = 4;
+    stamped.body.policy_update.result = audit_mod.TK_POLICY_RESULT_APPLIED;
+    stamped.body.policy_update.applied_version = 7;
+    @memset(&stamped.body.policy_update._pad, 0xa5);
+    try std.testing.expectEqual(eventHash(&base), eventHash(&stamped));
+
+    try std.testing.expect(eventHash(&base) != eventHash(&policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_001)));
+    try std.testing.expect(eventHash(&base) != eventHash(&policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 5_000)));
+    var role = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
+    role.body.policy_update.actor_role = 2;
+    try std.testing.expect(eventHash(&base) != eventHash(&role));
+    // The kind is part of the hash.
+    try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
 }

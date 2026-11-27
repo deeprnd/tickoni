@@ -1,7 +1,6 @@
 /* tk_case_stem.c — tkcase, the case router, on Firedancer's fd_stem loop.
 
      tkdedu --(TkEvent)--> tkcase --(TkEvent)----------> tkpoly
-                                  --(TkEvent)----------> tkdisp
                                   --(TkCaseAuditMsg)---> tkaudt
                                   --(TkEvent ..., TkCaseCapsuleMsg)--> tkrepl   (when the topology has tkrepl)
                                   --(diag fragment)----> tkdiag   (optional, last)
@@ -14,7 +13,7 @@
      records the scope the event names: workflow, actor and account of an
      agent request's scope, or a payment's account.  The case is then active.
    - Event attachment.  Every event is stamped with the case_id and forwarded,
-     otherwise unchanged except pipeline_hops, to tkpoly and to tkdisp.
+     otherwise unchanged except pipeline_hops, to tkpoly.
      Malformed and duplicate events are attached and forwarded too: tkpoly
      owns their decision.
    - Capsule.  Every event, as forwarded, is appended in order to the case
@@ -70,15 +69,15 @@
 /* Pipeline outputs, in topology order: three always, then the replay link
    where the topology has tkrepl.  The diagnostic link, when wired, is the next
    one and is not counted here. */
-enum { TKCASE_OUT_POLY = 0, TKCASE_OUT_DISP = 1, TKCASE_OUT_AUDIT = 2, TKCASE_OUT_REPL = 3, TKCASE_OUT_MAX = 4 };
-#define TKCASE_OUT_CNT 3UL   /* outputs every topology wires */
+enum { TKCASE_OUT_POLY = 0, TKCASE_OUT_AUDIT = 1, TKCASE_OUT_REPL = 2, TKCASE_OUT_MAX = 3 };
+#define TKCASE_OUT_CNT 2UL   /* outputs every topology wires */
 
 typedef struct {
     fd_rng_t       rng[1];             /* case ids */
     TkCaseScope    scope;              /* the run's one case; TK_CASE_STATE_NONE until the first event */
 
     uint64_t       consumed;           /* events committed from the input */
-    uint64_t       forwarded;          /* event fragments published, summed over tkpoly and tkdisp */
+    uint64_t       forwarded;          /* event fragments published to tkpoly */
     uint64_t       case_audit_emitted; /* lifecycle records published to tkaudt */
 
     /* The capsule: capsule_cap TkEvents in scratch, after the context, and
@@ -160,9 +159,17 @@ tkcase_set_rng_seed( ulong seed ) {
     tkcase_rng_seed_param = seed;
 }
 
+/* Largest capsule whose footprint (context + capsule, aligned) cannot wrap a
+   ulong: an arithmetic bound, not a capacity policy.  A larger count would
+   reserve an undersized block that the capsule then overruns. */
+#define TKCASE_MAX_CAPSULE_CAP ( ULONG_MAX / 4UL / sizeof(TkEvent) )
+
 static ulong
 tkcase_layout_capsule_cap( void ) {
-    return tkcase_event_count_param ? tkcase_event_count_param : TKCASE_DEFAULT_CAPSULE_CAP;
+    ulong cap = tkcase_event_count_param ? tkcase_event_count_param : TKCASE_DEFAULT_CAPSULE_CAP;
+    if( FD_UNLIKELY( cap>TKCASE_MAX_CAPSULE_CAP ) )
+        FD_LOG_ERR(( "tkcase: event count %lu exceeds the largest capsule %lu", cap, (ulong)TKCASE_MAX_CAPSULE_CAP ));
+    return cap;
 }
 
 /* ─── Scratch footprint and alignment ─── */
@@ -223,7 +230,7 @@ tkcase_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     if( FD_UNLIKELY( tile->in_cnt!=1UL ) )
         FD_LOG_ERR(( "tkcase: expected exactly one input link, found %lu", tile->in_cnt ));
 
-    /* The three pipeline outputs, then the replay link when the topology has
+    /* The two pipeline outputs, then the replay link when the topology has
        tkrepl, plus the optional diagnostic link last (stk_diag_out_init fails
        closed on anything else). */
     ctx->has_repl = 0;
@@ -233,14 +240,13 @@ tkcase_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     stk_diag_out_init( &ctx->diag, topo, tile, out_cnt );
     stk_link_in_init ( &ctx->in, topo, tile, 0UL, (ulong)TK_EVENT_SIZE );
     stk_link_out_init( &ctx->out[TKCASE_OUT_POLY],  topo, tile, (ulong)TKCASE_OUT_POLY,  (ulong)TK_EVENT_SIZE );
-    stk_link_out_init( &ctx->out[TKCASE_OUT_DISP],  topo, tile, (ulong)TKCASE_OUT_DISP,  (ulong)TK_EVENT_SIZE );
     stk_link_out_init( &ctx->out[TKCASE_OUT_AUDIT], topo, tile, (ulong)TKCASE_OUT_AUDIT, sizeof(TkCaseAuditMsg) );
     if( ctx->has_repl )
         stk_link_out_init( &ctx->out[TKCASE_OUT_REPL], topo, tile, (ulong)TKCASE_OUT_REPL, (ulong)TK_EVENT_SIZE );
 
     /* Each output must go where its index says: a swapped link would send the
        audit record to tkpoly or an event to tkaudt. */
-    static char const * const want[ TKCASE_OUT_MAX ] = { TILE_ID_TKPOLY, TILE_ID_TKDISP, TILE_ID_TKAUDT, TILE_ID_TKREPL };
+    static char const * const want[ TKCASE_OUT_MAX ] = { TILE_ID_TKPOLY, TILE_ID_TKAUDT, TILE_ID_TKREPL };
     for( ulong o=0UL; o<out_cnt; o++ ) {
         char const * consumer = NULL;
         for( ulong t=0UL; t<topo->tile_cnt && !consumer; t++ ) {
@@ -363,6 +369,21 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
     ctx->stage_valid = 0;
     TkEvent * ev = &ctx->stage;
 
+    if( ev->kind==TK_EVENT_KIND_RUN_END ) {
+        if( FD_UNLIKELY( !tk_event_run_end_ok( ev ) ) ) FD_LOG_ERR(( "tkcase: malformed run-end event" ));
+        if( ctx->scope.state==TK_CASE_STATE_ACTIVE ) {
+            TkEvent const * last = &ctx->capsule[ctx->capsule_count-1UL];
+            ctx->scope.state = TK_CASE_STATE_COMPLETED;
+            tkcase_publish_lifecycle( ctx, stem, RECORD_CASE_COMPLETION, last );
+            if( ctx->has_repl ) tkcase_publish_capsule( ctx, stem, last );
+        }
+        stk_link_out_publish( &ctx->out[TKCASE_OUT_POLY], stem, (ulong)TKCASE_OUT_POLY, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
+        if( ctx->has_repl )
+            stk_link_out_publish( &ctx->out[TKCASE_OUT_REPL], stem, (ulong)TKCASE_OUT_REPL, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
+        ctx->input_exhausted = 1;
+        return;
+    }
+
     /* The capsule must hold every event: fail closed before attaching one it
        cannot hold.  A fault the tile detects itself, so it tells tkdiag first. */
     if( FD_UNLIKELY( ctx->capsule_count>=ctx->capsule_cap ) ) {
@@ -393,23 +414,16 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
     if( opened ) tkcase_publish_lifecycle( ctx, stem, RECORD_CASE_CREATION, ev );
 
     stk_link_out_publish( &ctx->out[TKCASE_OUT_POLY], stem, (ulong)TKCASE_OUT_POLY, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
-    stk_link_out_publish( &ctx->out[TKCASE_OUT_DISP], stem, (ulong)TKCASE_OUT_DISP, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
-    ctx->forwarded += 2UL;
+    ctx->forwarded += 1UL;
     if( ctx->has_repl )
         stk_link_out_publish( &ctx->out[TKCASE_OUT_REPL], stem, (ulong)TKCASE_OUT_REPL, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
 
     /* The event that exhausts the run's count closes the case.  Checked on the
        post-increment count so the gate fires on the Nth event. */
-    if( ctx->event_count && ctx->consumed>=ctx->event_count && ctx->scope.state==TK_CASE_STATE_ACTIVE ) {
-        ctx->scope.state = TK_CASE_STATE_COMPLETED;
-        tkcase_publish_lifecycle( ctx, stem, RECORD_CASE_COMPLETION, ev );
-        if( ctx->has_repl ) tkcase_publish_capsule( ctx, stem, ev );
-    }
 
     stk_publish_counter( ctx->cnc, 0UL, ctx->forwarded );
     /* Unreliable diagnostic link: draws no credit, so STEM_BURST is unchanged. */
     stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, 0UL, ctx->case_audit_emitted );
-    STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->consumed );
 }
 
 /* ─── Run entry ─── */
