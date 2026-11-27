@@ -813,8 +813,25 @@ pub const Supervisor = struct {
             // runtime/boot.zig), not from an inherited environment,
             // matching the least-privilege posture used elsewhere in the
             // runtime (no inherited PATH, secrets, or parent env state).
+            // Exception: propagate ZIG_* vars (e.g. ZIG_ALLOCATOR_DEBUG)
             var env = std.process.Environ.Map.init(self.allocator);
             defer env.deinit();
+            // In test builds only: propagate ZIG_* vars from the parent so
+            // Zig's debug allocator, sanitizer config, and leak detection
+            // apply to tile children — a fast step toward SEC-20 (post-init
+            // allocation verification).  Do not pollute production env.
+            if (rt.test_build.enabled) {
+                var j: usize = 0;
+                while (std.c.environ[j]) |entry| : (j += 1) {
+                    const s = std.mem.span(entry);
+                    const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
+                    if (std.mem.startsWith(u8, s[0..eq], "ZIG_")) {
+                        const key = try self.allocator.dupe(u8, s[0..eq]);
+                        const val = try self.allocator.dupe(u8, s[eq + 1 ..]);
+                        _ = env.put(key, val);
+                    }
+                }
+            }
 
             // Winsock provider DLL initialization on Windows requires the
             // Windows runtime root variables even though the tile otherwise
