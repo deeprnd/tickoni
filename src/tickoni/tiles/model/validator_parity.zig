@@ -104,7 +104,7 @@ fn wireTag(d: schema.TkModlDecision) u8 {
         .deny_retry_limit => 7,
         .deny_live_provider_disabled => 8,
         .deny_replay_substitution_missing => 9,
-        .deny_timeout               => 11,
+        .deny_timeout => 11,
     };
 }
 
