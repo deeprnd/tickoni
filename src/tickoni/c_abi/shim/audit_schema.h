@@ -265,6 +265,7 @@ enum {
     MODEL_DENY_LIVE_PROVIDER_DISABLED   = 8,
     MODEL_DENY_REPLAY_SUBSTITUTION_MISSING = 9,
     MODEL_DENY_EMBEDDING_DIMENSION      = 10,  /* embedding width missing, not allowed, or not the capture's */
+    MODEL_DENY_TIMEOUT                  = 11,  /* request timeout_ms exceeds hard_timeout_ms */
 };
 
 #define TKMODL_REPLAY_MODE_LIVE    0

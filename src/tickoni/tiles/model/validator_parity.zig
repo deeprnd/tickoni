@@ -62,6 +62,7 @@ fn toWire(req: schema.TkModlRequest) !tkmodl.ModelRequestMsg {
     m.retry_limit = req.retry_limit;
     m.max_context_tokens = req.max_context_tokens;
     m.max_output_tokens = req.max_output_tokens;
+    m.timeout_ms = req.timeout_ms;
     m.replay_substitution_id = req.replay_substitution_id;
     try tkmodl.setField(&m.model_id, req.model_id);
     try tkmodl.setField(&m.actor_role, req.actor_role);
@@ -103,6 +104,7 @@ fn wireTag(d: schema.TkModlDecision) u8 {
         .deny_retry_limit => 7,
         .deny_live_provider_disabled => 8,
         .deny_replay_substitution_missing => 9,
+        .deny_timeout               => 11,
     };
 }
 
@@ -141,6 +143,12 @@ fn m_context_over(r: *schema.TkModlRequest) void {
 }
 fn m_retry_over(r: *schema.TkModlRequest) void {
     r.retry_limit = 4;
+}
+fn m_timeout_over(r: *schema.TkModlRequest) void {
+    r.timeout_ms = 60_000;
+}
+fn m_timeout_at(r: *schema.TkModlRequest) void {
+    r.timeout_ms = 30_000;
 }
 fn m_live(r: *schema.TkModlRequest) void {
     r.replay_mode = .live;
@@ -189,6 +197,8 @@ const cases = [_]Case{
     .{ .name = "output limit equality allowed", .mutate = m_output_at },
     .{ .name = "context limit exceeded", .mutate = m_context_over },
     .{ .name = "retry limit exceeded", .mutate = m_retry_over },
+    .{ .name = "timeout exceeded", .mutate = m_timeout_over },
+    .{ .name = "timeout equality allowed", .mutate = m_timeout_at },
     .{ .name = "live request with provider disabled", .mutate = m_live },
     .{ .name = "replay without substitution id", .mutate = m_no_substitution },
     .{ .name = "missing scope outranks limits", .mutate = m_missing_and_over },

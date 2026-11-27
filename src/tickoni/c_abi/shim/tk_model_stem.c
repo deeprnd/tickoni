@@ -309,6 +309,11 @@ tkmodl_validate_core( TkModlRuntimeConfig const * cfg,
     if( cfg->hard_max_retry_count > 0 && req->retry_limit > cfg->hard_max_retry_count )
         return MODEL_DENY_RETRY_LIMIT;
 
+    /* Hard timeout — the controller, not the producer, owns the deadline ceiling.
+       0 means no enforcement (caller may use the default timeout). */
+    if( cfg->hard_timeout_ms > 0 && req->timeout_ms > cfg->hard_timeout_ms )
+        return MODEL_DENY_TIMEOUT;
+
     /* Per-run budget: a single request cannot exceed the entire run budget. */
     if( cfg->per_run_token_budget > 0 && req->max_output_tokens > cfg->per_run_token_budget )
         return MODEL_DENY_BUDGET_EXHAUSTED;

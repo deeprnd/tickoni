@@ -74,6 +74,7 @@ pub const TkModlDecision = union(enum) {
     deny_retry_limit,
     deny_live_provider_disabled,
     deny_replay_substitution_missing,
+    deny_timeout,
 };
 
 pub const TokenUsage = struct {
