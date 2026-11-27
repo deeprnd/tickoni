@@ -434,6 +434,7 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
 
     /* Shared boilerplate: event-count gating, checked against the
        post-increment total so the gate fires on the Nth fragment. */
+    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->normalized + ctx->invalid);
 }
 
 /* ─── Run entry point ─── */

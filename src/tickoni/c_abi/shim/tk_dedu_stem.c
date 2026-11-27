@@ -397,6 +397,7 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
        post-increment count so the gate fires on the Nth fragment and the
        tile self-exits, rather than waiting for an (N+1)th that never
        arrives and only stopping on CNC HALT. */
+    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->processed);
 }
 
 /* ─── Run entry point ─── */
