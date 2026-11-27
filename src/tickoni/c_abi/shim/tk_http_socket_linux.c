@@ -4,6 +4,7 @@
 #endif
 
 #include "tk_http_socket.h"
+#include "../../../util/bits/fd_bits.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -115,7 +116,7 @@ tk_linux_listen( uint               address,
   memset( &addr, 0, sizeof(addr) );
   addr.sin.sin_family      = AF_INET;
   addr.sin.sin_port        = htons( port );
-  addr.sin.sin_addr.s_addr = address;
+  addr.sin.sin_addr.s_addr = address ? fd_uint_bswap( address ) : 0U;
 
   if( FD_UNLIKELY( bind( fd, &addr.sin,
                          (socklen_t)sizeof(addr.sin) )<0 ) ) {

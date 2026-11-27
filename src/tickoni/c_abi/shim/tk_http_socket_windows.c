@@ -1,6 +1,7 @@
 #if FD_HAS_WINDOWS
 
 #include "tk_http_socket.h"
+#include "../../../util/bits/fd_bits.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -155,7 +156,7 @@ tk_windows_listen( uint               address,
   memset( &addr, 0, sizeof(addr) );
   addr.sin_family      = AF_INET;
   addr.sin_port        = htons( port );
-  addr.sin_addr.s_addr = address;
+  addr.sin_addr.s_addr = address ? fd_uint_bswap( address ) : 0U;
 
   if( FD_UNLIKELY( bind( listener_socket, (struct sockaddr const *)&addr,
                          (int)sizeof(addr) )==SOCKET_ERROR ) ) {

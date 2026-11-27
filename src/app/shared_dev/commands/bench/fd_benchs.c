@@ -357,7 +357,7 @@ privileged_init( fd_topo_t const *      topo,
     struct sockaddr_in addr = {
       .sin_family = AF_INET,
       .sin_port = fd_ushort_bswap( tile->benchs.send_to_port ),
-      .sin_addr.s_addr = tile->benchs.send_to_ip_addr,
+      .sin_addr.s_addr = fd_uint_bswap( tile->benchs.send_to_ip_addr ),
     };
     if( FD_UNLIKELY( -1==connect( conn_fd, fd_type_pun( &addr ), sizeof(addr) ) ) ) FD_LOG_ERR(( "connect() failed (%i-%s)", errno, fd_io_strerror( errno ) ));
 
