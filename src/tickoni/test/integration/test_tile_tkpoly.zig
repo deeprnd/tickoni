@@ -121,7 +121,7 @@ fn expectedSourceHash(config: RunConfig, offset: u64) u64 {
     }
 
     const amount: i64 = if (offset == 7)
-        config.policy_limit_cents + 1
+        ingest.default_policy_limit_cents + 1
     else
         @intCast(1_000 + canonical_offset);
 
@@ -168,7 +168,7 @@ test "tkpoly_integration: equality at the signed limit allows" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 1_000 };
+    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -228,7 +228,6 @@ test "tkpoly_integration: malformed decision has precedence and keeps tknorm att
     const config = RunConfig{
         .run_dir = run_dir,
         .event_count = 1,
-        .policy_limit_cents = 999,
         .inject_malformed = true,
     };
 
@@ -345,7 +344,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly after fina
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 1_000 };
+    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -495,7 +494,6 @@ test "tkpoly_integration: malformed-only self-exit" {
     const config = RunConfig{
         .run_dir = run_dir,
         .event_count = 1,
-        .policy_limit_cents = 1000,
         .inject_malformed = true,
     };
 
@@ -539,7 +537,6 @@ test "tkpoly_integration: duplicate-final self-exit" {
     const config = RunConfig{
         .run_dir = run_dir,
         .event_count = 2,
-        .policy_limit_cents = 1000,
         .duplicate = .{ .offset = 1, .source = 0 },
     };
 
@@ -624,7 +621,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly at N=1" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 1_000 };
+    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -667,7 +664,6 @@ test "tkpoly_integration: administrative HALT with zero event count" {
     const config = RunConfig{
         .run_dir = run_dir,
         .event_count = 0,
-        .policy_limit_cents = 1_000,
     };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
@@ -726,7 +722,6 @@ test "tkpoly_integration: final counters survive child reaping" {
     const config = RunConfig{
         .run_dir = run_dir,
         .event_count = 8,
-        .policy_limit_cents = 1_000,
         .duplicate = .{ .offset = 3, .source = 1 },
         .inject_malformed = true,
     };
@@ -797,7 +792,7 @@ test "tkpoly_integration: final counters survive reaping — single allow" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 1_000 };
+    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
