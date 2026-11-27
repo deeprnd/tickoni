@@ -20,6 +20,13 @@
 ///   * `events`: an explicit list, for framing tests that need malformed
 ///     envelopes.
 ///
+/// tkpoly holds no payment policy until an allowed policy update event creates
+/// one, and denies every payment before that. `startPaymentRun` therefore
+/// publishes a `policy_admin` create event ahead of the payments (the harness
+/// stands in for the terminal), unless a test opts out. That event is one more
+/// event on the spine: it is the first source offset and audit record, and
+/// the run's event count includes it.
+///
 /// Publishing runs on its own thread with credit-based backpressure, as a tile
 /// producer would; `finish` stops and joins it. It must be called before the
 /// supervisor unmaps the workspace (stopProcess).
@@ -38,6 +45,7 @@ const source_tkgate: u8 = 1; // TK_EVENT_SOURCE_TKGATE
 const kind_payment: u8 = 1; // TK_EVENT_KIND_PAYMENT
 const kind_agent_request: u8 = 2; // TK_EVENT_KIND_AGENT_REQUEST
 const event_wire_version: u16 = 1; // TK_EVENT_WIRE_VERSION
+const tkpoly = c_abi.tkpoly;
 
 comptime {
     // The local names above are the C header's (shim/tk_event_wire.h).
@@ -79,6 +87,33 @@ pub fn agentRequestEvent(source: mrs.ModelRequestSource, offset: u64, scratch: [
     return ev;
 }
 
+/// A policy update request, as the terminal would send it.
+pub const PolicyRequest = struct {
+    op: u8,
+    actor_role: u8 = tkpoly.role_admin,
+    /// create/update: the new limit (> 0); delete: 0.
+    limit_cents: i64 = 0,
+    /// Distinct per request: tkdedu drops a repeated (key, hash) pair.
+    idempotency_key: u64 = policy_key_base,
+};
+
+/// Idempotency keys of policy updates start here, clear of payments (10_000 +)
+/// and agent requests (1_000_000 +).
+pub const policy_key_base: u64 = 2_000_000;
+
+/// The limit of the policy `startPaymentRun` creates by default.
+pub const default_policy_limit_cents: i64 = 100_000;
+
+/// The policy update event at stream position `offset`.
+pub fn policyUpdateEvent(req: PolicyRequest, offset: u64) TkEvent {
+    var ev = envelope(tkpoly.kind_policy_update, offset, req.idempotency_key);
+    ev.body.policy_update.op = req.op;
+    ev.body.policy_update.actor_role = req.actor_role;
+    ev.body.policy_update.currency = .{ 'U', 'S', 'D' };
+    ev.body.policy_update.limit_cents = req.limit_cents;
+    return ev;
+}
+
 pub const Feed = union(enum) {
     payments: tiles.PaymentPipelineConfig,
     agent_requests: mrs.ModelRequestSource,
@@ -88,6 +123,9 @@ pub const Feed = union(enum) {
 pub const Harness = struct {
     producer: rt.link.Producer = undefined,
     feed: Feed = .{ .events = &.{} },
+    /// Events published before the feed's own, in order. The feed's offsets
+    /// start after them.
+    preamble: []const TkEvent = &.{},
     event_count: u64 = 0,
     scratch: []u8 = &.{},
     allocator: std.mem.Allocator = undefined,
@@ -101,6 +139,12 @@ pub const Harness = struct {
     /// publishing `event_count` events from `feed` (for `events`, the list's
     /// length). `self` must not move until `finish`.
     pub fn start(self: *Harness, allocator: std.mem.Allocator, sup: *Supervisor, feed: Feed, event_count: u64) !void {
+        return self.startWithPreamble(allocator, sup, &.{}, feed, event_count);
+    }
+
+    /// As `start`, publishing `preamble` first (copied); `event_count` counts
+    /// the feed's events only.
+    pub fn startWithPreamble(self: *Harness, allocator: std.mem.Allocator, sup: *Supervisor, preamble: []const TkEvent, feed: Feed, event_count: u64) !void {
         std.debug.assert(self.thread == null);
         const state = sup.process_state orelse return error.NoProcessState;
         const handles = sup.linkHandles(try ingestInputChannel(sup.topo)) orelse return error.NoProcessState;
@@ -108,9 +152,12 @@ pub const Harness = struct {
             .agent_requests => |s| s.shape.prompt_bytes,
             else => 0,
         };
+        const owned_preamble = try allocator.dupe(TkEvent, preamble);
+        errdefer allocator.free(owned_preamble);
         self.* = .{
             .feed = feed,
-            .event_count = switch (feed) {
+            .preamble = owned_preamble,
+            .event_count = preamble.len + switch (feed) {
                 .events => |list| list.len,
                 else => event_count,
             },
@@ -133,9 +180,13 @@ pub const Harness = struct {
         self.producer.leave();
         self.allocator.free(self.scratch);
         self.scratch = &.{};
+        self.allocator.free(self.preamble);
+        self.preamble = &.{};
     }
 
-    fn eventAt(self: *Harness, offset: u64) TkEvent {
+    fn eventAt(self: *Harness, position: u64) TkEvent {
+        if (position < self.preamble.len) return self.preamble[@intCast(position)];
+        const offset = position - self.preamble.len;
         return switch (self.feed) {
             .payments => |cfg| paymentEvent(cfg, offset),
             .agent_requests => |source| agentRequestEvent(source, offset, self.scratch),
@@ -176,17 +227,34 @@ pub fn ingestInputChannel(topo: rt.topology.Topology) !usize {
 pub const PaymentOptions = struct {
     duplicate: ?tiles.DuplicateConfig = null,
     inject_malformed: bool = false,
+    /// The limit of the policy created ahead of the payments when the topology
+    /// has tkpoly, and the synthetic stream's over-limit basis. Null: create no
+    /// policy, so tkpoly denies every payment.
+    policy_limit_cents: ?i64 = default_policy_limit_cents,
 };
 
+/// Whether `topo` has a tkpoly, the only tile that holds a policy.
+pub fn hasPolicyTile(topo: rt.topology.Topology) bool {
+    for (topo.tiles) |tile| if (tile.name.eql(rt.tile_ids.tkpoly)) return true;
+    return false;
+}
+
 /// Starts `sup` with `config`, then feeds it `config.event_count` synthetic
-/// payments (none for an idle run with event_count 0). Call `feed.finish()`
-/// before `sup.stopProcess`.
+/// payments (none for an idle run with event_count 0), after the policy create
+/// event where the topology has tkpoly and `opts` asks for one (which adds one
+/// to the run's event count: the supervisor gates on `config.event_count + 1`).
+/// Call `feed.finish()` before `sup.stopProcess`.
 pub fn startPaymentRun(sup: *Supervisor, feed: *Harness, config: supervisor_mod.ProcessPipelineConfig, opts: PaymentOptions) !void {
-    try sup.startPaymentPipelineProcess(std.testing.io, config);
+    const create = opts.policy_limit_cents != null and hasPolicyTile(sup.topo);
+    var run = config;
+    if (create and config.event_count != 0) run.event_count += 1;
+    try sup.startPaymentPipelineProcess(std.testing.io, run);
     if (config.event_count == 0) return;
-    try feed.start(std.testing.allocator, sup, .{ .payments = .{
+    const limit = opts.policy_limit_cents orelse default_policy_limit_cents;
+    const policy = [_]TkEvent{policyUpdateEvent(.{ .op = tkpoly.op_create, .limit_cents = limit }, 0)};
+    try feed.startWithPreamble(std.testing.allocator, sup, if (create) &policy else &.{}, .{ .payments = .{
         .event_count = config.event_count,
-        .policy_limit_cents = config.policy_limit_cents,
+        .policy_limit_cents = limit,
         .duplicate = opts.duplicate,
         .inject_malformed = opts.inject_malformed,
     } }, config.event_count);

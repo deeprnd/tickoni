@@ -16,6 +16,10 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 test "process_pipeline_integration: process-mode payment pipeline matches expected decision counts" {
@@ -59,7 +63,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         sup.reapExitedChildrenNoHang();
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -109,13 +113,13 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     // Phase 0 pipeline without crashes" test for the shared expectation
     // shape (there event_count=16; here 32 to also exercise the deny
     // case at offset 7).
-    try std.testing.expectEqual(@as(u64, 32), metrics.produced);
-    try std.testing.expectEqual(@as(u64, 32), metrics.normalized);
+    try std.testing.expectEqual(@as(u64, 32 + policy_events), metrics.produced);
+    try std.testing.expectEqual(@as(u64, 32 + policy_events), metrics.normalized);
     try std.testing.expectEqual(@as(u64, 0), metrics.invalid);
     try std.testing.expectEqual(@as(u64, 1), metrics.duplicates);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 30), metrics.allowed);
-    try std.testing.expectEqual(@as(u64, 32), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 32 + policy_events), metrics.audited);
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -158,7 +162,7 @@ test "process_pipeline_integration: stopProcess prefers clean exit over transien
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         sup.reapExitedChildrenNoHang();
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 

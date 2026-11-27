@@ -29,6 +29,10 @@ const Supervisor = supervisor_mod.Supervisor;
 const max_polls: u32 = 400;
 const poll_interval_ns: u64 = 5 * std.time.ns_per_ms;
 const event_count: u64 = 8;
+/// The harness creates the payment policy ahead of the payments: one more
+/// event on the spine, and one more diagnostic fragment per producer.
+const policy_events: u64 = 1;
+const spine_events: u64 = event_count + policy_events;
 
 fn diagTileIndex(sup: *const Supervisor) usize {
     for (sup.topo.tiles, 0..) |tile, i| {
@@ -42,7 +46,6 @@ fn startPipeline(sup: *Supervisor, feed: *Harness, run_dir: []const u8) !void {
     try ingest.startPaymentRun(sup, feed, .{
         .run_dir = run_dir,
         .event_count = event_count,
-        .policy_limit_cents = 1_000,
         // These are lifecycle and fan-in contracts, not a latency budget: the
         // liveness threshold keeps a host scheduler stall (a VM pauses its
         // vCPUs for 100 ms and more) from being read as a stale tile.
@@ -50,7 +53,7 @@ fn startPipeline(sup: *Supervisor, feed: *Harness, run_dir: []const u8) !void {
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
         .metric_port = util.nextMetricPort(),
-    }, .{});
+    }, .{ .policy_limit_cents = 1_000 });
 }
 
 fn assertNoCrash(sup: *Supervisor) !void {
@@ -114,7 +117,7 @@ fn waitUntil(sup: *Supervisor, polls: u32, comptime cond: fn (*Supervisor) bool)
 
 fn fanInComplete(sup: *Supervisor) bool {
     const m = sup.snapshotProcessMetrics();
-    return m.audited >= event_count and m.diag_fragments_accepted >= fan_in_producers * event_count;
+    return m.audited >= spine_events and m.diag_fragments_accepted >= fan_in_producers * spine_events;
 }
 
 test "tkdiag_integration: pipeline completes and tkdiag receives a diagnostic fragment from every pipeline tile" {
@@ -139,11 +142,11 @@ test "tkdiag_integration: pipeline completes and tkdiag receives a diagnostic fr
 
     const metrics = sup.snapshotProcessMetrics();
     // The diagnostic links neither disturb nor wait on the event path.
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(spine_events, metrics.audited);
     // Every tile reported, and every fragment sent was a valid, in-order one
     // (nothing was lost: depth is far above event_count).
     try std.testing.expectEqual(fan_in_producers, metrics.diag_tiles_reporting);
-    try std.testing.expectEqual(fan_in_producers * event_count, metrics.diag_fragments_accepted);
+    try std.testing.expectEqual(fan_in_producers * spine_events, metrics.diag_fragments_accepted);
     try std.testing.expectEqual(@as(u64, 0), metrics.diag_fragments_rejected);
     // Every tile that finished its event count shut down cleanly (TILE_STATUS
     // "shutdown"), so tkdiag, which watches every tile's process, reports no
@@ -155,7 +158,7 @@ test "tkdiag_integration: pipeline completes and tkdiag receives a diagnostic fr
 }
 
 fn flooded(sup: *Supervisor) bool {
-    return sup.snapshotProcessMetrics().audited >= flood_event_count;
+    return sup.snapshotProcessMetrics().audited >= flood_event_count + policy_events;
 }
 
 fn allTilesReporting(sup: *Supervisor) bool {
@@ -188,11 +191,10 @@ test "tkdiag_integration: a frozen tkdiag never stalls the event path, and catch
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
         .event_count = flood_event_count,
-        .policy_limit_cents = 1_000,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
         .metric_port = util.nextMetricPort(),
-    }, .{});
+    }, .{ .policy_limit_cents = 1_000 });
 
     // Freeze the only consumer of every diagnostic link. If any of those links
     // were reliable, its producer would block after `diag_link_depth`
@@ -202,7 +204,7 @@ test "tkdiag_integration: a frozen tkdiag never stalls the event path, and catch
     diag_frozen = true;
 
     try std.testing.expect(waitUntil(&sup, flood_polls, flooded));
-    try std.testing.expectEqual(flood_event_count, sup.snapshotProcessMetrics().audited);
+    try std.testing.expectEqual(flood_event_count + policy_events, sup.snapshotProcessMetrics().audited);
 
     // Resume it: it resyncs past what the producers overwrote, so it sees every
     // tile again but only about one link's worth of fragments per tile.
@@ -213,7 +215,7 @@ test "tkdiag_integration: a frozen tkdiag never stalls the event path, and catch
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(fan_in_producers, metrics.diag_tiles_reporting);
     try std.testing.expect(metrics.diag_fragments_accepted <= fan_in_producers * (diag_link_depth + diag_link_depth));
-    try std.testing.expect(metrics.diag_fragments_accepted < fan_in_producers * flood_event_count);
+    try std.testing.expect(metrics.diag_fragments_accepted < fan_in_producers * (flood_event_count + policy_events));
     try std.testing.expectEqual(@as(u64, 0), metrics.diag_fragments_rejected);
     try assertNoCrash(&sup);
 }

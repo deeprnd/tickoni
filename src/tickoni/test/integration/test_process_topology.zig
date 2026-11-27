@@ -13,6 +13,10 @@ const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 test "process_topology_integration: every tile is a distinct OS process parented by the supervisor" {
@@ -58,7 +62,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     const max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const metrics = sup.snapshotProcessMetrics();
@@ -69,8 +73,8 @@ test "process_topology_integration: every tile is a distinct OS process parented
 
     feed.finish();
     sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
     }
@@ -186,7 +190,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     const max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const metrics = sup.snapshotProcessMetrics();
@@ -207,8 +211,8 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
         try std.testing.expect(h.crashed_because != .exit_code);
     }
     try std.testing.expectEqual(@as(usize, 1), exit_crash_count);
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 }
 
 test "process_topology_integration: process mode refuses to start a heap_dev-backed channel" {
@@ -225,16 +229,17 @@ test "process_topology_integration: process mode refuses to start a heap_dev-bac
     // (the spine, tkgate -> tkings and tkgate's input), but the first channel
     // is left at its heap_dev default instead of being declared tango_shm.
     const base = topologies.paymentPipelineProcess();
-    var channels: [6]rt.topology.Channel = undefined;
+    const channels = try std.testing.allocator.alloc(rt.topology.Channel, base.channels.len);
+    defer std.testing.allocator.free(channels);
     var n: usize = 0;
     for (base.channels) |ch| {
         if (base.tiles[ch.dst_idx].name.eql(rt.tile_ids.tkdiag)) continue;
         channels[n] = ch;
         n += 1;
     }
-    try std.testing.expectEqual(channels.len, n);
+    try std.testing.expect(n < channels.len);
     channels[0].backing = .heap_dev;
-    const topo = rt.topology.Topology{ .tiles = base.tiles, .channels = &channels };
+    const topo = rt.topology.Topology{ .tiles = base.tiles, .channels = channels[0..n] };
 
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();

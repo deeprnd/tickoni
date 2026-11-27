@@ -14,6 +14,10 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 /// Same 9 tiles as topologies.paymentPipelineProcess(), except tkings and
@@ -77,7 +81,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     const max_polls: u32 = 400; // 2s bound at 5ms per poll
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -85,8 +89,8 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     feed.finish();
     try sup.stopProcess(std.testing.io);
 
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -241,11 +245,11 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const floating_max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < floating_max_polls) : (poll += 1) {
-        if (floating_sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (floating_sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const floating_metrics = floating_sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, floating_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.audited);
     const floating_report_opt = floating_sup.processPlacementReport();
     var floating_seen_pids: [16]std.process.Child.Id = undefined;
     for (floating_sup.monitor(), 0..) |h, i| {
@@ -287,11 +291,11 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const shared_max_polls: u32 = 400;
     var poll2: u32 = 0;
     while (poll2 < shared_max_polls) : (poll2 += 1) {
-        if (shared_sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (shared_sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const shared_metrics = shared_sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, shared_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, shared_metrics.audited);
     const shared_report_opt = shared_sup.processPlacementReport();
     var shared_seen_pids: [16]std.process.Child.Id = undefined;
     for (shared_sup.monitor(), 0..) |h, i| {

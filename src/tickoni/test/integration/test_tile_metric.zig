@@ -23,6 +23,10 @@ const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
 
+/// The harness creates the payment policy ahead of the payments, so the spine
+/// carries one more event than a test's `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 const METRICS_HOST = "127.0.0.1";
@@ -483,12 +487,12 @@ test "metric_tile_integration: topology with metric builds and starts" {
     const max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
@@ -536,7 +540,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     // Wait for the pipeline to finish processing.
     var wait_poll: u32 = 0;
     while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -630,7 +634,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     // Wait for pipeline to finish
     var wait_poll: u32 = 0;
     while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -687,7 +691,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     // Wait for pipeline to finish
     var wait_poll: u32 = 0;
     while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -756,7 +760,7 @@ test "metric_tile_integration: workspace join completeness" {
     // Wait for the pipeline to finish processing.
     var wait_poll: u32 = 0;
     while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -827,12 +831,12 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
     const max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
@@ -904,7 +908,7 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     // Wait for the pipeline to finish processing.
     var wait_poll: u32 = 0;
     while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -1006,7 +1010,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
         const max_polls: u32 = 400;
         var poll: u32 = 0;
         while (poll < max_polls) : (poll += 1) {
-            if (sup.snapshotProcessMetrics().audited >= event_count) break;
+            if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
             util.process.sleepNanos(5 * std.time.ns_per_ms);
         }
 
@@ -1037,7 +1041,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
             }
         }
 
-        try std.testing.expectEqual(event_count, snap.audited);
+        try std.testing.expectEqual(event_count + policy_events, snap.audited);
         try std.testing.expect(snap.metric_snapshots > 0);
         try std.testing.expect(
             snap.metric_boot_timestamp >= 1_000_000_000_000_000_000,
@@ -1116,10 +1120,12 @@ const payment_diag_producers: u64 = 6;
 fn tkdiagSawEveryProducer(body: []const u8) bool {
     const reporting = seriesValue(body, "tkdiag_tiles_reporting", "tkdiag") orelse return false;
     const accepted = seriesValue(body, "tkdiag_fragments_accepted", "tkdiag") orelse return false;
-    return reporting == payment_diag_producers and accepted == payment_diag_producers * tkdiag_metrics_event_count;
+    return reporting == payment_diag_producers and accepted == payment_diag_producers * tkdiag_metrics_spine_events;
 }
 
 const tkdiag_metrics_event_count: u64 = 8;
+/// Plus the policy create event the harness publishes ahead of the payments.
+const tkdiag_metrics_spine_events: u64 = tkdiag_metrics_event_count + 1;
 
 test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Firedancer serves its diag tile" {
     const shouldSkip = false;
@@ -1142,18 +1148,17 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
         .event_count = tkdiag_metrics_event_count,
-        .policy_limit_cents = 1_000,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
-    }, .{});
+    }, .{ .policy_limit_cents = 1_000 });
 
     const body = try fetchMetricsUntil(port, tkdiagSawEveryProducer);
     defer std.testing.allocator.free(body);
 
     // Every diagnostic producer sent one fragment per event.
     try std.testing.expectEqual(@as(?u64, payment_diag_producers), seriesValue(body, "tkdiag_tiles_reporting", "tkdiag"));
-    try std.testing.expectEqual(@as(?u64, payment_diag_producers * tkdiag_metrics_event_count), seriesValue(body, "tkdiag_fragments_accepted", "tkdiag"));
+    try std.testing.expectEqual(@as(?u64, payment_diag_producers * tkdiag_metrics_spine_events), seriesValue(body, "tkdiag_fragments_accepted", "tkdiag"));
     try std.testing.expectEqual(@as(?u64, 0), seriesValue(body, "tkdiag_fragments_rejected", "tkdiag"));
     // Every tile finished cleanly, so nothing is reported as crashed, and no
     // replay has been checked (tkrepl has no process-mode role yet).
@@ -1162,7 +1167,7 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
     try std.testing.expectEqual(@as(?u64, 0), seriesValue(body, "tkdiag_replay_checked", "tkdiag"));
     // The totals come from the producers' cumulative counters: tkaudt audited
     // every event, and tknorm/tkdedu/tkpoly report their rejections.
-    try std.testing.expectEqual(@as(?u64, tkdiag_metrics_event_count), seriesValue(body, "tkdiag_total_audit_records", "tkdiag"));
+    try std.testing.expectEqual(@as(?u64, tkdiag_metrics_spine_events), seriesValue(body, "tkdiag_total_audit_records", "tkdiag"));
     // Backpressure and backlog are real measurements of a timing-dependent run,
     // so only their presence and bounds are fixed: a pipeline link holds 64.
     try std.testing.expect(seriesValue(body, "tkdiag_total_backpressure_waits", "tkdiag") != null);

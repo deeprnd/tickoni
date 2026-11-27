@@ -15,6 +15,10 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 /// Same 9 tiles as topologies.paymentPipelineProcess(), except tkpoly and
@@ -70,7 +74,7 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     const max_polls: u32 = 400; // 2s bound at 5ms per poll
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -158,6 +162,6 @@ test "process_fixture_parity: floating, shared-core, and exclusive-core CPU plac
     try std.testing.expectEqual(floating_metrics.replay_match, exclusive_metrics.replay_match);
     try std.testing.expectEqual(floating_metrics.diag_crash_count, exclusive_metrics.diag_crash_count);
     try std.testing.expectEqual(floating_metrics.diag_sandbox_count, exclusive_metrics.diag_sandbox_count);
-    try std.testing.expectEqual(event_count, floating_metrics.produced);
-    try std.testing.expectEqual(event_count, floating_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.audited);
 }

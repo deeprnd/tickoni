@@ -16,6 +16,10 @@ const supervisor_mod = @import("supervisor");
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
 const shared_core_tiles = [_]rt.topology.TileDescriptor{
@@ -49,7 +53,7 @@ fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u
     const max_polls: u32 = 1200;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -61,8 +65,8 @@ fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);
     }
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     return elapsed_ns;
 }

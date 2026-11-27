@@ -29,7 +29,6 @@ const RunConfig = struct {
         return .{
             .run_dir = self.run_dir,
             .event_count = self.event_count,
-            .policy_limit_cents = self.policy_limit_cents,
             .workspace_name = self.workspace_name,
             .tile_exe_path = self.tile_exe_path,
             .metric_port = self.metric_port,
@@ -37,9 +36,18 @@ const RunConfig = struct {
     }
 
     fn payments(self: RunConfig) ingest.PaymentOptions {
-        return .{ .duplicate = self.duplicate, .inject_malformed = self.inject_malformed };
+        return .{
+            .duplicate = self.duplicate,
+            .inject_malformed = self.inject_malformed,
+            .policy_limit_cents = self.policy_limit_cents,
+        };
     }
 };
+
+/// The harness creates the payment policy (`policy_admin`, `policy_limit_cents`)
+/// ahead of the payments, so it is the first source offset and audit record and
+/// every payment's own index is one higher on the chain.
+const policy_events: u64 = 1;
 
 const max_polls: u32 = 400;
 const poll_interval_ns: u64 = 5 * std.time.ns_per_ms;
@@ -51,6 +59,7 @@ fn policyTileIndex(sup: *const Supervisor) usize {
 }
 const tkpoly_id = [_]u8{ 't', 'k', 'p', 'o', 'l', 'y' };
 const tknorm_id = [_]u8{ 't', 'k', 'n', 'o', 'r', 'm' };
+const tkdedu_id = [_]u8{ 't', 'k', 'd', 'e', 'd', 'u' };
 
 fn auditScratch(sup: *Supervisor) !?*anyopaque {
     const topo = sup.getTopo() orelse return error.NoProcessState;
@@ -131,25 +140,24 @@ fn expectRecord(
     outcome: u8,
     producer: [6]u8,
 ) !void {
+    // `index` is the payment's index in the synthetic stream; its audit record
+    // follows the policy create record(s).
+    const record = index + policy_events;
     const scratch = try auditScratch(sup);
-    try std.testing.expectEqual(@as(u64, index), c_abi.tkaudit.recordSeq(scratch, index));
-    try std.testing.expectEqual(@as(u64, index), c_abi.tkaudit.recordSourceOffset(scratch, index));
-    try std.testing.expectEqual(outcome, c_abi.tkaudit.recordOutcome(scratch, index));
-    try std.testing.expectEqual(expectedSourceHash(config, index), c_abi.tkaudit.recordSourceEventHash(scratch, index));
+    try std.testing.expectEqual(@as(u64, record), c_abi.tkaudit.recordSeq(scratch, record));
+    try std.testing.expectEqual(@as(u64, record), c_abi.tkaudit.recordSourceOffset(scratch, record));
+    try std.testing.expectEqual(outcome, c_abi.tkaudit.recordOutcome(scratch, record));
+    try std.testing.expectEqual(expectedSourceHash(config, index), c_abi.tkaudit.recordSourceEventHash(scratch, record));
 
     var actual_producer: [6]u8 = undefined;
-    c_abi.tkaudit.recordDecidedBy(scratch, index, &actual_producer);
+    c_abi.tkaudit.recordDecidedBy(scratch, record, &actual_producer);
     try std.testing.expectEqualSlices(u8, &producer, &actual_producer);
 
-    if (index == 0) {
-        try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordPrevHash(scratch, index));
-    } else {
-        try std.testing.expectEqual(
-            c_abi.tkaudit.recordHash(scratch, index - 1),
-            c_abi.tkaudit.recordPrevHash(scratch, index),
-        );
-    }
-    try std.testing.expect(c_abi.tkaudit.recordHash(scratch, index) != 0);
+    try std.testing.expectEqual(
+        c_abi.tkaudit.recordHash(scratch, record - 1),
+        c_abi.tkaudit.recordPrevHash(scratch, record),
+    );
+    try std.testing.expect(c_abi.tkaudit.recordHash(scratch, record) != 0);
 }
 
 test "tkpoly_integration: equality at the signed limit allows" {
@@ -170,14 +178,14 @@ test "tkpoly_integration: equality at the signed limit allows" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 1), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 0), metrics.denied);
-    try std.testing.expectEqual(@as(u64, 1), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
     try assertNoCrash(&sup);
-    try std.testing.expectEqual(@as(usize, 1), c_abi.tkaudit.recordCount(try auditScratch(&sup)));
+    try std.testing.expectEqual(@as(usize, 2), c_abi.tkaudit.recordCount(try auditScratch(&sup)));
     try expectRecord(&sup, config, 0, c_abi.tkaudit.POLICY_ALLOW, tkpoly_id);
 }
 
@@ -199,12 +207,12 @@ test "tkpoly_integration: signed amount above limit denies" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
-    try std.testing.expectEqual(@as(u64, 1), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
     try assertNoCrash(&sup);
     try expectRecord(&sup, config, 0, c_abi.tkaudit.POLICY_DENY, tkpoly_id);
 }
@@ -232,13 +240,13 @@ test "tkpoly_integration: malformed decision has precedence and keeps tknorm att
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 0), metrics.denied);
     try std.testing.expectEqual(@as(u64, 1), metrics.invalid);
-    try std.testing.expectEqual(@as(u64, 1), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
     try assertNoCrash(&sup);
     try expectRecord(&sup, config, 0, c_abi.tkaudit.POLICY_MALFORMED_DROP, tknorm_id);
 }
@@ -266,16 +274,16 @@ test "tkpoly_integration: duplicate has precedence over an amount denial" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 1), metrics.duplicates);
-    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 3), metrics.audited);
     try assertNoCrash(&sup);
     try expectRecord(&sup, config, 0, c_abi.tkaudit.POLICY_DENY, tkpoly_id);
-    try expectRecord(&sup, config, 1, c_abi.tkaudit.POLICY_DUPLICATE_DROP, tkpoly_id);
+    try expectRecord(&sup, config, 1, c_abi.tkaudit.POLICY_DUPLICATE_DROP, tkdedu_id);
 }
 
 test "tkpoly_integration: combined branch evidence preserves sequence and chain" {
@@ -301,16 +309,16 @@ test "tkpoly_integration: combined branch evidence preserves sequence and chain"
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 5), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 1), metrics.duplicates);
     try std.testing.expectEqual(@as(u64, 1), metrics.invalid);
-    try std.testing.expectEqual(@as(u64, 8), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 9), metrics.audited);
     try assertNoCrash(&sup);
-    try std.testing.expectEqual(@as(usize, 8), c_abi.tkaudit.recordCount(try auditScratch(&sup)));
+    try std.testing.expectEqual(@as(usize, 9), c_abi.tkaudit.recordCount(try auditScratch(&sup)));
 
     for (0..8) |index| {
         const outcome: u8 = switch (index) {
@@ -319,7 +327,8 @@ test "tkpoly_integration: combined branch evidence preserves sequence and chain"
             7 => c_abi.tkaudit.POLICY_DENY,
             else => c_abi.tkaudit.POLICY_ALLOW,
         };
-        try expectRecord(&sup, config, index, outcome, if (index == 5) tknorm_id else tkpoly_id);
+        const producer = if (index == 5) tknorm_id else if (index == 3) tkdedu_id else tkpoly_id;
+        try expectRecord(&sup, config, index, outcome, producer);
     }
 }
 
@@ -346,8 +355,8 @@ test "tkpoly_integration: positive event count naturally stops tkpoly after fina
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
-    try std.testing.expectEqual(@as(u64, 1), sup.snapshotProcessMetrics().audited);
+    waitForAudit(&sup, config.event_count + policy_events);
+    try std.testing.expectEqual(@as(u64, 2), sup.snapshotProcessMetrics().audited);
     try expectRecord(&sup, config, 0, c_abi.tkaudit.POLICY_ALLOW, tkpoly_id);
 
     var poll: u32 = 0;
@@ -381,12 +390,12 @@ test "tkpoly_integration: non-default limit in child allows 1000/1001 denies 100
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 2), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 2), metrics.denied);
-    try std.testing.expectEqual(@as(u64, 4), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 5), metrics.audited);
     try assertNoCrash(&sup);
 
     // Verify exact outcome per offset: 0→allow, 1→allow, 2→deny, 3→deny.
@@ -424,12 +433,12 @@ test "tkpoly_integration: configuration does not leak between runs" {
     var feed: Harness = .{};
     defer feed.finish();
     try ingest.startPaymentRun(&sup1, &feed, config1.process(), config1.payments());
-    waitForAudit(&sup1, config1.event_count);
+    waitForAudit(&sup1, config1.event_count + policy_events);
 
     const metrics1 = sup1.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 2), metrics1.allowed);
     try std.testing.expectEqual(@as(u64, 2), metrics1.denied);
-    try std.testing.expectEqual(@as(u64, 4), metrics1.audited);
+    try std.testing.expectEqual(@as(u64, 5), metrics1.audited);
     try assertNoCrash(&sup1);
 
     // Full teardown: stop, deinit, clean up
@@ -453,12 +462,18 @@ test "tkpoly_integration: configuration does not leak between runs" {
     var feed2: Harness = .{};
     defer feed2.finish();
     try ingest.startPaymentRun(&sup2, &feed2, config2.process(), config2.payments());
-    waitForAudit(&sup2, config2.event_count);
+    waitForAudit(&sup2, config2.event_count + policy_events);
 
     const metrics2 = sup2.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), metrics2.allowed);
     try std.testing.expectEqual(@as(u64, 4), metrics2.denied);
-    try std.testing.expectEqual(@as(u64, 4), metrics2.audited);
+    try std.testing.expectEqual(@as(u64, 5), metrics2.audited);
+    // The second run's create was applied, not refused as "exists": the first
+    // run's policy (and version) did not carry over.
+    try std.testing.expectEqual(@as(u64, 1), metrics2.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics2.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 1), metrics2.policy_version);
+    try std.testing.expectEqual(@as(u64, 999), metrics2.policy_limit_cents);
     try assertNoCrash(&sup2);
 
     feed2.finish();
@@ -492,10 +507,10 @@ test "tkpoly_integration: malformed-only self-exit" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(@as(u64, 1), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 0), metrics.denied);
     try assertNoCrash(&sup);
@@ -536,10 +551,10 @@ test "tkpoly_integration: duplicate-final self-exit" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(@as(u64, 2), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 3), metrics.audited);
     try std.testing.expectEqual(@as(u64, 1), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 0), metrics.denied);
     try std.testing.expectEqual(@as(u64, 1), metrics.duplicates);
@@ -588,14 +603,14 @@ test "tkpoly_integration: bounded credit turnover N=128" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 127), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 0), metrics.duplicates);
     try std.testing.expectEqual(@as(u64, 0), metrics.invalid);
-    try std.testing.expectEqual(@as(u64, 128), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 129), metrics.audited);
     try assertNoCrash(&sup);
 }
 
@@ -619,12 +634,12 @@ test "tkpoly_integration: positive event count naturally stops tkpoly at N=1" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     const scratch = try auditScratch(&sup);
-    try std.testing.expectEqual(@as(u64, 1), sup.snapshotProcessMetrics().audited);
-    try std.testing.expectEqual(@as(usize, 1), c_abi.tkaudit.recordCount(scratch));
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 0));
+    try std.testing.expectEqual(@as(u64, 2), sup.snapshotProcessMetrics().audited);
+    try std.testing.expectEqual(@as(usize, 2), c_abi.tkaudit.recordCount(scratch));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, policy_events));
 
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
@@ -724,7 +739,7 @@ test "tkpoly_integration: final counters survive child reaping" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     // Wait for tkpoly to reach .stopped naturally.
     var poll: u32 = 0;
@@ -744,14 +759,15 @@ test "tkpoly_integration: final counters survive child reaping" {
     // --- 2. scratch record counts match CNC counters ---
     const scratch = try auditScratch(&sup);
     const scratch_count = c_abi.tkaudit.recordCount(scratch);
-    try std.testing.expectEqual(@as(usize, config.event_count), scratch_count);
+    try std.testing.expectEqual(@as(usize, config.event_count + policy_events), scratch_count);
 
     // Count scratch outcomes by type.
     var scratch_allowed: usize = 0;
     var scratch_denied: usize = 0;
     var scratch_dups: usize = 0;
     var scratch_malformed: usize = 0;
-    for (0..scratch_count) |i| {
+    // The first record is the policy create; count the payments' only.
+    for (policy_events..scratch_count) |i| {
         const outcome = c_abi.tkaudit.recordOutcome(scratch, @intCast(i));
         if (outcome == c_abi.tkaudit.POLICY_ALLOW) scratch_allowed += 1;
         if (outcome == c_abi.tkaudit.POLICY_DENY) scratch_denied += 1;
@@ -764,7 +780,7 @@ test "tkpoly_integration: final counters survive child reaping" {
     try std.testing.expectEqual(@as(u64, @intCast(scratch_denied)), snap.denied);
 
     // --- 3. CNC audited = event_count ---
-    try std.testing.expectEqual(@as(u64, config.event_count), snap.audited);
+    try std.testing.expectEqual(@as(u64, config.event_count + policy_events), snap.audited);
 
     // --- 4. no policy crash ---
     try assertNoCrash(&sup);
@@ -791,7 +807,7 @@ test "tkpoly_integration: final counters survive reaping — single allow" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     // Wait for tkpoly to reach .stopped.
     var poll: u32 = 0;
@@ -805,12 +821,12 @@ test "tkpoly_integration: final counters survive reaping — single allow" {
     const snap = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 1), snap.allowed);
     try std.testing.expectEqual(@as(u64, 0), snap.denied);
-    try std.testing.expectEqual(@as(u64, 1), snap.audited);
+    try std.testing.expectEqual(@as(u64, 2), snap.audited);
 
     // Verify scratch matches.
     const scratch = try auditScratch(&sup);
-    try std.testing.expectEqual(@as(usize, 1), c_abi.tkaudit.recordCount(scratch));
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 0));
+    try std.testing.expectEqual(@as(usize, 2), c_abi.tkaudit.recordCount(scratch));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, policy_events));
 
     // No crash, state is stopped.
     try assertNoCrash(&sup);
@@ -836,7 +852,7 @@ test "tkpoly_integration: final counters survive reaping — single deny" {
     var feed: Harness = .{};
     defer feed.finish();
     try startPipeline(&sup, &feed, run_dir, config);
-    waitForAudit(&sup, config.event_count);
+    waitForAudit(&sup, config.event_count + policy_events);
 
     // Wait for tkpoly to reach .stopped.
     var poll: u32 = 0;
@@ -850,12 +866,12 @@ test "tkpoly_integration: final counters survive reaping — single deny" {
     const snap = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), snap.allowed);
     try std.testing.expectEqual(@as(u64, 1), snap.denied);
-    try std.testing.expectEqual(@as(u64, 1), snap.audited);
+    try std.testing.expectEqual(@as(u64, 2), snap.audited);
 
     // Verify scratch matches.
     const scratch = try auditScratch(&sup);
-    try std.testing.expectEqual(@as(usize, 1), c_abi.tkaudit.recordCount(scratch));
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, 0));
+    try std.testing.expectEqual(@as(usize, 2), c_abi.tkaudit.recordCount(scratch));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, policy_events));
 
     // No crash, state is stopped.
     try assertNoCrash(&sup);
@@ -867,6 +883,7 @@ test "tkpoly_integration: final counters survive reaping — single deny" {
 // process-local timing or allocation order may leak into outcomes, source-event
 // hashes, or the chain.
 const replay_event_count: usize = 8;
+const chain_len: usize = replay_event_count + policy_events;
 
 /// One audit record's replay-relevant fields.
 const ChainEntry = struct {
@@ -881,7 +898,7 @@ const ChainEntry = struct {
 /// Runs the full pipeline once and returns its audit chain.  The caller fixes
 /// `config.workspace_name`, so repeated calls reuse one workspace, like the
 /// "configuration does not leak between runs" test.
-fn runAndCaptureChain(run_dir: []const u8, config: RunConfig) ![replay_event_count]ChainEntry {
+fn runAndCaptureChain(run_dir: []const u8, config: RunConfig) ![chain_len]ChainEntry {
     var run_config = config;
     run_config.run_dir = run_dir;
     run_config.tile_exe_path = "build/zig-out/bin/tickoni-supervisor";
@@ -895,13 +912,13 @@ fn runAndCaptureChain(run_dir: []const u8, config: RunConfig) ![replay_event_cou
     var feed: Harness = .{};
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, run_config.process(), run_config.payments());
-    waitForAudit(&sup, replay_event_count);
+    waitForAudit(&sup, replay_event_count + policy_events);
 
     try assertNoCrash(&sup);
     const scratch = try auditScratch(&sup);
-    try std.testing.expectEqual(replay_event_count, c_abi.tkaudit.recordCount(scratch));
+    try std.testing.expectEqual(chain_len, c_abi.tkaudit.recordCount(scratch));
 
-    var chain: [replay_event_count]ChainEntry = undefined;
+    var chain: [chain_len]ChainEntry = undefined;
     for (&chain, 0..) |*entry, i| {
         entry.* = .{
             .seq = c_abi.tkaudit.recordSeq(scratch, i),
@@ -946,9 +963,11 @@ test "tkpoly_integration: identical input yields an identical audit chain across
         try std.testing.expect(entry.hash != 0);
         if (i > 0) try std.testing.expectEqual(first[i - 1].hash, entry.prev_hash);
     }
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, first[7].outcome);
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DUPLICATE_DROP, first[3].outcome);
-    try std.testing.expectEqual(c_abi.tkaudit.POLICY_MALFORMED_DROP, first[5].outcome);
+    // The first record is the policy create; payment `i` is record `i + 1`.
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, first[0].outcome);
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, first[7 + policy_events].outcome);
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DUPLICATE_DROP, first[3 + policy_events].outcome);
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_MALFORMED_DROP, first[5 + policy_events].outcome);
 
     // Replay stability: field-for-field identical, including the hash chain.
     for (first, second, 0..) |a, b, i| {
@@ -957,4 +976,337 @@ test "tkpoly_integration: identical input yields an identical audit chain across
             return err;
         };
     }
+}
+
+// ---------------------------------------------------------------------------
+// Policy CRUD (plans/v2.NN-sXX-tkpoly-policy-crud.md).
+//
+// tkpoly holds no payment policy at start, and changes it only through an
+// allowed policy update event.  These runs feed explicit event lists: the
+// harness stands in for the terminal, publishing through tkgate.
+// ---------------------------------------------------------------------------
+
+const TkEvent = ingest.TkEvent;
+const tkpoly_api = c_abi.tkpoly;
+
+/// Payment `offset` of the synthetic stream: amount 1000 + offset (offset 7 aside).
+fn payment(offset: u64) TkEvent {
+    return ingest.paymentEvent(.{ .event_count = 1_000 }, offset);
+}
+
+/// Policy update number `n` (its own idempotency key and trace).
+fn policyEvent(n: u64, op: u8, limit_cents: i64) TkEvent {
+    return policyEventAs(n, op, tkpoly_api.role_admin, limit_cents);
+}
+
+fn policyEventAs(n: u64, op: u8, role: u8, limit_cents: i64) TkEvent {
+    return ingest.policyUpdateEvent(.{
+        .op = op,
+        .actor_role = role,
+        .limit_cents = limit_cents,
+        .idempotency_key = ingest.policy_key_base + n,
+    }, 1_000 + n);
+}
+
+fn startEvents(sup: *Supervisor, feed: *Harness, run_dir: []const u8, events: []const TkEvent) !void {
+    var workspace_buf: [16]u8 = undefined;
+    try sup.startPaymentPipelineProcess(std.testing.io, .{
+        .run_dir = run_dir,
+        .event_count = events.len,
+        .workspace_name = util.nextWorkspaceName(&workspace_buf),
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .metric_port = util.nextMetricPort(),
+    });
+    try feed.start(std.testing.allocator, sup, .{ .events = events }, 0);
+}
+
+fn expectPolicyRecord(
+    sup: *Supervisor,
+    index: usize,
+    outcome: u8,
+    rule_id: u32,
+    classification: []const u8,
+    failed_dim: []const u8,
+) !void {
+    const scratch = try auditScratch(sup);
+    var dim_buf: [33]u8 = undefined;
+    var cls_buf: [33]u8 = undefined;
+    try std.testing.expectEqual(outcome, c_abi.tkaudit.recordOutcome(scratch, index));
+    try std.testing.expectEqual(rule_id, c_abi.tkaudit.recordRuleId(scratch, index));
+    try std.testing.expectEqualStrings(classification, c_abi.tkaudit.recordClassificationCode(scratch, index, &cls_buf));
+    try std.testing.expectEqualStrings(failed_dim, c_abi.tkaudit.recordFailedScopeDim(scratch, index, &dim_buf));
+    var producer: [6]u8 = undefined;
+    c_abi.tkaudit.recordDecidedBy(scratch, index, &producer);
+    try std.testing.expectEqualSlices(u8, &tkpoly_id, &producer);
+}
+
+test "tkpoly_policy: with no policy every payment is denied" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const events = [_]TkEvent{ payment(0), payment(1), payment(2) };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
+    try std.testing.expectEqual(@as(u64, 3), metrics.denied);
+    try std.testing.expectEqual(@as(u64, 3), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
+    try assertNoCrash(&sup);
+    for (0..3) |i| try expectPolicyRecord(&sup, i, c_abi.tkaudit.POLICY_DENY, 0, "", "");
+}
+
+test "tkpoly_policy: create sets the limit the next payments are held to" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    // Amounts 1000, 1001, 1002 against a limit of 1001.
+    const events = [_]TkEvent{
+        policyEvent(0, tkpoly_api.op_create, 1_001),
+        payment(0),
+        payment(1),
+        payment(2),
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 2), metrics.allowed);
+    try std.testing.expectEqual(@as(u64, 1), metrics.denied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_present);
+    try std.testing.expectEqual(@as(u64, 1_001), metrics.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
+    try expectPolicyRecord(&sup, 3, c_abi.tkaudit.POLICY_DENY, 0, "", "");
+}
+
+test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-all" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const events = [_]TkEvent{
+        policyEvent(0, tkpoly_api.op_create, 1_000),
+        payment(1), // 1001 > 1000: deny
+        policyEvent(1, tkpoly_api.op_update, 1_500),
+        payment(2), // 1002 <= 1500: allow
+        policyEvent(2, tkpoly_api.op_delete, 0),
+        payment(3), // no policy: deny
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 1), metrics.allowed);
+    try std.testing.expectEqual(@as(u64, 2), metrics.denied);
+    try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 3), metrics.policy_version);
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
+    try expectPolicyRecord(&sup, 2, c_abi.tkaudit.POLICY_ALLOW, 2, "policy_update.update", "");
+    try expectPolicyRecord(&sup, 4, c_abi.tkaudit.POLICY_ALLOW, 3, "policy_update.delete", "");
+    const scratch = try auditScratch(&sup);
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, 1));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 3));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, 5));
+}
+
+test "tkpoly_policy: only the policy_admin role may change the policy" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const events = [_]TkEvent{
+        policyEventAs(0, tkpoly_api.op_create, 2, 100_000), // a known non-admin role
+        policyEventAs(1, tkpoly_api.op_create, 0, 100_000), // no role
+        policyEventAs(2, tkpoly_api.op_create, 255, 100_000), // an unknown role
+        payment(0), // still no policy
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
+    try std.testing.expectEqual(@as(u64, 1), metrics.denied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
+    try assertNoCrash(&sup);
+    for (0..3) |i| try expectPolicyRecord(&sup, i, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.create", "actor_role");
+}
+
+test "tkpoly_policy: create needs no policy, update and delete need one" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const events = [_]TkEvent{
+        policyEvent(0, tkpoly_api.op_update, 1_000), // absent
+        policyEvent(1, tkpoly_api.op_delete, 0), // absent
+        policyEvent(2, tkpoly_api.op_create, 1_000), // applied
+        policyEvent(3, tkpoly_api.op_create, 2_000), // exists: denied, limit unchanged
+        payment(1), // 1001 > 1000: deny
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 1_000), metrics.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
+    try std.testing.expectEqual(@as(u64, 1), metrics.denied);
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.update", "policy_absent");
+    try expectPolicyRecord(&sup, 1, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.delete", "policy_absent");
+    try expectPolicyRecord(&sup, 2, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
+    try expectPolicyRecord(&sup, 3, c_abi.tkaudit.POLICY_DENY, 1, "policy_update.create", "policy_exists");
+}
+
+test "tkpoly_policy: a repeated policy update is dropped as a duplicate and applied once" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const create = policyEvent(0, tkpoly_api.op_create, 1_000);
+    const events = [_]TkEvent{ create, create };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 1), metrics.duplicates);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
+    try assertNoCrash(&sup);
+    const scratch = try auditScratch(&sup);
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 0));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DUPLICATE_DROP, c_abi.tkaudit.recordOutcome(scratch, 1));
+}
+
+test "tkpoly_policy: a malformed policy update is dropped by tknorm and changes nothing" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    const events = [_]TkEvent{
+        policyEvent(0, tkpoly_api.op_create, 0), // a create needs a positive limit
+        policyEvent(1, tkpoly_api.op_create, -5),
+        policyEvent(2, 9, 1_000), // unknown operation
+        payment(0),
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 3), metrics.invalid);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try std.testing.expectEqual(@as(u64, 1), metrics.denied);
+    try assertNoCrash(&sup);
+    const scratch = try auditScratch(&sup);
+    for (0..3) |i| {
+        try std.testing.expectEqual(c_abi.tkaudit.POLICY_MALFORMED_DROP, c_abi.tkaudit.recordOutcome(scratch, i));
+        var producer: [6]u8 = undefined;
+        c_abi.tkaudit.recordDecidedBy(scratch, i, &producer);
+        try std.testing.expectEqualSlices(u8, &tknorm_id, &producer);
+    }
+}
+
+test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    // A non-admin update that claims it was already applied at version 9.
+    var forged = policyEventAs(0, tkpoly_api.op_create, 2, 1_000);
+    forged.body.policy_update.result = tkpoly_api.result_applied;
+    forged.body.policy_update.applied_version = 9;
+    const events = [_]TkEvent{ forged, payment(0) };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.create", "actor_role");
 }

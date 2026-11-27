@@ -15,6 +15,10 @@ const tiles = @import("tiles");
 
 const mrs = tiles.model_request_source;
 const ingest = @import("ingest_harness");
+
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
 const Harness = ingest.Harness;
 
 const Supervisor = supervisor_mod.Supervisor;
@@ -405,9 +409,9 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
     var metrics = sup.snapshotProcessMetrics();
     while (poll < max_polls) : (poll += 1) {
         metrics = sup.snapshotProcessMetrics();
-        if (metrics.produced >= event_count and
-            metrics.normalized >= event_count and
-            metrics.audited >= event_count)
+        if (metrics.produced >= event_count + policy_events and
+            metrics.normalized >= event_count + policy_events and
+            metrics.audited >= event_count + policy_events)
         {
             break;
         }
@@ -426,9 +430,9 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
         std.debug.print("[test] tile {d}: state={s} pid={any}\n", .{ i, @tagName(h.state), h.pid });
     }
 
-    try std.testing.expectEqual(@as(u64, event_count), metrics.produced);
-    try std.testing.expectEqual(@as(u64, event_count), metrics.normalized);
-    try std.testing.expectEqual(@as(u64, event_count), metrics.audited);
+    try std.testing.expectEqual(@as(u64, event_count + policy_events), metrics.produced);
+    try std.testing.expectEqual(@as(u64, event_count + policy_events), metrics.normalized);
+    try std.testing.expectEqual(@as(u64, event_count + policy_events), metrics.audited);
     try std.testing.expectEqual(@as(u64, 0), metrics.duplicates);
 
     feed.finish();
@@ -539,9 +543,10 @@ test "minimal_setup_integration: harness → tkgate → spine → tkdisp → tka
     try std.testing.expectEqual(2 * event_count, metrics.allowed);
     try std.testing.expectEqual(@as(u64, 0), metrics.denied);
     try std.testing.expectEqual(3 * event_count + 2, metrics.audited);
+    try std.testing.expectEqual(event_count, metrics.forwarded);
+    // tkcase forwards each event to tkpoly only (CNC slot 0);
+    // tkdisp receives events from tkpoly (CNC slot 1), not from tkcase.
     try std.testing.expectEqual(event_count, metrics.agent_dispatched);
-    // tkcase forwards each event to tkpoly and tkdisp (CNC slot 0).
-    try std.testing.expectEqual(2 * event_count, metrics.forwarded);
 
     harness.finish();
     sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});

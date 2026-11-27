@@ -2,7 +2,7 @@
 /// and real shared-memory links:
 ///
 ///   harness -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt (policy)
-///                                              tkcase -> tkdisp -> tkagnt
+///                                              tkpoly -> tkdisp -> tkagnt
 ///   tkagnt -> tkmodl[tier k] -> tkagnt -> tkaudt (audit) + tkdisp (result)
 ///
 /// Every agent request is an event: it takes the spine, then tkdisp routes it to
@@ -192,9 +192,8 @@ fn waitForRun(sup: *Supervisor, event_count: u64) void {
     }
 }
 
-/// The full investment workflow (14 tiles): the harness publishes payment events
-/// on tkings's input, and tkdisp turns each one that tkcase forwards into one
-/// agent request from the run's dispatch template.
+/// The full investment workflow: the harness publishes agent requests on
+/// tkings's input, and tkdisp schedules each allowed request after tkpoly.
 fn startWorkflowRun(
     run: *AgentRun,
     specs: []const InstanceSpec,
@@ -239,7 +238,7 @@ fn startWorkflowRunStale(
         .model_configs = run.built.configs,
         .case_rng_seed = case_rng_seed,
     });
-    if (event_count > 0) try run.harness.start(std.testing.allocator, &run.sup, .{ .payments = .{ .event_count = event_count } }, event_count);
+    if (event_count > 0) try run.harness.start(std.testing.allocator, &run.sup, .{ .agent_requests = template }, event_count);
 }
 
 /// Polls until every event has its terminal result at tkdisp and every record
@@ -459,7 +458,7 @@ fn expectRun(
 
 /// tkcase's own view of the run's one case: open on the first event, closed on
 /// the last, every event attached (stamped and in the capsule, in arrival order)
-/// and forwarded to both consumers. Returns the case id.
+/// and forwarded to tkpoly. Returns the case id.
 fn expectCase(sup: *Supervisor, event_count: u64) !u64 {
     const case = try tileScratch(sup, "tkcase", 0);
     const scope = c_abi.tkcase.scope(case);
@@ -469,7 +468,7 @@ fn expectCase(sup: *Supervisor, event_count: u64) !u64 {
     try std.testing.expectEqual(@as(u64, 0), scope.first_source_offset);
     try std.testing.expectEqual(event_count - 1, scope.last_source_offset);
     try std.testing.expectEqual(event_count, c_abi.tkcase.consumed(case));
-    try std.testing.expectEqual(2 * event_count, c_abi.tkcase.forwarded(case));
+    try std.testing.expectEqual(event_count, c_abi.tkcase.forwarded(case));
     try std.testing.expectEqual(@as(u64, 2), c_abi.tkcase.caseAuditEmitted(case));
     try std.testing.expectEqual(event_count, c_abi.tkcase.capsuleCount(case));
     var i: usize = 0;
@@ -480,7 +479,7 @@ fn expectCase(sup: *Supervisor, event_count: u64) !u64 {
         try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(i))), c_abi.trace_id.toInt(ev.trace_id));
     }
     // CNC slot 0 carries the forwarded count (tile_registry.zig).
-    try std.testing.expectEqual(2 * event_count, sup.snapshotProcessMetrics().forwarded);
+    try std.testing.expectEqual(event_count, sup.snapshotProcessMetrics().forwarded);
     return scope.case_id;
 }
 
@@ -1216,8 +1215,8 @@ test "tkagnt_tile: the full investment workflow turns each event into one audite
     const agent = try tileScratch(&run.sup, "tkagnt", 0);
     const audit = try tileScratch(&run.sup, "tkaudt", 0);
 
-    // tkcase attached every event to the run's case and forwarded it to tkpoly
-    // and tkdisp; the idle tool and adapter tiles saw nothing. tkrepl replayed
+    // tkcase attached every event to the run's case and forwarded it to tkpoly;
+    // the idle tool and adapter tiles saw nothing. tkrepl replayed
     // the case's capsule and found it intact.
     const case_id = try expectCase(&run.sup, event_count);
     try expectReplay(&run.sup, event_count);
@@ -1233,15 +1232,14 @@ test "tkagnt_tile: the full investment workflow turns each event into one audite
     try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.mismatched(agent));
     try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.transportDropped(agent));
 
-    // The request is the template, not the event: every run names the template's
-    // tier and fixture, and carries the event's own source offset as its run id.
-    const resp = try responseHashOf(alloc, mrs.classOf(@backingInt(Tier.low)), template.shape, mrs.fixtureIndexAt(0, template.shape));
+    // Each agent request carries its own fixture index and source offset.
     var offset: u64 = 0;
     while (offset < event_count) : (offset += 1) {
         const r = c_abi.tkdisp.result(disp, @intCast(offset));
         try std.testing.expectEqual(offset + 1, r.agent_seq);
         try std.testing.expectEqual(mrs.runIdAt(offset), r.run_id);
         try std.testing.expectEqual(@backingInt(Outcome.ok), r.outcome);
+        const resp = try responseHashOf(alloc, mrs.classOf(@backingInt(Tier.low)), template.shape, mrs.fixtureIndexAt(offset, template.shape));
         try std.testing.expectEqual(resp.hash, r.proposal_hash);
         try std.testing.expectEqual(@as(u8, @backingInt(Tier.low)), r.source_tier);
     }

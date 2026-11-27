@@ -257,6 +257,18 @@ test "tkgate_integration: all-malformed events are dropped, none reach tkings" {
 
     const audit = try tileScratch(&run.sup, "tkaudt");
     try std.testing.expectEqual(@as(usize, 0), c_abi.tkaudit.recordCount(audit));
+
+    // The gate ends a finite run once, even when every request was rejected.
+    const gate_idx = try tileIndex(&run.sup, rt.tile_ids.tkgate);
+    const ingest_idx = try tileIndex(&run.sup, rt.tile_ids.tkings);
+    var poll: u32 = 0;
+    while (poll < 2000) : (poll += 1) {
+        run.sup.reapExitedChildrenNoHang();
+        if (run.sup.monitor()[gate_idx].state == .stopped and run.sup.monitor()[ingest_idx].state == .stopped) break;
+        util.process.sleepNanos(5 * std.time.ns_per_ms);
+    }
+    try std.testing.expectEqual(rt.tile.TileState.stopped, run.sup.monitor()[gate_idx].state);
+    try std.testing.expectEqual(rt.tile.TileState.stopped, run.sup.monitor()[ingest_idx].state);
 }
 
 test "tkgate_integration: agent-request events pass through the same wire check" {

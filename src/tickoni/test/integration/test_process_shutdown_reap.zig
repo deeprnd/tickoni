@@ -22,6 +22,10 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the payment policy ahead of the payments: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 const ProcessPipelineConfig = supervisor_mod.ProcessPipelineConfig;
 
@@ -159,7 +163,7 @@ test "shutdown_reap: child exits between running-check and kill → was_forced=f
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         const snap = sup.snapshotProcessMetrics();
-        if (snap.audited >= event_count) break;
+        if (snap.audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -288,7 +292,7 @@ test "shutdown_reap: externally reaped child classified as .unknown not .exited_
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         const snap = sup.snapshotProcessMetrics();
-        if (snap.audited >= event_count) break;
+        if (snap.audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
