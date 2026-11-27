@@ -118,6 +118,8 @@ const payment_channels = [_]Channel{
     .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = event_link_mtu },
     .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = event_link_mtu },
     .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu },
+    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu },
+    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu },
     apiOutput(payment_api_idx, 0, "tkpay0"),
     apiInput(payment_api_idx, "tkpay0"),
 };
@@ -162,9 +164,8 @@ const investment_channels = [_]Channel{
     investmentLink(0, 1, 64, event_link_mtu),
     investmentLink(1, 2, 64, event_link_mtu),
     investmentLink(2, 3, 64, event_link_mtu),
-    // tkcase -> tkpoly (the policy path) and tkcase -> tkdisp (the dispatch path).
+    // Policy decides before dispatch; tkcase has one event output.
     investmentLink(3, 4, 64, event_link_mtu),
-    investmentLink(3, 6, 64, event_link_mtu),
     // tkdisp -> tkagnt carries agent requests: one fixed record each.
     investmentLink(6, 7, audit_mod.TK_MP_LINK_DEPTH, audit_mod.TK_AGENT_REQUEST_LINK_MTU),
     // tkagnt -> tkmodl carries model requests: a multipart content link.
@@ -177,6 +178,7 @@ const investment_channels = [_]Channel{
     // type yet, so their links are idle. tkcase's carries the case creation and
     // completion records (its third output, after tkpoly and tkdisp).
     investmentLink(4, 5, 64, event_link_mtu),
+    investmentLink(4, 6, 64, event_link_mtu),
     investmentLink(3, 5, case_audit_link_depth, case_audit_link_mtu),
     // The replay side-channel: tkcase -> tkrepl (the case capsule, tkcase's
     // fourth output, before its diagnostic link) and tkrepl -> tkaudt (the
@@ -192,6 +194,9 @@ const investment_channels = [_]Channel{
     // content link), and tkagnt's terminal result to tkdisp.
     investmentLink(8, 7, audit_mod.TK_MP_LINK_DEPTH, audit_mod.TK_MP_LINK_MTU),
     investmentLink(7, 6, audit_mod.TK_MP_LINK_DEPTH, audit_mod.TK_AGENT_RESULT_LINK_MTU),
+    // Rejections bypass the remaining spine and arrive directly at tkaudt.
+    investmentLink(1, 5, 64, event_link_mtu),
+    investmentLink(2, 5, 64, event_link_mtu),
     // Diagnostic fan-in: one lossy link from each producer tile to tkdiag
     // (tile 13), after the pipeline links so diag is each producer's last output.
     diagLinkInvestment(0),
@@ -242,7 +247,7 @@ pub fn paymentPipeline() Topology {
 /// shared-memory links.
 ///
 ///   events:    (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
-///   dispatch:  tkcase -> tkdisp -> tkagnt (agent request)
+///   dispatch:  tkpoly -> tkdisp -> tkagnt (agent request)
 ///   case:      tkcase -> tkaudt (case creation and completion records)
 ///   model:     tkagnt -> tkmodl -> tkagnt (request, result); tkmodl -> tkaudt (audit)
 ///   agent:     tkagnt -> tkaudt (audit), tkagnt -> tkdisp (terminal result)
@@ -315,6 +320,8 @@ const payment_process_channels = [_]Channel{
         .reliability = .reliable,
         .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
     },
+    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .backing = .tango_shm, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
+    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .backing = .tango_shm, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
     // Diagnostic fan-in (plans/v2.10-s14-tkdiag-fan-in.md): one link from each
     // pipeline tile to tkdiag (tile 7), after the pipeline links so that each
     // producer's diagnostic link is its last output. They are lossy: the
@@ -503,6 +510,7 @@ const minimal_with_dedu_channels = [_]Channel{
         .reliability = .reliable,
         .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
     },
+    .{ .src_idx = 1, .dst_idx = 3, .depth = 64, .mtu = event_link_mtu, .backing = .tango_shm, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
     ingestInput("tkpay0"),
 };
 
@@ -520,7 +528,7 @@ pub fn minimalWithDeduProcess() Topology {
 /// (plan v2.NN rev 2, D2). N+10 tiles and 3N+12 channels.
 ///
 ///   (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
-///                                              tkcase -> tkdisp -> tkagnt
+///                                              tkpoly -> tkdisp -> tkagnt
 ///                                              tkcase -> tkaudt  (case lifecycle records)
 ///   tkagnt --model request--> tkmodl#k --model result--> tkagnt    (per model)
 ///                             tkmodl#k --model audit---> tkaudt    (per model)
@@ -555,7 +563,7 @@ fn AgentGraph(comptime n: usize) type {
         pub const idx_metric = first_model_idx + n;
         pub const idx_api = idx_metric + 1;
         pub const tile_cnt = 10 + n;
-        pub const channel_cnt = 12 + 3 * n;
+        pub const channel_cnt = 14 + 3 * n;
         /// Index of the tkgate -> tkings channel.
         pub const api_output_idx = channel_cnt - 2;
         /// Index of tkgate's externally produced input channel.
@@ -599,8 +607,8 @@ fn AgentGraph(comptime n: usize) type {
             c[1] = channel(1, 2, 64, event_link_mtu);
             c[2] = channel(2, idx_case, 64, event_link_mtu);
             c[3] = channel(idx_case, idx_poly, 64, event_link_mtu);
-            c[4] = channel(idx_case, idx_disp, 64, event_link_mtu);
-            c[5] = channel(idx_poly, idx_audit, 64, event_link_mtu);
+            c[4] = channel(idx_poly, idx_audit, 64, event_link_mtu);
+            c[5] = channel(idx_poly, idx_disp, 64, event_link_mtu);
             c[6] = channel(idx_disp, idx_agent, depth, audit_mod.TK_AGENT_REQUEST_LINK_MTU);
             for (0..n) |k| {
                 const model: u32 = @intCast(first_model_idx + k);
@@ -611,6 +619,8 @@ fn AgentGraph(comptime n: usize) type {
             c[7 + 3 * n] = channel(idx_agent, idx_audit, depth, audit_mod.TK_AGENT_AUDIT_LINK_MTU);
             c[8 + 3 * n] = channel(idx_agent, idx_disp, depth, audit_mod.TK_AGENT_RESULT_LINK_MTU);
             c[9 + 3 * n] = channel(idx_case, idx_audit, case_audit_link_depth, case_audit_link_mtu);
+            c[10 + 3 * n] = channel(1, idx_audit, 64, event_link_mtu);
+            c[11 + 3 * n] = channel(2, idx_audit, 64, event_link_mtu);
             c[api_output_idx] = channel(idx_api, idx_ings, 64, event_link_mtu);
             c[api_input_idx] = channel(rt.link.external_src, idx_api, 64, event_link_mtu);
             break :blk c;
@@ -677,6 +687,8 @@ const minimal_with_poly_channels = [_]Channel{
         .reliability = .reliable,
         .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
     },
+    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .backing = .tango_shm, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
+    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .backing = .tango_shm, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
     ingestInput("tkpay0"),
 };
 
@@ -693,7 +705,7 @@ pub fn minimalWithPolyProcess() Topology {
 test "paymentPipeline has Phase 0 product tiles and channels" {
     const topo = paymentPipeline();
     try std.testing.expectEqual(@as(usize, 9), topo.tiles.len);
-    try std.testing.expectEqual(@as(usize, 6), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 8), topo.channels.len);
     try std.testing.expectEqualStrings(tile_ids.tkings.slice(), topo.tiles[0].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkaudt.slice(), topo.tiles[4].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkdiag.slice(), topo.tiles[7].name.slice());
@@ -741,8 +753,8 @@ test "investmentWorkflow wires tkrepl only as the replay side-channel: capsule f
             try std.testing.expectEqual(rt.link.LinkReliability.reliable, ch.reliability);
             try std.testing.expect(ch.mtu >= @sizeOf(audit_mod.TkEvent));
             try std.testing.expect(ch.mtu >= @sizeOf(audit_mod.TkCaseCapsuleMsg));
-            // The capsule link is tkcase's fourth output: tkpoly, tkdisp, tkaudt, tkrepl.
-            try std.testing.expectEqual(@as(usize, 4), case_outs);
+            // The capsule link is tkcase's third output: tkpoly, tkaudt, tkrepl.
+            try std.testing.expectEqual(@as(usize, 3), case_outs);
         }
         if (ch.src_idx == repl) {
             out_of += 1;
@@ -755,7 +767,7 @@ test "investmentWorkflow wires tkrepl only as the replay side-channel: capsule f
     }
     try std.testing.expectEqual(@as(usize, 1), into);
     try std.testing.expectEqual(@as(usize, 1), out_of);
-    try std.testing.expectEqual(@as(usize, 31), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 33), topo.channels.len);
 }
 
 test "paymentPipelineProcess keeps tkrepl unlinked: no tkcase, no capsule to replay" {
@@ -779,14 +791,14 @@ test "paymentPipelineProcess has 9 tiles, 4 reliable pipeline channels, 6 lossy 
     const topo = paymentPipelineProcess();
     try topo.validate();
     try std.testing.expectEqual(@as(usize, 9), topo.tiles.len);
-    try std.testing.expectEqual(@as(usize, 4 + 6 + 2), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 6 + 6 + 2), topo.channels.len);
     for (topo.channels, 0..) |ch, i| {
         try std.testing.expectEqual(rt.link.LinkBacking.tango_shm, ch.backing);
         try std.testing.expectEqualStrings("tkpay0", ch.workspace_name.slice());
         // The pipeline and tkgate's links are reliable; the diagnostic links never are.
         // Reliable: spine channels 0-3, tkgate's pipeline link at 9 and its
         // input at 11. Lossy: diag fan-in at 4-8 and tkgate's diag link at 10.
-        const expected: rt.link.LinkReliability = if (i < 4 or i == 9 or i == 11) .reliable else .lossy;
+        const expected: rt.link.LinkReliability = if (i < 6 or i == 11 or i == 13) .reliable else .lossy;
         try std.testing.expectEqual(expected, ch.reliability);
     }
 }
@@ -801,7 +813,7 @@ test "paymentPipelineProcess fans one diagnostic link per pipeline tile in to tk
     const p_indices = [_]u32{ 0, 1, 2, 3, 4, 8 };
     const p_names = [_]*const rt.tile.TileId{ &tile_ids.tkings, &tile_ids.tknorm, &tile_ids.tkdedu, &tile_ids.tkpoly, &tile_ids.tkaudt, &tile_ids.tkgate };
     for (p_indices, 0..) |src, i| {
-        const ch = topo.channels[4 + if (i == 5) 6 else i];
+        const ch = topo.channels[6 + if (i == 5) 6 else i];
         try std.testing.expectEqual(src, ch.src_idx);
         try std.testing.expect(topo.tiles[ch.src_idx].name.eql(p_names[i].*));
         try std.testing.expectEqual(diag, ch.dst_idx);
@@ -847,7 +859,7 @@ test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
         &tile_ids.tkmodl, &tile_ids.tkgate,
     };
     for (p_indices, 0..) |src, i| {
-        const ch_idx: usize = if (i == 9) 29 else 19 + i;
+        const ch_idx: usize = if (i == 9) 31 else 21 + i;
         const ch = topo.channels[ch_idx];
         try std.testing.expectEqual(src, ch.src_idx);
         try std.testing.expect(topo.tiles[ch.src_idx].name.eql(p_names[i].*));
@@ -865,22 +877,22 @@ test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
     }
 }
 
-test "agentProcess has N+10 tiles and 3N+12 channels and passes validation for every supported N" {
+test "agentProcess has N+10 tiles and 3N+14 channels and passes validation for every supported N" {
     inline for (.{ 1, 2, 3, 5, 11 }) |n| {
         const topo = agentProcess(n);
         try topo.validate();
         try std.testing.expectEqual(@as(usize, n + 10), topo.tiles.len);
-        try std.testing.expectEqual(@as(usize, 3 * n + 12), topo.channels.len);
+        try std.testing.expectEqual(@as(usize, 3 * n + 14), topo.channels.len);
     }
     // The 11-model maximum: 21 tiles, 45 channels.
     try std.testing.expectEqual(@as(usize, 21), agentProcess(11).tiles.len);
-    try std.testing.expectEqual(@as(usize, 45), agentProcess(11).channels.len);
+    try std.testing.expectEqual(@as(usize, 47), agentProcess(11).channels.len);
 }
 
-/// tkcase's outputs in channel order: tkpoly, tkdisp, tkaudt, then (where the
+/// tkcase's outputs in channel order: tkpoly, tkaudt, then (where the
 /// topology has tkrepl) tkrepl and (where it has tkdiag) the diagnostic link.
 /// tk_case_stem.c binds them by index and checks each consumer.
-fn expectCaseOutputs(topo: Topology, case_idx: u32, poly: u32, disp: u32, audit: u32, repl: ?u32) !void {
+fn expectCaseOutputs(topo: Topology, case_idx: u32, poly: u32, audit: u32, repl: ?u32) !void {
     var outs: [5]u32 = undefined;
     var n: usize = 0;
     for (topo.channels) |ch| {
@@ -894,20 +906,20 @@ fn expectCaseOutputs(topo: Topology, case_idx: u32, poly: u32, disp: u32, audit:
             try std.testing.expect(std.math.isPowerOfTwo(ch.depth));
         }
     }
-    try std.testing.expect(n >= 3);
-    try std.testing.expectEqualSlices(u32, &.{ poly, disp, audit }, outs[0..3]);
+    try std.testing.expect(n >= 2);
+    try std.testing.expectEqualSlices(u32, &.{ poly, audit }, outs[0..2]);
     if (repl) |r| {
-        try std.testing.expect(n >= 4);
-        try std.testing.expectEqual(r, outs[3]);
+        try std.testing.expect(n >= 3);
+        try std.testing.expectEqual(r, outs[2]);
     } else {
-        for (outs[3..n]) |dst| try std.testing.expect(topo.tiles[dst].name.eql(tile_ids.tkdiag));
+        for (outs[2..n]) |dst| try std.testing.expect(topo.tiles[dst].name.eql(tile_ids.tkdiag));
     }
 }
 
-test "tkcase feeds tkpoly, tkdisp and tkaudt in that order in both workflow topologies, then tkrepl where it runs" {
-    try expectCaseOutputs(investmentWorkflow(), 3, 4, 6, 5, 11);
+test "tkcase feeds tkpoly and tkaudt in that order in both workflow topologies, then tkrepl where it runs" {
+    try expectCaseOutputs(investmentWorkflow(), 3, 4, 5, 11);
     const G = AgentGraph(2);
-    try expectCaseOutputs(agentProcess(2), G.idx_case, G.idx_poly, G.idx_disp, G.idx_audit, null);
+    try expectCaseOutputs(agentProcess(2), G.idx_case, G.idx_poly, G.idx_audit, null);
 }
 
 test "agentProcess routes every event through the spine and agent requests only through tkdisp" {
@@ -946,6 +958,30 @@ test "agentProcess routes every event through the spine and agent requests only 
     try std.testing.expectEqual(@as(u32, G.idx_api), topo.channels[G.api_input_idx].dst_idx);
 }
 
+test "workflow dispatch inputs come from tkpoly after policy" {
+    const workflows = [_]Topology{ investmentWorkflow(), agentProcess(1), agentProcess(3) };
+    for (workflows) |topo| {
+        var case_idx: ?u32 = null;
+        var poly_idx: ?u32 = null;
+        var disp_idx: ?u32 = null;
+        for (topo.tiles, 0..) |t, i| {
+            if (t.name.eql(tile_ids.tkcase)) case_idx = @intCast(i);
+            if (t.name.eql(tile_ids.tkpoly)) poly_idx = @intCast(i);
+            if (t.name.eql(tile_ids.tkdisp)) disp_idx = @intCast(i);
+        }
+        try std.testing.expect(case_idx != null and poly_idx != null and disp_idx != null);
+        var event_inputs: usize = 0;
+        for (topo.channels) |ch| {
+            if (ch.dst_idx != disp_idx.?) continue;
+            if (topo.tiles[ch.src_idx].name.eql(tile_ids.tkagnt)) continue;
+            event_inputs += 1;
+            try std.testing.expectEqual(poly_idx.?, ch.src_idx);
+            try std.testing.expect(ch.src_idx != case_idx.?);
+        }
+        try std.testing.expectEqual(@as(usize, 1), event_inputs);
+    }
+}
+
 test "agentProcess links are reliable shared-memory links sized for their records" {
     const topo = agentProcess(2);
     for (topo.channels) |ch| {
@@ -958,9 +994,11 @@ test "agentProcess links are reliable shared-memory links sized for their record
     try std.testing.expect(topo.channels[6].mtu >= @sizeOf(audit_mod.TkAgentRequestMsg));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_MP_LINK_MTU), topo.channels[7].mtu);
     try std.testing.expect(topo.channels[8].mtu >= @sizeOf(audit_mod.ModelAuditMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 5].mtu >= @sizeOf(audit_mod.TkAgentAuditMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 4].mtu >= @sizeOf(audit_mod.TkAgentResultMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 3].mtu >= @sizeOf(audit_mod.TkCaseAuditMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 7].mtu >= @sizeOf(audit_mod.TkAgentAuditMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 6].mtu >= @sizeOf(audit_mod.TkAgentResultMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 5].mtu >= @sizeOf(audit_mod.TkCaseAuditMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 4].mtu >= @sizeOf(audit_mod.TkEvent));
+    try std.testing.expect(topo.channels[topo.channels.len - 3].mtu >= @sizeOf(audit_mod.TkEvent));
     try std.testing.expect(topo.channels[topo.channels.len - 2].mtu >= @sizeOf(audit_mod.TkEvent));
     try std.testing.expect(topo.channels[topo.channels.len - 1].mtu >= @sizeOf(audit_mod.TkEvent));
 }

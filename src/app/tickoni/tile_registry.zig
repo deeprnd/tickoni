@@ -31,6 +31,14 @@ pub const CounterField = enum {
     duplicates,
     allowed,
     denied,
+    /// tkpoly: policy update events applied, and denied (by role or state).
+    policy_updates_applied,
+    policy_updates_denied,
+    /// tkpoly gauges: the payment policy it holds. limit_cents is 0 while
+    /// none is present; the version increments on each applied change.
+    policy_limit_cents,
+    policy_version,
+    policy_present,
     audited,
     // Observer tile counters
     replay_checked,
@@ -100,6 +108,9 @@ pub const Cardinality = enum {
     /// (`replayLinks`); with no tkmodl, `in_cnt` (the payment-pipeline chain
     /// end).
     audit_fan_in,
+    /// tknorm/tkdedu carry a direct rejection link to tkaudt when another
+    /// spine tile consumes their accepted events; tkpoly may also feed tkdisp.
+    spine_fan,
     /// tkcase: `in_cnt` inputs; `out_cnt` outputs plus the capsule link to
     /// each tkrepl.
     case_fan,
@@ -150,6 +161,7 @@ pub const entries = [_]TileEntry{
         .counters = &.{ .{ .idx = 0, .field = .normalized }, .{ .idx = 1, .field = .invalid } },
         .in_cnt = 1,
         .out_cnt = 1,
+        .cardinality = .spine_fan,
         .diag = .producer,
     },
     // tkdedu migrated to fd_stem tile — lifecycle owned by
@@ -159,13 +171,23 @@ pub const entries = [_]TileEntry{
         .counters = &.{.{ .idx = 0, .field = .duplicates }},
         .in_cnt = 1,
         .out_cnt = 1,
+        .cardinality = .spine_fan,
         .diag = .producer,
     },
     .{
         .id = tile_ids.tkpoly,
-        .counters = &.{ .{ .idx = 0, .field = .allowed }, .{ .idx = 1, .field = .denied } },
+        .counters = &.{
+            .{ .idx = 0, .field = .allowed },
+            .{ .idx = 1, .field = .denied },
+            .{ .idx = 2, .field = .policy_updates_applied },
+            .{ .idx = 3, .field = .policy_updates_denied },
+            .{ .idx = 4, .field = .policy_limit_cents },
+            .{ .idx = 5, .field = .policy_version },
+            .{ .idx = 6, .field = .policy_present },
+        },
         .in_cnt = 1,
         .out_cnt = 1,
+        .cardinality = .spine_fan,
         .diag = .producer,
     },
     // tkaudt migrated to fd_stem tile (Phase 4.1) — lifecycle owned by
@@ -266,7 +288,7 @@ pub const entries = [_]TileEntry{
         .id = tile_ids.tkcase,
         .counters = &.{.{ .idx = 0, .field = .forwarded }},
         .in_cnt = 1,
-        .out_cnt = 3,
+        .out_cnt = 2,
         .cardinality = .case_fan,
         .diag = .producer,
     },
@@ -318,17 +340,23 @@ pub fn replayLinks(topo: rt.topology.Topology) usize {
     return @min(countTilesNamed(topo, tile_ids.tkcase), countTilesNamed(topo, tile_ids.tkrepl));
 }
 
+fn spineAuditInputs(topo: rt.topology.Topology) usize {
+    const norm = countTilesNamed(topo, tile_ids.tknorm);
+    const dedu = countTilesNamed(topo, tile_ids.tkdedu);
+    if (countTilesNamed(topo, tile_ids.tkpoly) > 0) return 1 + norm + dedu;
+    if (dedu > 0) return 1 + norm;
+    if (norm > 0 or countTilesNamed(topo, tile_ids.tkings) > 0) return 1;
+    return 0;
+}
+
 /// Inbound links this entry expects for one descriptor of the topology.
 pub fn expectedInCnt(entry: *const TileEntry, topo: rt.topology.Topology) usize {
     const models = countTilesNamed(topo, tile_ids.tkmodl);
     return switch (entry.cardinality) {
-        .fixed, .case_fan => entry.in_cnt,
-        .audit_fan_in => if (models > 0)
-            models + countTilesNamed(topo, tile_ids.tkagnt) + countTilesNamed(topo, tile_ids.tktool) +
-                countTilesNamed(topo, tile_ids.tkadpt) + countTilesNamed(topo, tile_ids.tkpoly) +
-                countTilesNamed(topo, tile_ids.tkcase) + replayLinks(topo)
-        else
-            entry.in_cnt,
+        .fixed, .case_fan, .spine_fan => entry.in_cnt,
+        .audit_fan_in => @max(entry.in_cnt, models + countTilesNamed(topo, tile_ids.tkagnt) +
+            countTilesNamed(topo, tile_ids.tktool) + countTilesNamed(topo, tile_ids.tkadpt) +
+            countTilesNamed(topo, tile_ids.tkcase) + replayLinks(topo) + spineAuditInputs(topo)),
         .agent_fan => 1 + models,
         .replay => replayLinks(topo),
     };
@@ -338,6 +366,12 @@ pub fn expectedInCnt(entry: *const TileEntry, topo: rt.topology.Topology) usize 
 pub fn expectedOutCnt(entry: *const TileEntry, topo: rt.topology.Topology) usize {
     return switch (entry.cardinality) {
         .fixed, .audit_fan_in => entry.out_cnt,
+        .spine_fan => if (entry.id.eql(tile_ids.tknorm))
+            1 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkdedu) > 0))
+        else if (entry.id.eql(tile_ids.tkdedu))
+            1 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkcase) > 0 or countTilesNamed(topo, tile_ids.tkpoly) > 0))
+        else
+            1 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkdisp) > 0)),
         .agent_fan => countTilesNamed(topo, tile_ids.tkmodl) + 2 + countTilesNamed(topo, tile_ids.tktool),
         .case_fan => entry.out_cnt + countTilesNamed(topo, tile_ids.tkrepl),
         .replay => replayLinks(topo),

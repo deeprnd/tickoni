@@ -87,13 +87,15 @@ fn ingestInput() rt.link.Channel {
 /// Channels matching the real linear Phase 0 chain: (external)->tkings(0)
 /// ->tknorm(1)->tkdedu(2)->tkpoly(3)->tkaudt(4); tkrepl/metric/tkdiag(5,6,7)
 /// have none.
-fn channelsFromRegistry() [5]rt.link.Channel {
+fn channelsFromRegistry() [7]rt.link.Channel {
     return .{
         .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512 },
         .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 512 },
         .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 512 },
         .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 512 },
         ingestInput(),
+        .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = 512 },
+        .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = 512 },
     };
 }
 
@@ -290,7 +292,7 @@ test "the full workflow's links follow from which placeholder tiles the topology
     // tkcase and the placeholders have fixed shapes: tkcase takes tkdedu's
     // events and feeds tkpoly, tkdisp and tkaudt.
     try std.testing.expectEqual(@as(u8, 1), tkcase.in_cnt);
-    try std.testing.expectEqual(@as(u8, 3), tkcase.out_cnt);
+    try std.testing.expectEqual(@as(u8, 2), tkcase.out_cnt);
     try std.testing.expectEqual(@as(u8, 1), tktool.in_cnt);
     try std.testing.expectEqual(@as(u8, 2), tktool.out_cnt);
     try std.testing.expectEqual(@as(u8, 1), tkadpt.in_cnt);
@@ -345,18 +347,18 @@ test "the replay side-channel exists only where the topology has both tkcase and
     try std.testing.expectEqual(@as(usize, 1), reg.replayLinks(repl_topo));
     try std.testing.expectEqual(@as(usize, 1), reg.expectedInCnt(tkrepl, repl_topo));
     try std.testing.expectEqual(@as(usize, 1), reg.expectedOutCnt(tkrepl, repl_topo));
-    try std.testing.expectEqual(@as(usize, 4), reg.expectedOutCnt(tkcase, repl_topo));
+    try std.testing.expectEqual(@as(usize, 3), reg.expectedOutCnt(tkcase, repl_topo));
     // tkmodl, tkcase and tkrepl feed tkaudt.
     try std.testing.expectEqual(@as(usize, 3), reg.expectedInCnt(tkaudt, repl_topo));
 
-    // No tkrepl (the agent topologies): tkcase keeps its three outputs.
+    // No tkrepl (the agent topologies): tkcase keeps its two outputs.
     const no_repl = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkcase },
         .{ .id = 1, .name = tile_ids.tkaudt },
         .{ .id = 2, .name = tile_ids.tkmodl },
     };
     const case_topo = rt.topology.Topology{ .tiles = &no_repl, .channels = &.{} };
-    try std.testing.expectEqual(@as(usize, 3), reg.expectedOutCnt(tkcase, case_topo));
+    try std.testing.expectEqual(@as(usize, 2), reg.expectedOutCnt(tkcase, case_topo));
     try std.testing.expectEqual(@as(usize, 2), reg.expectedInCnt(tkaudt, case_topo));
 
     // No tkcase (the payment pipeline): tkrepl has no capsule, so no link.
@@ -423,9 +425,9 @@ fn diagLink(src: u32) rt.link.Channel {
     return .{ .src_idx = src, .dst_idx = diag_idx, .depth = 64, .mtu = 128, .reliability = .lossy };
 }
 
-fn fanInChannels() [10]rt.link.Channel {
+fn fanInChannels() [12]rt.link.Channel {
     const base = channelsFromRegistry();
-    return .{ base[0], base[1], base[2], base[3], diagLink(0), diagLink(1), diagLink(2), diagLink(3), diagLink(4), base[4] };
+    return .{ base[0], base[1], base[2], base[3], base[5], base[6], diagLink(0), diagLink(1), diagLink(2), diagLink(3), diagLink(4), base[4] };
 }
 
 test "validate accepts the payment process topology with five diagnostic links" {
@@ -437,7 +439,7 @@ test "validate accepts the payment process topology with five diagnostic links" 
 test "validate accepts diagnostic links from only some producers" {
     var descriptors = descriptorsFromRegistry();
     const base = channelsFromRegistry();
-    const channels = [_]rt.link.Channel{ base[0], base[1], base[2], base[3], diagLink(4), base[4] };
+    const channels = [_]rt.link.Channel{ base[0], base[1], base[2], base[3], base[5], base[6], diagLink(4), base[4] };
     try validate(.{ .tiles = &descriptors, .channels = &channels });
 }
 
@@ -474,7 +476,7 @@ test "validate rejects a link out of tkdiag" {
 test "validate rejects a reliable diagnostic link: diagnostics must never backpressure the pipeline" {
     var descriptors = descriptorsFromRegistry();
     var channels = fanInChannels();
-    channels[5].reliability = .reliable;
+    channels[7].reliability = .reliable;
     try std.testing.expectError(error.DiagLinkMustBeLossy, validate(.{ .tiles = &descriptors, .channels = &channels }));
 }
 
@@ -482,7 +484,7 @@ test "validate rejects a diagnostic link listed before its producer's pipeline l
     // A process tile finds its diagnostic output as its last output link.
     var descriptors = descriptorsFromRegistry();
     const base = channelsFromRegistry();
-    const channels = [_]rt.link.Channel{ base[0], diagLink(1), base[1], base[2], base[3], base[4] };
+    const channels = [_]rt.link.Channel{ base[0], diagLink(1), base[1], base[2], base[3], base[5], base[6], base[4] };
     try std.testing.expectError(error.DiagLinkNotLast, validate(.{ .tiles = &descriptors, .channels = &channels }));
 }
 
