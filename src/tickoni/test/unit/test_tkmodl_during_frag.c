@@ -88,7 +88,7 @@ place_first_fragment( ulong chunk ) {
 
 static void
 frag( tkmodl_ctx_t * ctx, ulong chunk, ulong sz, int som, int eom ) {
-    tkmodl_during_frag( ctx, 0UL, 0UL, 0UL, chunk, sz, fd_frag_meta_ctl( 0UL, som, eom, 0 ) );
+    tkmodl_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_MODEL_REQUEST, chunk, sz, fd_frag_meta_ctl( 0UL, som, eom, 0 ) );
 }
 
 static void

@@ -47,6 +47,13 @@
       offset and trace, and the verdict payload, which is hashed.  The event
       gate waits for it.  A result for another case, a second result and a
       malformed result are refused.
+  11. A policy-decision record with an unknown spine wire version, or with a
+      decision that is not a PolicyOutcome, is refused and counted.
+  12. Every fragment DURING_FRAG refuses is counted in `rejected` once
+      AFTER_FRAG confirms it was intact; an abandoned one is not.
+  13. Each role has one fragment size, shared by DURING_FRAG and the per-input
+      MTU check.
+  14. A full chain stops the tile instead of dropping a record.
 */
 
 #define _GNU_SOURCE
@@ -61,6 +68,7 @@
 #define IN1_CHUNK0    ((ulong)24)
 #define IN1_WMARK     ((ulong)32)
 #define BUF_CHUNKS    ((ulong)64)
+#define CASE_ID       ((uint64_t)0xc0ffee5eedUL)
 
 static uint8_t    g_buf[ 64UL * 64UL ] __attribute__((aligned(64)));
 static AuditEvent g_records[ 16 ];
@@ -74,6 +82,7 @@ ctx_init( tk_audit_ctx_t * ctx ) {
     for( ulong i=0UL; i<TKAUDT_MAX_INPUTS; i++ ) ctx->in[i].wksp = g_buf;
     ctx->audit_records = g_records;
     ctx->in_cnt        = 2UL;
+    ctx->event_input_cnt = 1UL;
     ctx->in[0].chunk0  = IN0_CHUNK0;
     ctx->in[0].wmark   = IN0_WMARK;
     ctx->in[1].chunk0  = IN1_CHUNK0;
@@ -115,9 +124,20 @@ trace_is( uint8_t const id[ TK_TRACE_ID_SZ ], uint64_t v ) {
     return !memcmp( id, want, TK_TRACE_ID_SZ );
 }
 
+/* A well-formed spine event: the wire version tkings stamps, decision ALLOW. */
+static void
+event_init( TkEvent * ev ) {
+    memset( ev, 0, sizeof(*ev) );
+    ev->version = TK_EVENT_WIRE_VERSION;
+    ev->kind = TK_EVENT_KIND_PAYMENT;
+    ev->source = TK_EVENT_SOURCE_TKGATE;
+}
+
 static void
 place_payment( ulong chunk ) {
-    memset( g_buf + chunk*CHUNK_BYTES, 0, TK_EVENT_SIZE );
+    TkEvent ev;
+    event_init( &ev );
+    memcpy( g_buf + chunk*CHUNK_BYTES, &ev, sizeof(ev) );
 }
 
 static void
@@ -421,10 +441,11 @@ test_event_record_carries_the_trace_and_case( void ) {
     tk_audit_ctx_t ctx; ctx_init( &ctx );
     ctx.in_role[1] = TKAUDT_ROLE_MODEL;
     TkEvent ev;
-    memset( &ev, 0, sizeof(ev) );
+    event_init( &ev );
     trace_set( ev.trace_id, 0x7a11UL );
     ev.case_id       = 0xca5eUL;
     ev.source_offset = 3UL;
+    ctx.source_next[TK_EVENT_SOURCE_TKGATE] = 3UL;
     memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
     tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
     tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
@@ -449,6 +470,7 @@ test_event_record_carries_the_trace_and_case( void ) {
        differently.  (Contexts share the record buffer: keep the hash first.) */
     uint64_t first_hash = ctx.audit_records[0].header.record_hash;
     tk_audit_ctx_t other; ctx_init( &other );
+    other.source_next[TK_EVENT_SOURCE_TKGATE] = 3UL;
     trace_set( ev.trace_id, 0x7a13UL );
     memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
     tk_audit_during_frag( &other, 0UL, 0UL, TK_LINK_SIG_EVENT, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
@@ -470,11 +492,35 @@ static int
 feed_payment( tk_audit_ctx_t * ctx, uint64_t n ) {
     if( tk_audit_before_frag( ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )!=0 ) return 0;
     TkEvent p;
-    memset( &p, 0, sizeof(p) );
+    event_init( &p );
     p.source_offset = n-1UL;
+    p.global_ordinal = n-1UL;
+    if( ctx->ordered ) {
+        p.flags = TK_EVENT_FLAG_DISPATCHED;
+        memcpy( p.decided_by, TILE_ID_TKPOLY, sizeof(p.decided_by) );
+    }
+    if( ctx->has_case_input ) {
+        p.case_id = ctx->case_id ? ctx->case_id : CASE_ID;
+        trace_set( p.trace_id, 0x7ca5eUL+p.source_offset );
+    }
     memcpy( g_buf + ORD_CHUNK_M*CHUNK_BYTES, &p, sizeof(p) );
-    commit_frag( ctx, 0UL, TK_LINK_SIG_EVENT, TK_EVENT_SIZE );
+    tk_audit_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, ORD_CHUNK_M, TK_EVENT_SIZE, 0UL );
+    if( tk_audit_returnable_frag( ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, ORD_CHUNK_M,
+                                 TK_EVENT_SIZE, 0UL, 0UL, 0UL, NULL ) ) return 0;
+    tk_audit_after_frag( ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, TK_EVENT_SIZE, 0UL, 0UL, NULL );
     return 1;
+}
+
+static void
+feed_run_end( tk_audit_ctx_t * ctx, uint64_t accepted_events ) {
+    TkEvent end;
+    memset( &end, 0, sizeof(end) );
+    end.version = TK_EVENT_WIRE_VERSION;
+    end.kind = TK_EVENT_KIND_RUN_END;
+    end.body.run_end.next_offset[TK_EVENT_SOURCE_TKGATE] = accepted_events;
+    end.body.run_end.next_ordinal = accepted_events;
+    memcpy( g_buf + ORD_CHUNK_M*CHUNK_BYTES, &end, sizeof(end) );
+    commit_frag( ctx, 0UL, TK_LINK_SIG_EVENT, TK_EVENT_SIZE );
 }
 
 static int
@@ -532,13 +578,13 @@ test_payment_record_is_held_back_until_the_previous_agent_record_commits( void )
     tk_audit_ctx_t ctx; event_ordered_ctx_init( &ctx );
     CHECK( tk_audit_before_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )==0, "payment 1 is taken at once" );
     CHECK( feed_payment( &ctx, 1 ), "payment 1 commits" );
-    CHECK( tk_audit_before_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )==-1, "payment 2 stays queued upstream" );
+    CHECK( !feed_payment( &ctx, 2 ), "payment 2 stays queued upstream" );
     CHECK( tk_audit_before_frag( &ctx, ROLE_MODEL_IN, 0UL, TK_LINK_SIG_MODEL_CALL )==0, "model records are never held back" );
     CHECK( tk_audit_before_frag( &ctx, ROLE_AGENT_IN, 0UL, TK_LINK_SIG_AGENT_AUDIT )==0, "agent records are never held back" );
     CHECK( ctx.audit_count==1UL && ctx.rejected==0UL, "holding a payment record back changes and refuses nothing" );
     feed_agent( &ctx, 1, 0 );
     CHECK( ctx.agent_committed==1UL, "agent record 1 commits (no model record)" );
-    CHECK( tk_audit_before_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )==0, "payment 2 is taken once agent 1 is committed" );
+    CHECK( feed_payment( &ctx, 2 ), "payment 2 is taken once agent 1 is committed" );
 }
 
 static void
@@ -558,13 +604,14 @@ test_nothing_is_held_back_without_both_a_payment_chain_and_agent_runs( void ) {
 }
 
 static void
-test_event_count_gate_waits_for_both_streams( void ) {
+test_run_end_waits_for_both_streams( void ) {
     tk_audit_ctx_t ctx; event_ordered_ctx_init( &ctx );
-    ctx.event_count = 2UL;
     feed_payment( &ctx, 1 ); feed_model( &ctx, 1 ); feed_agent( &ctx, 1, 1 );
     CHECK( ctx.input_exhausted==0, "one event of two is not the end" );
     feed_payment( &ctx, 2 );
     CHECK( ctx.input_exhausted==0 && ctx.event_committed==2UL && ctx.agent_committed==1UL, "both payment records in, one agent record short: not the end" );
+    feed_run_end( &ctx, 2UL );
+    CHECK( !ctx.input_exhausted, "run-end waits for the outstanding agent record" );
     feed_model( &ctx, 2 ); feed_agent( &ctx, 2, 1 );
     CHECK( ctx.input_exhausted==1, "the last agent record ends the run" );
 }
@@ -583,7 +630,6 @@ test_wrong_sig_for_role_is_rejected( void ) {
 /* ─── Case order ─── */
 
 #define ROLE_CASE_IN  3UL
-#define CASE_ID       ((uint64_t)0xc0ffee5eedUL)
 
 static void
 case_ctx_init( tk_audit_ctx_t * ctx ) {
@@ -638,14 +684,15 @@ case_order_is( tk_audit_ctx_t const * ctx ) {
 static void
 test_nothing_precedes_the_case_creation_record( void ) {
     tk_audit_ctx_t ctx; case_ctx_init( &ctx );
-    CHECK( tk_audit_before_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )==-1, "a payment record waits for the case creation record" );
-    CHECK( tk_audit_before_frag( &ctx, ROLE_MODEL_IN, 0UL, TK_LINK_SIG_MODEL_CALL )==-1, "a model record waits for the case creation record" );
-    CHECK( tk_audit_before_frag( &ctx, ROLE_AGENT_IN, 0UL, TK_LINK_SIG_AGENT_AUDIT )==-1, "an agent record waits for the case creation record" );
+    CHECK( tk_audit_before_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT )==0, "the event input remains pollable while creation is pending" );
+    CHECK( tk_audit_before_frag( &ctx, ROLE_MODEL_IN, 0UL, TK_LINK_SIG_MODEL_CALL )==0, "the model input remains pollable" );
+    CHECK( tk_audit_before_frag( &ctx, ROLE_AGENT_IN, 0UL, TK_LINK_SIG_AGENT_AUDIT )==0, "the agent input remains pollable" );
     CHECK( tk_audit_before_frag( &ctx, ROLE_CASE_IN, 0UL, TK_LINK_SIG_CASE_AUDIT )==0, "the case input is never held back" );
     CHECK( !feed_payment( &ctx, 1 ) && ctx.audit_count==0UL, "nothing commits before the case is open" );
     CHECK( feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL ), "the creation record is taken" );
-    CHECK( ctx.audit_count==1UL && ctx.case_opened, "the creation record commits on arrival" );
+    CHECK( ctx.audit_count==0UL && ctx.case_open_held, "creation waits for its opening event" );
     CHECK( feed_payment( &ctx, 1 ), "payment 1 is taken once the case is open" );
+    CHECK( ctx.audit_count==2UL && ctx.case_opened, "creation commits immediately before its opening event" );
 }
 
 static void
@@ -657,6 +704,7 @@ test_case_order_is_independent_of_arrival( void ) {
         feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
         feed_payment( &ctx, 1 ); feed_model( &ctx, 1 ); feed_agent( &ctx, 1, 1 );
         feed_payment( &ctx, 2 ); feed_model( &ctx, 2 ); feed_agent( &ctx, 2, 1 );
+        feed_run_end( &ctx, 2UL );
         feed_case( &ctx, RECORD_CASE_COMPLETION, 2UL, 1UL );
         CHECK( case_order_is( &ctx ), "natural arrival commits creation first and completion last" );
         heads[0] = ctx.prev_hash;
@@ -673,6 +721,7 @@ test_case_order_is_independent_of_arrival( void ) {
         feed_payment( &ctx, 2 ); feed_model( &ctx, 2 );
         CHECK( ctx.case_close_held, "event 2's agent record is still missing" );
         feed_agent( &ctx, 2, 1 );
+        feed_run_end( &ctx, 2UL );
         CHECK( case_order_is( &ctx ), "an early completion commits after the case's last record" );
         heads[1] = ctx.prev_hash;
     }
@@ -682,12 +731,13 @@ test_case_order_is_independent_of_arrival( void ) {
 static void
 test_case_records_carry_their_case( void ) {
     tk_audit_ctx_t ctx; case_ctx_init( &ctx );
-    feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 4UL );
+    feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
+    feed_payment( &ctx, 1UL );
     AuditEvent const * r = &ctx.audit_records[0];
     CHECK( r->record_type==RECORD_CASE_CREATION, "a creation record" );
     CHECK( r->header.case_id==CASE_ID, "the record header carries the case id" );
-    CHECK( r->header.source_offset==4UL, "the record header carries the opening event's offset" );
-    CHECK( trace_is( r->header.trace_id, 0x7ca5eUL + 4UL ), "the record header carries the opening event's trace" );
+    CHECK( r->header.source_offset==0UL, "the record header carries the opening event's offset" );
+    CHECK( trace_is( r->header.trace_id, 0x7ca5eUL ), "the record header carries the opening event's trace" );
     CHECK( !memcmp( r->header.tile_id, TILE_ID_TKCASE, sizeof(r->header.tile_id) ), "tkcase produced it" );
     CHECK( r->case_creation.basket_id==CASE_ID && r->case_creation.instrument_count==0 &&
            r->case_creation.rejected_count==0 && r->case_creation.total_allocated_cents==0,
@@ -697,9 +747,10 @@ test_case_records_carry_their_case( void ) {
        share the record buffer: keep the hash first.) */
     uint64_t first_hash = r->header.record_hash;
     tk_audit_ctx_t other; case_ctx_init( &other );
-    TkCaseAuditMsg c = case_msg( RECORD_CASE_CREATION, CASE_ID+1UL, 1UL, 4UL );
+    TkCaseAuditMsg c = case_msg( RECORD_CASE_CREATION, CASE_ID+1UL, 1UL, 0UL );
     feed_case_msg( &other, &c );
-    CHECK( other.audit_count==1UL && other.audit_records[0].header.record_hash!=first_hash, "the case id is part of the record hash" );
+    feed_payment( &other, 1UL );
+    CHECK( other.audit_count==2UL && other.audit_records[0].header.record_hash!=first_hash, "the case id is part of the record hash" );
 }
 
 static void
@@ -709,7 +760,7 @@ test_case_protocol_violations_are_refused( void ) {
     CHECK( ctx.rejected==1UL && !ctx.case_close_held && ctx.audit_count==0UL, "a completion before the creation is refused" );
     feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
     feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
-    CHECK( ctx.rejected==2UL && ctx.audit_count==1UL, "a second creation is refused: one case per run" );
+    CHECK( ctx.rejected==2UL && ctx.case_open_held && ctx.audit_count==0UL, "a second creation is refused: one case per run" );
     TkCaseAuditMsg c = case_msg( RECORD_CASE_COMPLETION, CASE_ID+1UL, 1UL, 0UL );
     feed_case_msg( &ctx, &c );
     CHECK( ctx.rejected==3UL && !ctx.case_close_held, "a completion for another case is refused" );
@@ -742,11 +793,11 @@ test_case_protocol_violations_are_refused( void ) {
 }
 
 static void
-test_event_count_gate_waits_for_the_case_to_close( void ) {
+test_run_end_waits_for_the_case_to_close( void ) {
     tk_audit_ctx_t ctx; case_ctx_init( &ctx );
-    ctx.event_count = 1UL;
     feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
     feed_payment( &ctx, 1 ); feed_model( &ctx, 1 ); feed_agent( &ctx, 1, 1 );
+    feed_run_end( &ctx, 1UL );
     CHECK( ctx.input_exhausted==0, "the last event's records are in, but the case is still open" );
     feed_case( &ctx, RECORD_CASE_COMPLETION, 1UL, 0UL );
     CHECK( ctx.case_closed && ctx.input_exhausted==1, "the completion record ends the run" );
@@ -758,12 +809,12 @@ test_event_count_gate_waits_for_the_case_to_close( void ) {
     u.in_cnt = 4UL; u.in[3].chunk0 = IN0_CHUNK0; u.in[3].wmark = IN0_WMARK;
     u.in[0].chunk0 = IN0_CHUNK0; u.in[0].wmark = IN0_WMARK;
     u.in_role[3] = TKAUDT_ROLE_CASE; u.has_case_input = 1; u.has_event_input = 1;
-    u.event_count = 2UL;
     feed_case( &u, RECORD_CASE_CREATION, 1UL, 0UL );
     feed_payment( &u, 1 );
     feed_case( &u, RECORD_CASE_COMPLETION, 2UL, 1UL );
     CHECK( u.input_exhausted==0 && u.case_close_held, "two records committed, one of them the case's: not the end" );
     feed_payment( &u, 2 );
+    feed_run_end( &u, 2UL );
     CHECK( u.case_closed && u.input_exhausted==1 && u.audit_count==4UL, "the second event releases the completion and ends the run" );
 }
 
@@ -810,18 +861,19 @@ static void
 replay_case_closed( tk_audit_ctx_t * ctx ) {
     feed_case( ctx, RECORD_CASE_CREATION, 1UL, 0UL );
     feed_payment( ctx, 1 ); feed_model( ctx, 1 ); feed_agent( ctx, 1, 1 );
+    feed_run_end( ctx, 1UL );
     feed_case( ctx, RECORD_CASE_COMPLETION, 1UL, 0UL );
 }
 
 static void
 test_the_replay_result_is_the_chains_last_record( void ) {
     tk_audit_ctx_t ctx; replay_ctx_init( &ctx );
-    ctx.event_count = 1UL;
     TkReplAuditMsg r = replay_msg( CASE_ID, 0UL, 0xca95UL, 0UL, 0UL );
     CHECK( !feed_replay_msg( &ctx, &r ), "the replay result waits for the case creation record" );
     feed_case( &ctx, RECORD_CASE_CREATION, 1UL, 0UL );
     CHECK( !feed_replay_msg( &ctx, &r ), "and for the completion record" );
     feed_payment( &ctx, 1 ); feed_model( &ctx, 1 ); feed_agent( &ctx, 1, 1 );
+    feed_run_end( &ctx, 1UL );
     feed_case( &ctx, RECORD_CASE_COMPLETION, 1UL, 0UL );
     CHECK( ctx.case_closed && ctx.input_exhausted==0, "the case is closed, the run waits for its replay result" );
     CHECK( feed_replay_msg( &ctx, &r ), "the replay result is taken once the case is closed" );
@@ -880,6 +932,118 @@ test_replay_protocol_violations_are_refused( void ) {
     CHECK( bad.audit_count==5UL, "nothing malformed reaches the chain" );
 }
 
+/* ─── Fail-closed input validation (V2.10.S14 security audit) ─── */
+
+/* A policy-decision record is chained only with the spine wire version and a
+   decision that is a PolicyOutcome; anything else is refused and counted. */
+static void
+test_malformed_event_record_is_refused_and_counted( void ) {
+    tk_audit_ctx_t ctx; ctx_init( &ctx );
+    TkEvent ev;
+
+    event_init( &ev ); ev.version = (uint16_t)(TK_EVENT_WIRE_VERSION+1);
+    memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
+    frag_payment( &ctx, 0UL, IN0_CHUNK0 );
+    CHECK( ctx.stage_valid==0, "an unknown spine wire version is not staged" );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.audit_count==0UL && ctx.rejected==1UL, "an unknown spine wire version is refused and counted" );
+
+    event_init( &ev ); ev.decision = (uint8_t)(POLICY_REQUIRE_MORE_EVIDENCE+1);
+    memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
+    frag_payment( &ctx, 0UL, IN0_CHUNK0 );
+    CHECK( ctx.stage_valid==0, "a decision that is not a PolicyOutcome is not staged" );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.audit_count==0UL && ctx.rejected==2UL, "a decision that is not a PolicyOutcome is refused and counted" );
+
+    event_init( &ev ); ev.decision = POLICY_REQUIRE_MORE_EVIDENCE;
+    memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
+    frag_payment( &ctx, 0UL, IN0_CHUNK0 );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.audit_count==1UL && ctx.rejected==2UL, "the last PolicyOutcome is chained" );
+    CHECK( ctx.audit_records[0].policy_decision.outcome==POLICY_REQUIRE_MORE_EVIDENCE, "the chained outcome is the validated one" );
+}
+
+/* Every refusal DURING_FRAG makes is counted once AFTER_FRAG confirms the
+   fragment was intact; a refusal of an abandoned (overrun) fragment is not. */
+static void
+test_refused_fragments_are_counted_not_silently_dropped( void ) {
+    tk_audit_ctx_t ctx; ctx_init( &ctx );
+    place_payment( IN0_CHUNK0 );
+
+    tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN0_WMARK+1UL, TK_EVENT_SIZE, 0UL );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==1UL, "a chunk outside the input's range is counted" );
+
+    tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_MODEL_CALL, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==2UL, "a sig the input's role does not carry is counted" );
+
+    tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN0_CHUNK0, TK_EVENT_SIZE-1UL, 0UL );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==3UL, "a fragment of the wrong size is counted" );
+
+    tk_audit_during_frag( &ctx, ctx.in_cnt, 0UL, TK_LINK_SIG_EVENT, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
+    tk_audit_after_frag( &ctx, ctx.in_cnt, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==4UL, "an input index beyond in_cnt is counted" );
+
+    ctx.in_role[1] = TKAUDT_ROLE_IDLE;
+    tk_audit_during_frag( &ctx, 1UL, 0UL, TK_LINK_SIG_EVENT, IN1_CHUNK0, TK_EVENT_SIZE, 0UL );
+    tk_audit_after_frag( &ctx, 1UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==5UL, "a fragment on an idle input is counted" );
+    CHECK( ctx.audit_count==0UL, "no refused fragment reaches the chain" );
+
+    /* Abandoned: fd_stem skips AFTER_FRAG for an overrun fragment, so the
+       refusal is not counted; the next, intact fragment commits normally. */
+    tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_MODEL_CALL, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
+    frag_payment( &ctx, 0UL, IN0_CHUNK0 );
+    tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+    CHECK( ctx.rejected==5UL && ctx.audit_count==1UL, "an abandoned refusal is not counted; the intact fragment commits" );
+}
+
+/* The size each role's input must carry: what DURING_FRAG requires and what
+   unprivileged_init checks each input's MTU against. */
+static void
+test_each_role_has_one_fragment_size( void ) {
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_EVENT  )==(ulong)TK_EVENT_SIZE,           "event inputs carry a TkEvent" );
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_MODEL  )==sizeof(ModelAuditMsg),          "model inputs carry a ModelAuditMsg" );
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_AGENT  )==sizeof(TkAgentAuditMsg),        "agent inputs carry a TkAgentAuditMsg" );
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_CASE   )==sizeof(TkCaseAuditMsg),         "case inputs carry a TkCaseAuditMsg" );
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_REPLAY )==sizeof(TkReplAuditMsg),         "replay inputs carry a TkReplAuditMsg" );
+    CHECK( tk_audit_role_frag_sz( TKAUDT_ROLE_IDLE   )==1UL,                            "idle inputs carry no record" );
+}
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+/* A full chain stops the tile rather than dropping a record: in a child
+   process, a record that does not fit ends the process with a failure, and
+   nothing is appended. */
+static void
+test_a_full_chain_fails_closed( void ) {
+    fflush( NULL );
+    pid_t pid = fork();
+    CHECK( pid>=0, "fork for the full-chain test" );
+    if( pid<0 ) return;
+    if( pid==0 ) {
+        int devnull = open( "/dev/null", O_WRONLY );
+        if( devnull>=0 ) dup2( devnull, 2 );
+        tk_audit_ctx_t ctx; ctx_init( &ctx );
+        ctx.audit_count = TKAUDT_AUDIT_CAPACITY;
+        place_payment( IN0_CHUNK0 );
+        frag_payment( &ctx, 0UL, IN0_CHUNK0 );
+        tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+        _exit( 0 );   /* reached only if the full chain accepted the record */
+    }
+    int status = 0;
+    CHECK( waitpid( pid, &status, 0 )==pid, "wait for the full-chain child" );
+    CHECK( !( WIFEXITED( status ) && WEXITSTATUS( status )==0 ), "a full audit chain stops the tile instead of dropping the record" );
+}
+#else
+static void test_a_full_chain_fails_closed( void ) {}
+#endif
+
 int
 main( void ) {
     test_each_input_stages_its_own_record();
@@ -898,15 +1062,19 @@ main( void ) {
     test_event_order_is_independent_of_arrival();
     test_payment_record_is_held_back_until_the_previous_agent_record_commits();
     test_nothing_is_held_back_without_both_a_payment_chain_and_agent_runs();
-    test_event_count_gate_waits_for_both_streams();
+    test_run_end_waits_for_both_streams();
     test_wrong_sig_for_role_is_rejected();
     test_nothing_precedes_the_case_creation_record();
     test_case_order_is_independent_of_arrival();
     test_case_records_carry_their_case();
     test_case_protocol_violations_are_refused();
-    test_event_count_gate_waits_for_the_case_to_close();
+    test_run_end_waits_for_the_case_to_close();
     test_the_replay_result_is_the_chains_last_record();
     test_replay_protocol_violations_are_refused();
+    test_malformed_event_record_is_refused_and_counted();
+    test_refused_fragments_are_counted_not_silently_dropped();
+    test_each_role_has_one_fragment_size();
+    test_a_full_chain_fails_closed();
     if( g_failed ) { fprintf( stderr, "tkaudt DURING_FRAG tests FAILED\n" ); return 1; }
     printf( "all tkaudt DURING_FRAG tests passed\n" );
     return 0;

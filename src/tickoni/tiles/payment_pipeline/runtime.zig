@@ -43,6 +43,9 @@ const model_request_source = @import("model_request_source.zig");
 pub const PaymentPipelineConfig = struct {
     event_count: u64 = 10_000,
     queue_depth: usize = 64,
+    /// The synthetic stream's over-limit basis (offset 7 carries this plus one)
+    /// and the thread-mode runtime's limit. Not tkpoly's policy: the stem tile
+    /// holds none until a policy update event creates one.
     policy_limit_cents: i64 = 100_000,
     /// Optional test-only duplicate injection. When set, the event at
     /// `duplicate.offset` reuses the idempotency_key and account_id of the
