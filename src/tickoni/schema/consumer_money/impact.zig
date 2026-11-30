@@ -947,9 +947,8 @@ test "impact_schema_version is 1" {
 const testing = std.testing;
 
 fn makeMinimalAccount(cash_cents: i64) portfolio.BrokerageAccount {
-    var a = std.mem.zeroes(portfolio.BrokerageAccount);
+    var a = std.mem.zeroInit(portfolio.BrokerageAccount, .{ .currency = .usd });
     a.account_id = 9001;
-    a.currency = .usd;
     a.cash_cents = cash_cents;
     a.buying_power_cents = cash_cents;
     return a;

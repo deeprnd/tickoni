@@ -32,7 +32,6 @@ pub const max_reason_len: usize = 128;
 pub const max_ticker_len: usize = cat.max_ticker_len;
 pub const max_source_event_len: usize = cards_mod.max_source_event_len;
 pub const max_beneficiary_len: usize = cards_mod.max_beneficiary_len;
-pub const currency_len: usize = cards_mod.currency_len;
 
 pub const ThesisDriftError = error{
     EmptyLinkedPositions,
@@ -283,7 +282,7 @@ pub const PaymentProposalUpdate = struct {
     beneficiary: [max_beneficiary_len]u8,
     beneficiary_len: u8,
     rail: cards_mod.PaymentRail,
-    currency: [currency_len]u8,
+    currency: cards_mod.Currency,
     amount_cents: i64,
     approval_state: cards_mod.ApprovalState,
     expires_at_ns: u64,
@@ -307,10 +306,9 @@ pub const PaymentProposalUpdate = struct {
         return self.beneficiary[0..self.beneficiary_len];
     }
 
+    /// The ISO 4217 code, for the JSON contract and the update hash.
     pub fn currencySlice(self: *const PaymentProposalUpdate) []const u8 {
-        var end: usize = currency_len;
-        while (end > 0 and self.currency[end - 1] == 0) end -= 1;
-        return self.currency[0..end];
+        return self.currency.isoCode();
     }
 
     pub fn actionClassSlice(self: *const PaymentProposalUpdate) []const u8 {
@@ -773,7 +771,7 @@ pub fn generatePaymentProposalUpdate(
     card: *const cards_mod.MoneyProposalCard,
     drift_result: PaymentDriftResult,
 ) PaymentProposalUpdateError!PaymentProposalUpdate {
-    var u = std.mem.zeroes(PaymentProposalUpdate);
+    var u = std.mem.zeroInit(PaymentProposalUpdate, .{ .currency = card.currency });
     u.schema_version = drift_schema_version;
     u.proposal_id = card.proposal_id;
     @memcpy(u.source_event[0..card.source_event_len], card.source_event[0..card.source_event_len]);
@@ -781,7 +779,6 @@ pub fn generatePaymentProposalUpdate(
     @memcpy(u.beneficiary[0..card.beneficiary_len], card.beneficiary[0..card.beneficiary_len]);
     u.beneficiary_len = card.beneficiary_len;
     u.rail = card.rail;
-    u.currency = card.currency;
     u.amount_cents = card.amount_cents;
     u.approval_state = card.approval_state;
     u.expires_at_ns = card.expires_at_ns;
@@ -1070,7 +1067,7 @@ fn makeProposalCard(
     approval_state: cards_mod.ApprovalState,
     expires_at_ns: u64,
 ) cards_mod.MoneyProposalCard {
-    var card = std.mem.zeroes(cards_mod.MoneyProposalCard);
+    var card = std.mem.zeroInit(cards_mod.MoneyProposalCard, .{ .currency = .usd });
     card.proposal_id = proposal_id;
     card.approval_state = approval_state;
     card.expires_at_ns = expires_at_ns;
@@ -1083,7 +1080,6 @@ fn makeProposalCard(
     const ben = "supplier_acme_us";
     @memcpy(card.beneficiary[0..ben.len], ben);
     card.beneficiary_len = @intCast(ben.len);
-    @memcpy(card.currency[0..3], "USD");
     card.evidence_hash = 0xCAFE;
     card.created_at_ns = 1_000;
     return card;

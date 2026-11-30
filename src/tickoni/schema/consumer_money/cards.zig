@@ -6,6 +6,10 @@
 const std = @import("std");
 const basket_mod = @import("basket");
 const impact_mod = @import("impact");
+const currency_mod = @import("currency");
+
+/// The shared currency enum (schema/currency/currency.zig).
+pub const Currency = currency_mod.Currency;
 
 // Re-export impact types so card consumers do not import impact separately.
 pub const PaymentRail = impact_mod.PaymentRail;
@@ -25,8 +29,6 @@ pub const max_user_text_len: usize = 512;
 pub const max_source_event_len: usize = 64;
 /// Maximum bytes in the beneficiary field of a MoneyProposalCard.
 pub const max_beneficiary_len: usize = 128;
-/// Currency code slot: three-letter ISO code zero-padded to 4 bytes.
-pub const currency_len: usize = 4;
 pub const bp_denom: u32 = 10_000;
 
 pub const BuildThesisCardError = error{
@@ -52,7 +54,6 @@ pub const BuildMoneyProposalCardError = error{
     BeneficiaryTooLong,
     InvalidSourceEvent,
     InvalidBeneficiary,
-    InvalidCurrencyCode,
     NonPositiveAmount,
     MissingEvidenceHash,
     InvalidTimestamp,
@@ -171,8 +172,7 @@ pub const MoneyProposalCard = struct {
     beneficiary: [max_beneficiary_len]u8,
     beneficiary_len: u8,
     rail: PaymentRail,
-    /// ISO 4217 currency code, zero-padded to currency_len bytes.
-    currency: [currency_len]u8,
+    currency: Currency,
     amount_cents: i64,
     approval_state: ApprovalState,
     /// Nanosecond epoch expiry; nonzero in the current fixture flow.
@@ -191,10 +191,9 @@ pub const MoneyProposalCard = struct {
         return self.beneficiary[0..self.beneficiary_len];
     }
 
+    /// The ISO 4217 code, for the JSON contract.
     pub fn currencySlice(self: *const MoneyProposalCard) []const u8 {
-        var end: usize = currency_len;
-        while (end > 0 and self.currency[end - 1] == 0) end -= 1;
-        return self.currency[0..end];
+        return self.currency.isoCode();
     }
 };
 
@@ -377,7 +376,7 @@ pub fn buildMoneyProposalCard(
     obligation: *const impact_mod.PendingObligation,
     source_event: []const u8,
     beneficiary: []const u8,
-    currency: []const u8,
+    currency: Currency,
     evidence_hash: u64,
     now_ns: u64,
 ) BuildMoneyProposalCardError!MoneyProposalCard {
@@ -385,12 +384,11 @@ pub fn buildMoneyProposalCard(
         obligation,
         source_event,
         beneficiary,
-        currency,
         evidence_hash,
         now_ns,
     );
 
-    var card = std.mem.zeroes(MoneyProposalCard);
+    var card = std.mem.zeroInit(MoneyProposalCard, .{ .currency = currency });
     card.proposal_id = obligation.proposal_id;
     card.rail = obligation.rail;
     card.amount_cents = obligation.amount_cents;
@@ -412,7 +410,6 @@ pub fn buildMoneyProposalCard(
     @memcpy(card.beneficiary[0..beneficiary.len], beneficiary);
     card.beneficiary_len = @intCast(beneficiary.len);
 
-    @memcpy(card.currency[0..currency.len], currency);
     return card;
 }
 
@@ -447,7 +444,6 @@ fn validateMoneyProposalCardInputs(
     obligation: *const impact_mod.PendingObligation,
     source_event: []const u8,
     beneficiary: []const u8,
-    currency: []const u8,
     evidence_hash: u64,
     now_ns: u64,
 ) BuildMoneyProposalCardError!void {
@@ -458,7 +454,6 @@ fn validateMoneyProposalCardInputs(
     if (beneficiary.len == 0) return error.EmptyBeneficiary;
     if (beneficiary.len > max_beneficiary_len) return error.BeneficiaryTooLong;
     if (!isSafeText(beneficiary)) return error.InvalidBeneficiary;
-    if (!isIsoCurrencyCode(currency)) return error.InvalidCurrencyCode;
     if (obligation.amount_cents <= 0) return error.NonPositiveAmount;
     if (evidence_hash == 0) return error.MissingEvidenceHash;
     if (now_ns == 0) return error.InvalidTimestamp;
@@ -481,14 +476,6 @@ fn isSafeIdentifier(value: []const u8) bool {
             byte == '-' or
             byte == ':';
         if (!ok) return false;
-    }
-    return true;
-}
-
-fn isIsoCurrencyCode(value: []const u8) bool {
-    if (value.len != 3) return false;
-    for (value) |byte| {
-        if (byte < 'A' or byte > 'Z') return false;
     }
     return true;
 }
@@ -650,7 +637,7 @@ test "buildMoneyProposalCard preserves proposal fields" {
         &ob,
         "payment_failed",
         "supplier_acme_us",
-        "USD",
+        .usd,
         hashBytes("evidence.payment"),
         now,
     );
@@ -664,6 +651,16 @@ test "buildMoneyProposalCard preserves proposal fields" {
     try testing.expectEqual(MoneyProposalStatus.pending, card.status);
 }
 
+test "buildMoneyProposalCard carries every supported currency to the contract" {
+    const now: u64 = 5_000_000_000;
+    const ob = makeObligation(101, .ach, 124_000, .pending, now + 1_000);
+    for (currency_mod.all) |cur| {
+        const card = try buildMoneyProposalCard(&ob, "payment_failed", "supplier_acme_us", cur, hashBytes("evidence"), now);
+        try testing.expectEqual(cur, card.currency);
+        try testing.expectEqualStrings(cur.isoCode(), card.currencySlice());
+    }
+}
+
 test "buildMoneyProposalCard rejects malformed financial inputs" {
     const now: u64 = 5_000_000_000;
     const expiry: u64 = now + 1_000;
@@ -674,7 +671,7 @@ test "buildMoneyProposalCard rejects malformed financial inputs" {
             &makeObligation(0, .ach, 124_000, .pending, expiry),
             "payment_failed",
             "supplier_acme_us",
-            "USD",
+            .usd,
             hashBytes("evidence"),
             now,
         ),
@@ -685,18 +682,7 @@ test "buildMoneyProposalCard rejects malformed financial inputs" {
             &makeObligation(1, .ach, 0, .pending, expiry),
             "payment_failed",
             "supplier_acme_us",
-            "USD",
-            hashBytes("evidence"),
-            now,
-        ),
-    );
-    try testing.expectError(
-        error.InvalidCurrencyCode,
-        buildMoneyProposalCard(
-            &makeObligation(1, .ach, 124_000, .pending, expiry),
-            "payment_failed",
-            "supplier_acme_us",
-            "US",
+            .usd,
             hashBytes("evidence"),
             now,
         ),
@@ -707,7 +693,7 @@ test "buildMoneyProposalCard rejects malformed financial inputs" {
             &makeObligation(1, .ach, 124_000, .pending, expiry),
             "payment_failed",
             "supplier_acme_us",
-            "USD",
+            .usd,
             0,
             now,
         ),
@@ -718,7 +704,7 @@ test "buildMoneyProposalCard rejects malformed financial inputs" {
             &makeObligation(1, .ach, 124_000, .pending, now),
             "payment_failed",
             "supplier_acme_us",
-            "USD",
+            .usd,
             hashBytes("evidence"),
             now,
         ),
@@ -746,7 +732,7 @@ test "decision cards store snapshots only after both cards are saved" {
         &makeObligation(1, .ach, 124_000, .pending, 2),
         "payment_failed",
         "supplier_acme_us",
-        "USD",
+        .usd,
         hashBytes("evidence.money"),
         1,
     ));
@@ -772,7 +758,7 @@ test "allocDecisionCardsJson exposes a UI-renderable contract" {
         &makeObligation(404, .ach, 124_000, .pending, 100),
         "payment_failed",
         "supplier_acme_us",
-        "USD",
+        .usd,
         hashBytes("evidence.money"),
         10,
     ));
