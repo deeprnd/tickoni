@@ -89,7 +89,7 @@ spine_payment_event( uint64_t offset ) {
     ev.global_ordinal  = offset;
     ev.body.payment.account_id   = 77U;
     ev.body.payment.amount_cents = 2000;
-    memcpy( ev.body.payment.currency, "USD", 3 );
+    ev.body.payment.currency     = TK_CURRENCY_USD;
     return ev;
 }
 

@@ -26,12 +26,25 @@
       and never dispatched; malformed > duplicate precedence still holds, so
       tknorm's malformed attribution survives.
    8. An agent request is still allowed and dispatched (decision O1).
+   9. SEC-23 Gap 1: an upstream deny, require_approval, escalate or
+      require_more_evidence is preserved on a payment, an agent request, a
+      policy update and an unknown kind: same decision and attribution, no
+      tkpoly counter or policy change, never dispatched, still published on
+      the audit path and counted in processed.  An upstream allow is still
+      decided by tkpoly.
+  10. SEC-23 Gap 2: a payment with a non-positive amount or an unsupported
+      currency is denied even where a policy would allow it.
+  11. Per-currency policy: each currency is held to its own limit, created,
+      updated and deleted independently; an update in an unsupported
+      currency is denied with DENIED_CURRENCY and changes nothing; the CNC
+      carries one limit gauge per currency.
 */
 
 #define _GNU_SOURCE
 
 #include "../../c_abi/shim/tk_policy_stem.c"
 #include "test_spine_drop_fixture.h"
+#include "tango/cnc/fd_cnc.h"
 
 /* A dcache placed well into its workspace: chunk0 is far above any
    plausible link depth, which is exactly why the link depth is not a bound
@@ -62,14 +75,16 @@ far_ctx_init( tkpoly_ctx_t * ctx ) {
 
 typedef struct {
     uint64_t processed, allowed, denied, applied, update_denied;
-    int      policy_present, input_exhausted;
+    int      policy_present[TK_CURRENCY_CNT];
+    int      input_exhausted;
     ulong    seq0, seq1;
 } snapshot_t;
 
 static snapshot_t
 snap( tkpoly_ctx_t const * c, fake_stem_t const * f ) {
     snapshot_t s = { c->processed, c->allowed, c->denied, c->policy_updates_applied, c->policy_updates_denied,
-                     c->policy_present, c->input_exhausted, f->seqs[0], f->seqs[1] };
+                     {0}, c->input_exhausted, f->seqs[0], f->seqs[1] };
+    memcpy( s.policy_present, c->policy_present, sizeof(s.policy_present) );
     return s;
 }
 
@@ -77,7 +92,8 @@ static int
 unchanged( tkpoly_ctx_t const * c, fake_stem_t const * f, snapshot_t const * s ) {
     return c->processed==s->processed && c->allowed==s->allowed && c->denied==s->denied &&
            c->policy_updates_applied==s->applied && c->policy_updates_denied==s->update_denied &&
-           c->policy_present==s->policy_present && c->input_exhausted==s->input_exhausted &&
+           !memcmp( c->policy_present, s->policy_present, sizeof(s->policy_present) ) &&
+           c->input_exhausted==s->input_exhausted &&
            f->seqs[0]==s->seq0 && f->seqs[1]==s->seq1;
 }
 
@@ -252,6 +268,216 @@ test_agent_request_is_still_allowed_and_dispatched( void ) {
     CHECK( f.seqs[0]==1UL, "and published to tkdisp" );
 }
 
+/* ─── SEC-23 ─── */
+
+/* An admin policy update for `currency`, as tkings frames it. */
+static TkEvent
+policy_update_event( uint64_t n, uint8_t op, uint8_t currency, int64_t limit_cents ) {
+    TkEvent ev = spine_payment_event( 100UL+n );
+    memset( &ev.body, 0, sizeof(ev.body) );
+    ev.kind     = TK_EVENT_KIND_POLICY_UPDATE;
+    ev.decision = (uint8_t)POLICY_ALLOW;
+    ev.body.policy_update.op          = op;
+    ev.body.policy_update.actor_role  = TK_POLICY_ROLE_ADMIN;
+    ev.body.policy_update.currency    = currency;
+    ev.body.policy_update.limit_cents = limit_cents;
+    return ev;
+}
+
+static TkEvent
+payment_in( uint64_t offset, uint8_t currency, int64_t amount_cents ) {
+    TkEvent ev = spine_payment_event( offset );
+    ev.decision = (uint8_t)POLICY_ALLOW;
+    ev.body.payment.currency     = currency;
+    ev.body.payment.amount_cents = amount_cents;
+    return ev;
+}
+
+/* Gives every supported currency a generous policy, so only the check under
+   test can deny. */
+static void
+create_every_policy( tkpoly_ctx_t * ctx, fake_stem_t * f ) {
+    for( uint8_t c=1; c<(uint8_t)TK_CURRENCY_CNT; c++ ) {
+        TkEvent ev = policy_update_event( c, TK_POLICY_OP_CREATE, c, INT64_MAX );
+        TkEvent const * out = decide( ctx, f, &ev );
+        CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_APPLIED, "a policy is created for every currency" );
+    }
+}
+
+static uint8_t const PRESERVED[] = {
+    (uint8_t)POLICY_DENY, (uint8_t)POLICY_REQUIRE_APPROVAL,
+    (uint8_t)POLICY_ESCALATE, (uint8_t)POLICY_REQUIRE_MORE_EVIDENCE
+};
+
+static void
+test_upstream_restrictive_verdict_is_preserved( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.disp_out = 0UL;   /* a dispatch would be observable */
+    create_every_policy( &ctx, &f );
+
+    for( ulong v=0UL; v<sizeof(PRESERVED); v++ ) {
+        /* An in-limit payment, an agent request and an unknown kind: each
+           would be allowed (or denied by tkpoly) without the upstream verdict. */
+        TkEvent evs[4];
+        evs[0] = payment_in( 10UL*v, TK_CURRENCY_USD, 1 );
+        evs[1] = spine_payment_event( 10UL*v+1UL );
+        memset( &evs[1].body, 0, sizeof(evs[1].body) );
+        evs[1].kind = TK_EVENT_KIND_AGENT_REQUEST;
+        evs[2] = spine_payment_event( 10UL*v+2UL );
+        evs[2].kind = 0xffU;
+        /* A duplicate keeps the upstream verdict too. */
+        evs[3] = payment_in( 10UL*v+3UL, TK_CURRENCY_USD, 1 );
+        evs[3].duplicate = 1U;
+        for( ulong k=0UL; k<4UL; k++ ) {
+            evs[k].decision = PRESERVED[v];
+            memcpy( evs[k].decided_by, TILE_ID_TKNORM, sizeof(evs[k].decided_by) );
+            uint64_t allowed = ctx.allowed, denied = ctx.denied, processed = ctx.processed;
+            ulong disp = f.seqs[0];
+            TkEvent const * out = decide( &ctx, &f, &evs[k] );
+            CHECK( out!=NULL, "a preserved verdict is published on the audit path" );
+            CHECK( out && out->decision==PRESERVED[v], "the upstream verdict is preserved" );
+            CHECK( out && !memcmp( out->decided_by, TILE_ID_TKNORM, sizeof(out->decided_by) ),
+                   "with the upstream attribution" );
+            CHECK( out && !(out->flags & TK_EVENT_FLAG_DISPATCHED), "and not flagged for dispatch" );
+            CHECK( f.seqs[0]==disp, "and never published to tkdisp" );
+            CHECK( ctx.allowed==allowed && ctx.denied==denied, "and counted neither allowed nor denied" );
+            CHECK( ctx.processed==processed+1UL, "but counted toward the event gate" );
+        }
+    }
+}
+
+static void
+test_preserved_policy_update_changes_nothing( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    for( ulong v=0UL; v<sizeof(PRESERVED); v++ ) {
+        TkEvent ev = policy_update_event( v, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 1000 );
+        ev.decision = PRESERVED[v];
+        memcpy( ev.decided_by, TILE_ID_TKNORM, sizeof(ev.decided_by) );
+        TkEvent const * out = decide( &ctx, &f, &ev );
+        CHECK( out && out->decision==PRESERVED[v], "a preserved policy update keeps the upstream verdict" );
+        CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_NONE, "and carries no tkpoly result" );
+        CHECK( out && out->body.policy_update.applied_version==0U, "nor an applied version" );
+    }
+    CHECK( !ctx.policy_present[TK_CURRENCY_USD] && ctx.policy_limit_cents[TK_CURRENCY_USD]==0,
+           "no preserved update creates a policy" );
+    CHECK( ctx.policy_version==0U && ctx.policy_updates_applied==0UL && ctx.policy_updates_denied==0UL,
+           "nor moves the version or the update counters" );
+    CHECK( ctx.processed==(ulong)sizeof(PRESERVED), "every one counts toward the event gate" );
+}
+
+static void
+test_upstream_allow_is_still_decided( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    TkEvent ev = policy_update_event( 0, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 1000 );
+    decide( &ctx, &f, &ev );
+    TkEvent over = payment_in( 1, TK_CURRENCY_USD, 1001 );
+    memcpy( over.decided_by, TILE_ID_TKNORM, sizeof(over.decided_by) );
+    TkEvent const * out = decide( &ctx, &f, &over );
+    CHECK( out && out->decision==(uint8_t)POLICY_DENY, "an upstream allow does not stop tkpoly denying" );
+    CHECK( out && !memcmp( out->decided_by, TILE_ID_TKPOLY, sizeof(out->decided_by) ), "and tkpoly owns the deny" );
+}
+
+static void
+test_non_positive_amount_is_denied( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.disp_out = 0UL;
+    create_every_policy( &ctx, &f );
+    int64_t const amounts[] = { 0, -1, -100000, INT64_MIN };
+    for( ulong i=0UL; i<sizeof(amounts)/sizeof(amounts[0]); i++ ) {
+        for( uint8_t c=1; c<(uint8_t)TK_CURRENCY_CNT; c++ ) {
+            TkEvent ev = payment_in( 10UL*i+c, c, amounts[i] );
+            uint64_t denied = ctx.denied;
+            TkEvent const * out = decide( &ctx, &f, &ev );
+            CHECK( out && out->decision==(uint8_t)POLICY_DENY, "a non-positive amount is denied under any limit" );
+            CHECK( out && !memcmp( out->decided_by, TILE_ID_TKPOLY, sizeof(out->decided_by) ), "by tkpoly" );
+            CHECK( ctx.denied==denied+1UL, "and counted as denied" );
+        }
+    }
+    CHECK( ctx.allowed==0UL && f.seqs[0]==0UL, "nothing is allowed or dispatched" );
+}
+
+static void
+test_unsupported_currency_is_denied( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.disp_out = 0UL;
+    create_every_policy( &ctx, &f );
+    uint8_t const bad[] = { (uint8_t)TK_CURRENCY_NONE, (uint8_t)TK_CURRENCY_CNT, (uint8_t)(TK_CURRENCY_CNT+1), 0xffU };
+    for( ulong i=0UL; i<sizeof(bad); i++ ) {
+        TkEvent ev = payment_in( i, bad[i], 1 );
+        TkEvent const * out = decide( &ctx, &f, &ev );
+        CHECK( out && out->decision==(uint8_t)POLICY_DENY, "an unsupported currency is denied" );
+    }
+    CHECK( ctx.denied==(ulong)sizeof(bad) && ctx.allowed==0UL && f.seqs[0]==0UL,
+           "each counted as denied, none dispatched" );
+}
+
+static uint8_t g_cnc_mem[ FD_CNC_FOOTPRINT( TK_CNC_APP_SZ ) ] __attribute__((aligned(FD_CNC_ALIGN)));
+
+static void
+test_policy_is_per_currency( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.cnc = fd_cnc_join( fd_cnc_new( g_cnc_mem, (ulong)TK_CNC_APP_SZ, 0UL, 0L ) );
+    CHECK( ctx.cnc!=NULL, "a CNC with the tile app size" );
+
+    TkEvent ev = policy_update_event( 0, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 1000 );
+    decide( &ctx, &f, &ev );
+    ev = policy_update_event( 1, TK_POLICY_OP_CREATE, TK_CURRENCY_EUR, 5000 );
+    decide( &ctx, &f, &ev );
+
+    ev = payment_in( 0, TK_CURRENCY_EUR, 3000 );
+    TkEvent const * out = decide( &ctx, &f, &ev );
+    CHECK( out && out->decision==(uint8_t)POLICY_ALLOW, "EUR is held to the EUR limit" );
+    ev = payment_in( 1, TK_CURRENCY_USD, 3000 );
+    out = decide( &ctx, &f, &ev );
+    CHECK( out && out->decision==(uint8_t)POLICY_DENY, "USD is held to the USD limit" );
+    for( uint8_t c=1; c<(uint8_t)TK_CURRENCY_CNT; c++ ) {
+        if( c==TK_CURRENCY_USD || c==TK_CURRENCY_EUR ) continue;
+        ev = payment_in( 10UL+c, c, 1 );
+        out = decide( &ctx, &f, &ev );
+        CHECK( out && out->decision==(uint8_t)POLICY_DENY, "a currency with no policy is denied" );
+    }
+
+    /* A second create for USD is denied: USD has one. */
+    ev = policy_update_event( 2, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 2000 );
+    out = decide( &ctx, &f, &ev );
+    CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_DENIED_EXISTS, "USD already has a policy" );
+
+    /* Deleting USD leaves EUR. */
+    ev = policy_update_event( 3, TK_POLICY_OP_DELETE, TK_CURRENCY_USD, 0 );
+    out = decide( &ctx, &f, &ev );
+    CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_APPLIED, "USD is deleted" );
+    CHECK( !ctx.policy_present[TK_CURRENCY_USD] && ctx.policy_present[TK_CURRENCY_EUR] &&
+           ctx.policy_limit_cents[TK_CURRENCY_EUR]==5000, "and EUR keeps its policy" );
+
+    /* An update in an unsupported currency is denied and changes nothing. */
+    uint32_t version = ctx.policy_version;
+    uint8_t const bad[] = { (uint8_t)TK_CURRENCY_NONE, (uint8_t)TK_CURRENCY_CNT, 0xffU };
+    for( ulong i=0UL; i<sizeof(bad); i++ ) {
+        uint64_t update_denied = ctx.policy_updates_denied;
+        ev = policy_update_event( 10UL+i, TK_POLICY_OP_CREATE, bad[i], 7000 );
+        out = decide( &ctx, &f, &ev );
+        CHECK( out && out->decision==(uint8_t)POLICY_DENY, "an unsupported-currency update is denied" );
+        CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_DENIED_CURRENCY, "with DENIED_CURRENCY" );
+        CHECK( ctx.policy_updates_denied==update_denied+1UL, "and counted as a denied update" );
+    }
+    CHECK( ctx.policy_version==version, "no unsupported-currency update moves the version" );
+    for( uint8_t c=1; c<(uint8_t)TK_CURRENCY_CNT; c++ )
+        CHECK( ctx.policy_present[c]==(c==TK_CURRENCY_EUR), "only EUR still holds a policy" );
+
+    /* CNC: the version, then one limit gauge per currency. */
+    ulong const * app = (ulong const *)fd_cnc_app_laddr( (fd_cnc_t *)ctx.cnc );
+    CHECK( app[ TK_CNC_TKPOLY_POLICY_VERSION ]==(ulong)ctx.policy_version, "the version gauge" );
+    CHECK( app[ TK_CNC_TKPOLY_UPDATES_APPLIED ]==3UL, "three updates applied" );
+    CHECK( app[ TK_CNC_TKPOLY_UPDATES_DENIED ]==ctx.policy_updates_denied, "the denied-update counter" );
+    for( uint8_t c=1; c<(uint8_t)TK_CURRENCY_CNT; c++ ) {
+        ulong want = c==TK_CURRENCY_EUR ? 5000UL : 0UL;
+        CHECK( app[ TK_CNC_TKPOLY_LIMIT0 + c - 1 ]==want, "each currency's limit gauge" );
+    }
+    CHECK( app[ TK_CNC_TKPOLY_ALLOWED ]==ctx.allowed && app[ TK_CNC_TKPOLY_DENIED ]==ctx.denied,
+           "the decision counters" );
+    fd_cnc_delete( fd_cnc_leave( ctx.cnc ) );
+}
+
 int
 main( void ) {
     test_bounds_are_inclusive_and_wksp_relative();
@@ -261,6 +487,12 @@ main( void ) {
     test_decisions_are_unchanged_by_drops();
     test_unknown_kind_is_denied_by_default();
     test_agent_request_is_still_allowed_and_dispatched();
+    test_upstream_restrictive_verdict_is_preserved();
+    test_preserved_policy_update_changes_nothing();
+    test_upstream_allow_is_still_decided();
+    test_non_positive_amount_is_denied();
+    test_unsupported_currency_is_denied();
+    test_policy_is_per_currency();
     if( g_failed ) { fprintf( stderr, "tkpoly DURING_FRAG tests FAILED\n" ); return 1; }
     printf( "all tkpoly DURING_FRAG tests passed\n" );
     return 0;

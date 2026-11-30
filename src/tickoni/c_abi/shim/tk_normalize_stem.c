@@ -2,7 +2,7 @@
 
    Follows the fd_stem callback contract in stem_helpers.h:
    - DURING_FRAG: copy the TkEvent out of the input dcache into the staging
-     buffer, validate the kind's fields (payment: currency=USD,
+     buffer, validate the kind's fields (payment: a supported currency,
      amount_cents>0, not malformed; agent request: wire versions, request
      type and prompt reference), compute the canonical event hash, stamp
      decision/decided_by, set stage_valid.  Stages only — no counters, no
@@ -126,7 +126,7 @@ static void tknorm_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
 
    Payment: matches runtime.zig:stableEventHash exactly.  Field order:
    idempotency_key(u64), account_id(u32), amount_cents(i64->u64 bitcast),
-   currency(3 bytes), each little-endian byte by byte.
+   currency(u8 TK_CURRENCY_* code), each little-endian byte by byte.
 
    Agent request: the kind byte, idempotency_key(u64), then the bytes of the
    request with every field that is not request content zeroed -- the
@@ -187,14 +187,14 @@ tknorm_event_hash( TkEvent const * ev ) {
         tknorm_fnv_u64( &h, (uint64_t)u->limit_cents, 8 );
         tknorm_fnv_u64( &h, (uint64_t)u->op, 1 );
         tknorm_fnv_u64( &h, (uint64_t)u->actor_role, 1 );
-        tknorm_fnv_bytes( &h, u->currency, 3UL );
+        tknorm_fnv_u64( &h, (uint64_t)u->currency, 1 );
         return h;
     }
     TkEventPayment const * p = &ev->body.payment;
     tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
     tknorm_fnv_u64( &h, (uint64_t)p->account_id, 4 );
     tknorm_fnv_u64( &h, (uint64_t)p->amount_cents, 8 );
-    tknorm_fnv_bytes( &h, p->currency, 3UL );
+    tknorm_fnv_u64( &h, (uint64_t)p->currency, 1 );
     return h;
 }
 
@@ -203,9 +203,9 @@ static int
 tknorm_event_valid( TkEvent const * ev ) {
     if( ev->kind==TK_EVENT_KIND_PAYMENT ) {
         TkEventPayment const * p = &ev->body.payment;
-        if( p->malformed )                        return 0;
-        if( memcmp( p->currency, "USD", 3 )!=0 )  return 0;
-        if( p->amount_cents<=0 )                  return 0;
+        if( p->malformed )                                                         return 0;
+        if( !tk_currency_valid( p->currency ) )                                     return 0;
+        if( p->amount_cents<=0 )                                                   return 0;
         return 1;
     }
     if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST ) {
@@ -223,7 +223,7 @@ tknorm_event_valid( TkEvent const * ev ) {
            one canonical encoding per operation, so equivalent requests hash
            alike. */
         TkEventPolicyUpdate const * u = &ev->body.policy_update;
-        if( memcmp( u->currency, "USD", 3 )!=0 )                         return 0;
+        if( !tk_currency_valid( u->currency ) )                          return 0;
         if( u->op==TK_POLICY_OP_CREATE || u->op==TK_POLICY_OP_UPDATE )   return u->limit_cents>0;
         if( u->op==TK_POLICY_OP_DELETE )                                 return u->limit_cents==0;
         return 0;

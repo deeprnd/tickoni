@@ -834,6 +834,7 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
         else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
         else if( result==TK_POLICY_RESULT_DENIED_ABSENT ) dim = "policy_absent";
         else if( result==TK_POLICY_RESULT_DENIED_OP )     dim = "policy_op";
+        else if( result==TK_POLICY_RESULT_DENIED_CURRENCY ) dim = "policy_currency";
         if( dim ) memcpy( event->policy_decision.failed_scope_dim, dim, strlen( dim ) );
         char const * cls = op==TK_POLICY_OP_CREATE ? "policy_update.create" :
                            op==TK_POLICY_OP_UPDATE ? "policy_update.update" :

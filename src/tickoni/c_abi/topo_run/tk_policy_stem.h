@@ -34,20 +34,31 @@ extern uint8_t tkpoly_policy_helper( uint8_t decision,
                                      int64_t amount_cents,
                                      int64_t policy_limit_cents );
 
-/* A payment's outcome with the policy the tile holds: malformed > duplicate >
-   no policy (deny) > high-amount. */
+/* A payment's outcome with the policy the tile holds for its currency:
+   malformed > duplicate > unsupported currency (deny) > no policy for that
+   currency (deny) > amount <= 0 (deny) > high-amount.  `currency` is a
+   TK_CURRENCY_* code; `policy_present` and `policy_limit_cents` are that
+   currency's (SEC-23). */
 extern uint8_t tkpoly_payment_helper( uint8_t decision,
                                       int is_duplicate,
                                       int64_t amount_cents,
+                                      uint8_t currency,
                                       int policy_present,
                                       int64_t policy_limit_cents );
 
-/* A policy update's outcome: malformed > duplicate > actor role > state.
-   `*result` receives a TK_POLICY_RESULT_* code (tk_event_wire.h). */
+/* Nonzero when `decision` is an upstream restrictive verdict tkpoly keeps
+   rather than replaces: deny, require_approval, escalate or
+   require_more_evidence (SEC-23). */
+extern int tkpoly_upstream_verdict_preserved( uint8_t decision );
+
+/* A policy update's outcome: malformed > duplicate > unsupported currency >
+   actor role > state of that currency's policy.  `*result` receives a
+   TK_POLICY_RESULT_* code (tk_event_wire.h). */
 extern uint8_t tkpoly_policy_update_helper( uint8_t decision,
                                             int is_duplicate,
                                             uint8_t op,
                                             uint8_t actor_role,
+                                            uint8_t currency,
                                             int policy_present,
                                             uint8_t * result );
 
