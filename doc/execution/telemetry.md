@@ -17,10 +17,10 @@ C++ compliance claims for this Zig/C runtime.
 
 The metric tile reuses Firedancer's substrate under `src/disco/metrics/`.
 The `/metrics` endpoint exists only while the process-mode topology is
-running; it does not itself send metrics outbound. The current metric tile
-binds to `0.0.0.0` (all interfaces), so it may be reachable from other
-hosts. Restrict inbound access with host/network controls before running
-process mode on an untrusted network. The supervisor CLI prints only a
+running; it does not itself send metrics outbound. The metric tile binds to
+`127.0.0.1` (loopback only, `topob.c`), so other hosts cannot reach it. A
+remote scraper needs an explicit local forwarder under your own access
+control. The supervisor CLI prints only a
 subset of CNC counters, not every series available at `/metrics`.
 For commands and limitations, see [Observability](observability.md).
 
@@ -33,6 +33,12 @@ Tickoni telemetry lives in:
 - `src/app/tickoni/main.zig` (CLI reporting)
 - `src/tickoni/c_abi/shim/tk_metric_tile.c` (metric tile)
 - `src/tickoni/c_abi/shim/tk_diag_stem.c` (diagnostic tile)
+- `src/tickoni/c_abi/shim/tk_diag_fragment.h` (diagnostic fragment layout,
+  producer contract and tkdiag's aggregation rules)
+- `src/tickoni/c_abi/shim/stem_diag.h` (producer side: how a stem tile
+  publishes its fragment)
+- `src/disco/metrics/metrics.xml` (`<tile name="tkdiag">`: the `tkdiag_*`
+  series the metric tile serves)
 
 Firedancer metrics infrastructure lives in:
 
@@ -60,8 +66,13 @@ caller or the metric tile's `/metrics` output.
 | `tkdedu` | `duplicates` | Duplicate events detected |
 | `tkpoly` | `allowed`, `denied`, `policy_updates_applied`, `policy_updates_denied`, `policy_version`, `policy_limit_cents` (one per currency) | Payment and agent-request decisions; policy update outcomes; the payment policy tkpoly holds: one limit gauge per supported currency (`tk_currency.h`), 0 while that currency has no policy, so nonzero means present; the version increments on each applied change to any currency |
 | `tkaudt` | `audited` | Audit records committed |
+| `tkcase` | `forwarded` | Event fragments forwarded, summed over its `tkpoly` and `tkdisp` outputs (two per event) |
+| `tkmodl` | `allowed`, `denied` | Model requests served from a captured result, and denied. The snapshot adds them to `tkpoly`'s `allowed` and `denied` |
+| `tkagnt` | `agent_dispatched`, `agent_results`, `agent_denied`, `agent_tokens`, `agent_embeddings` | Agent runs dispatched to a model, results received, runs ended in a denial, total tokens, embedding results |
 | `tkrepl` | `replay_checked`, `replay_match` | Replay verdict; only evaluate match after checked is set |
-| `metric` | `metric_snapshots`, `metric_backpressure_waits`, `metric_boot_timestamp` | Observer activity and initialization |
+| `metric` | `metric_snapshots`, `metric_boot_timestamp` | Observer activity and initialization; the tile has no output link, so it has no back-pressure counter |
+| `tkdisp` | `dispatch_scheduled` | Agent requests sent to `tkagnt` |
+| `tktool`, `tkadpt` | `tool_consumed`, `adapter_consumed` | Input fragments consumed by the tool and adapter placeholders; 0 until a tool call exists |
 | `tkdiag` | `diag_crash_count`, `diag_sandbox_count`, `diag_tiles_reporting`, `diag_fragments_accepted`, `diag_fragments_rejected` | Faults and diagnostic fan-in; see interpretation below |
 
 The CLI prints `produced`, `normalized`, `invalid`, `duplicates`,
@@ -121,7 +132,7 @@ Retail runtime support on Windows, macOS, and Linux shares these defaults:
   or live model-provider credentials
 - Local evidence inspection does not require hosted analytics or a remote
   exporter. The process-mode `/metrics` HTTP listener is a separate inbound
-  interface; it binds to all interfaces by default and needs access controls
+  interface; it binds to loopback (`127.0.0.1`) only
 
 ## Label Policy
 
@@ -163,12 +174,10 @@ regenerate metrics with:
 make -C src/disco/metrics metrics
 ```
 
-This regenerates files under:
-
-- `src/disco/metrics/generated/`
-- `book/api/metrics-generated.md`
-
-Generated outputs are checked into the repository.
+This regenerates the files under `src/disco/metrics/generated/`, which are
+checked into the repository. Firedancer's generator also writes a metrics page
+to `book/api/metrics-generated.md`, but Tickoni has no `book/`, so it skips
+that page and says so.
 
 ## Related Docs
 

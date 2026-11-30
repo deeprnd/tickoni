@@ -22,8 +22,8 @@ demo output, local audit and replay artifacts, and conformance evidence.
 CaseOps UI observability and hosted stacks are deferred. Windows, macOS,
 and Linux share the same privacy defaults: no outbound telemetry is
 required and retail outbound telemetry is disabled by default. The
-process-mode HTTP scrape listener is not outbound collection, but currently
-binds to `0.0.0.0`; restrict inbound access to trusted clients.
+process-mode HTTP scrape listener is not outbound collection, and it binds to
+loopback (`127.0.0.1`) only.
 
 ## Current Runtime Commands
 
@@ -41,9 +41,14 @@ prints tile names and IDs. `start-process` prints tile PID/state, periodic
 per-tile counter deltas, and a final `metrics:` line with `produced`,
 `normalized`, `invalid`, `duplicates`, `allowed`, `denied`, and `audited`,
 and a `policy:` line with the payment policy tkpoly holds.
+It samples every tile of the topology. When a tile changes state while it
+runs (for example `tile=tkgate idx=8 state=running->crashed
+crashed_because=signal signal=9`), it prints that line, and a crash ends the
+sampling at once. After it stops the topology it lists each crashed tile
+(`crashed: tile=... crashed_because=...`, with the exit code or signal) and
+exits with status 1; it exits 0 only when no tile crashed.
 It does not print a final `diag:` line or a replay verdict. The metric
-tile listens on port `7999` by default, on all interfaces; use a firewall
-or other network isolation before running it on an untrusted network. In this
+tile listens on `127.0.0.1:7999` by default, loopback only. In this
 product topology `tkgate` has no terminal producer yet, so `start-process`
 idles without external input; do not treat zero counters as a completed
 pipeline. The supervisor's polling loop is bounded to 600 one-second
@@ -87,7 +92,19 @@ Payment process topology tiles:
 | `metric` / `metric_tile` | Firedancer-format tile and link metrics at `/metrics` |
 | `tkdiag` / `diag_tile` | crash, sandbox, audit, and replay diagnostics |
 
-Future agent and tool tiles should expose the same bounded categories:
+Full workflow (`investmentWorkflow()`) tiles, in addition to the ones above:
+
+| Tile | Signal focus |
+| --- | --- |
+| `tkcase` / `case_router_tile` | events forwarded with the run's case id; case creation and completion audit records; the replay capsule to `tkrepl` |
+| `tkdisp` / `agent_dispatch_tile` | agent requests sent, terminal results received, rejected fragments |
+| `tkagnt` / `agent_worker_tile` | runs dispatched, results, denials, tokens and embeddings; mismatched or dropped results |
+| `tkmodl` / `model_gateway_tile` | model requests served from a captured result, denied, and dropped; one instance per configured tier |
+| `tktool` / `tool_broker_tile`, `tkadpt` / `adapter_tile` | fragments consumed; idle placeholders until a tool call exists |
+
+The CNC fields behind these signals are listed in [Telemetry](telemetry.md).
+Every agent and tool tile, as it grows, should expose the same bounded
+categories:
 
 - events or calls received
 - events or calls completed
