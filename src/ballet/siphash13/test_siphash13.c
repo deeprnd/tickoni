@@ -98,6 +98,23 @@ main( int     argc,
     fd_siphash13_append( sip, (uchar const *)&i, 1UL );
   }
 
+  /* Unaligned input: fd_siphash13_hash and fd_siphash13_append take any
+     pointer, so hashing the test-vector messages from every start offset
+     must give the test vector (and must not load misaligned words; the
+     UBSan build checks alignment). */
+  uchar shifted[ 64+8 ] __attribute__((aligned(8)));
+  for( ulong off=0UL; off<8UL; off++ ) {
+    for( ulong i=0UL; i<FD_SIPHASH13_TEST_CNT; i++ ) {
+      for( ulong j=0UL; j<i; j++ ) shifted[ off+j ] = (uchar)j;
+      FD_TEST( fd_siphash13_hash( shifted+off, i, k0, k1 )==fd_siphash13_test_vector[ i ] );
+
+      fd_siphash13_t sip3[1];
+      fd_siphash13_init( sip3, k0, k1 );
+      fd_siphash13_append( sip3, shifted+off, i );
+      FD_TEST( fd_siphash13_fini( sip3 )==fd_siphash13_test_vector[ i ] );
+    }
+  }
+
   FD_LOG_NOTICE(( "Benchmarking incremental" ));
 
   sip = fd_siphash13_init( _sip, k0, k1 );
