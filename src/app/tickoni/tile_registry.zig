@@ -45,7 +45,6 @@ pub const CounterField = enum {
     replay_checked,
     replay_match,
     metric_snapshots,
-    metric_backpressure_waits,
     diag_crashed_tile,
     diag_sandbox_failures,
     // tkdiag fan-in counters (tk_diag_stem.c)
@@ -61,6 +60,12 @@ pub const CounterField = enum {
     /// tkcase: event fragments forwarded, summed over its tkpoly and tkdisp
     /// outputs (two per event).
     forwarded,
+    /// tkdisp: agent requests sent to tkagnt.
+    dispatch_scheduled,
+    /// tktool and tkadpt (tk_pass_stem.c): input fragments consumed, one
+    /// field per tile so the two placeholders are never summed together.
+    tool_consumed,
+    adapter_consumed,
     // Index 2 on the metric tile's CNC app-region holds boot_ts
     // written by tk_metric_run after CNC join. Supervisor reads it via
     // metric_boot_timestamp to verify unprivileged_init ran.
@@ -228,11 +233,12 @@ pub const entries = [_]TileEntry{
     },
     // metric: fd_stem tile — delegates to fd_metric_tile.c's stem loop via
     // tk_metric_run → fd_tile_metric.run. No pipeline links (observer only).
+    // Slot 1 is unused: the tile has no output link, so it can never be
+    // back-pressured, and a counter that can only read 0 is not published.
     .{
         .id = tile_ids.metric,
         .counters = &.{
             .{ .idx = 0, .field = .metric_snapshots },
-            .{ .idx = 1, .field = .metric_backpressure_waits },
             .{ .idx = 2, .field = .metric_boot_timestamp },
         },
         .in_cnt = 0,
@@ -287,11 +293,11 @@ pub const entries = [_]TileEntry{
     },
     // tkdisp: the agent dispatch scheduler. The event link from tkcase and
     // tkagnt's terminal results in; the agent request link to tkagnt out. Its
-    // committed results are read from scratch, so it publishes no CNC counter
-    // slot.
+    // committed results are read from scratch; slot 0 is the count of agent
+    // requests it has sent.
     .{
         .id = tile_ids.tkdisp,
-        .counters = &.{},
+        .counters = &.{.{ .idx = 0, .field = .dispatch_scheduled }},
         .in_cnt = 2,
         .out_cnt = 1,
         .diag = .producer,
@@ -311,16 +317,17 @@ pub const entries = [_]TileEntry{
     },
     // tktool and tkadpt: config-driven placeholders of the full workflow
     // (tk_pass_stem.c). They carry no tool or adapter logic: idle bounded
-    // consumers. Nothing is published on their audit links.
+    // consumers. Nothing is published on their audit links. Slot 0 is the
+    // count of input fragments consumed.
     .{
         .id = tile_ids.tktool,
-        .counters = &.{},
+        .counters = &.{.{ .idx = 0, .field = .tool_consumed }},
         .in_cnt = 1,
         .out_cnt = 2,
     },
     .{
         .id = tile_ids.tkadpt,
-        .counters = &.{},
+        .counters = &.{.{ .idx = 0, .field = .adapter_consumed }},
         .in_cnt = 1,
         .out_cnt = 1,
     },

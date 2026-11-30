@@ -320,6 +320,31 @@ test "tkcase publishes its forwarded count in CNC slot 0" {
     try std.testing.expectEqual(CounterField.forwarded, tkcase.counters[0].field);
 }
 
+test "tkdisp, tktool and tkadpt map the CNC slot 0 counter each one writes" {
+    inline for (.{
+        .{ tile_ids.tkdisp, CounterField.dispatch_scheduled },
+        .{ tile_ids.tktool, CounterField.tool_consumed },
+        .{ tile_ids.tkadpt, CounterField.adapter_consumed },
+    }) |pair| {
+        const entry = findById(pair[0]).?;
+        try std.testing.expectEqual(@as(usize, 1), entry.counters.len);
+        try std.testing.expectEqual(@as(u8, 0), entry.counters[0].idx);
+        try std.testing.expectEqual(pair[1], entry.counters[0].field);
+    }
+}
+
+test "metric publishes only what it writes: snapshots in CNC slot 0 and its boot timestamp in slot 2" {
+    // The metric tile has no output link, so a back-pressure counter in slot 1
+    // could only ever read 0; it is not mapped.
+    const metric = findById(tile_ids.metric).?;
+    try std.testing.expectEqual(@as(usize, 2), metric.counters.len);
+    try std.testing.expectEqual(@as(u8, 0), metric.counters[0].idx);
+    try std.testing.expectEqual(CounterField.metric_snapshots, metric.counters[0].field);
+    try std.testing.expectEqual(@as(u8, 2), metric.counters[1].idx);
+    try std.testing.expectEqual(CounterField.metric_boot_timestamp, metric.counters[1].field);
+    try std.testing.expect(!@hasField(CounterField, "metric_backpressure_waits"));
+}
+
 test "tkrepl is a stem tile publishing replay_checked and replay_match in CNC slots 0 and 1" {
     const tkrepl = findById(tile_ids.tkrepl).?;
     try std.testing.expectEqual(@as(usize, 2), tkrepl.counters.len);
