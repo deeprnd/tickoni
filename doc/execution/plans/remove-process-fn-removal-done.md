@@ -2,7 +2,7 @@
 title: "Remove dead process-function code"
 branch: story/process-fn-removal
 created: 2026-11-26
-status: planning
+status: done
 ---
 
 # Remove dead process-function code
