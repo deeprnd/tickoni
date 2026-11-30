@@ -76,6 +76,7 @@ pub fn testModules(
         .imports = &.{
             .{ .name = "basket", .module = shared.basket },
             .{ .name = "impact", .module = impact_mod },
+            .{ .name = "currency", .module = shared.currency },
         },
     });
     const drift_mod = b.createModule(.{
@@ -86,6 +87,7 @@ pub fn testModules(
             .{ .name = "basket", .module = shared.basket },
             .{ .name = "c_abi", .module = shared.c_abi },
             .{ .name = "cards", .module = cards_mod },
+            .{ .name = "currency", .module = shared.currency },
         },
     });
     const model_messages_mod = b.createModule(.{

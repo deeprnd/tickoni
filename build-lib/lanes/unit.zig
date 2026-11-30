@@ -634,11 +634,24 @@ pub fn strategy(
     });
     run_count += 1;
 
-    // schema/portfolio.zig — basket.
+    // schema/currency/currency.zig — the shared currency enum; audit_mod for
+    // the tk_currency.h codes it takes its values from.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-currency",
+        .source_file = "src/tickoni/schema/currency/currency.zig",
+        .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
+        .linkage = .{ .needs_codec = true },
+    });
+    run_count += 1;
+
+    // schema/portfolio.zig — basket, currency.
     run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-portfolio",
         .source_file = "src/tickoni/schema/portfolio/portfolio.zig",
-        .imports = &.{.{ .name = "basket", .module = shared.basket }},
+        .imports = &.{
+            .{ .name = "basket", .module = shared.basket },
+            .{ .name = "currency", .module = shared.currency },
+        },
         .linkage = .{ .needs_codec = true },
     });
     run_count += 1;
@@ -676,6 +689,33 @@ pub fn strategy(
         .imports = &.{
             .{ .name = "basket", .module = shared.basket },
             .{ .name = "portfolio", .module = shared.portfolio },
+        },
+        .linkage = .{ .needs_codec = true },
+    });
+    run_count += 1;
+
+    // schema/cards.zig — basket, impact, currency.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-cards",
+        .source_file = "src/tickoni/schema/consumer_money/cards.zig",
+        .imports = &.{
+            .{ .name = "basket", .module = shared.basket },
+            .{ .name = "impact", .module = tm.impact },
+            .{ .name = "currency", .module = shared.currency },
+        },
+        .linkage = .{ .needs_codec = true },
+    });
+    run_count += 1;
+
+    // schema/drift.zig — basket, c_abi, cards, currency.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-drift",
+        .source_file = "src/tickoni/schema/consumer_money/drift.zig",
+        .imports = &.{
+            .{ .name = "basket", .module = shared.basket },
+            .{ .name = "c_abi", .module = shared.c_abi },
+            .{ .name = "cards", .module = tm.cards },
+            .{ .name = "currency", .module = shared.currency },
         },
         .linkage = .{ .needs_codec = true },
     });

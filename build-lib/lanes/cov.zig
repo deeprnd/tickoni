@@ -186,9 +186,19 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
+        .name = "test-currency",
+        .source_file = "src/tickoni/schema/currency/currency.zig",
+        .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
+        .linkage = .{ .needs_codec = true },
+    }, cov_step);
+
+    tb.registerCov(.{
         .name = "test-portfolio",
         .source_file = "src/tickoni/schema/portfolio/portfolio.zig",
-        .imports = &.{.{ .name = "basket", .module = shared.basket }},
+        .imports = &.{
+            .{ .name = "basket", .module = shared.basket },
+            .{ .name = "currency", .module = shared.currency },
+        },
         .linkage = .{ .needs_codec = true },
     }, cov_step);
 

@@ -13,6 +13,7 @@ pub const Shared = struct {
     audit_schema: *std.Build.Module,
     audit_consts: *std.Build.Module,
     audit_mod: *std.Build.Module,
+    currency: *std.Build.Module,
     audit_codec: *std.Build.Module,
     audit: *std.Build.Module,
     tier: *std.Build.Module,
@@ -50,12 +51,24 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     });
     const audit_mod = audit_c_step.createModule();
 
+    // The shared currency enum (values from tk_currency.h via audit_mod).
+    // c_abi re-exports it so tiles and the app reach it as c_abi.currency.
+    const currency_mod = b.addModule("currency", .{
+        .root_source_file = b.path("src/tickoni/schema/currency/currency.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "audit_mod", .module = audit_mod },
+        },
+    });
+
     const c_abi_mod = b.addModule("c_abi", .{
         .root_source_file = b.path("src/tickoni/c_abi/c_abi.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "audit_mod", .module = audit_mod },
+            .{ .name = "currency", .module = currency_mod },
         },
     });
     const util_mod = b.addModule("util", .{
@@ -312,6 +325,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .optimize = optimize,
         .imports = &.{
             .{ .name = "basket", .module = basket_mod },
+            .{ .name = "currency", .module = currency_mod },
         },
     });
     // Zig-owned agent routing and result interpretation (and the C hook table
@@ -387,6 +401,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .audit_schema = audit_schema_mod,
         .audit_consts = audit_consts_mod,
         .audit_mod = audit_mod,
+        .currency = currency_mod,
         .audit_codec = audit_codec_mod,
         .audit = audit_mod_s,
         .tier = tier_mod,
