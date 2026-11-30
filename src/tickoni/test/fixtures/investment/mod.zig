@@ -33,7 +33,7 @@ const supplier_payout_proposal_id: u64 = 1_240_001;
 const supplier_payout_amount_cents: i64 = 124_000;
 const supplier_payout_beneficiary = "supplier_acme_us";
 const supplier_payout_source_event = "payment_failed";
-const supplier_payout_currency = "USD";
+const supplier_payout_currency: cards.Currency = .usd;
 const supplier_payout_expires_at_ns: u64 = 1_765_879_200_000_000_000;
 const fixture_cash_buffer_threshold_cents: i64 = 500_000;
 const drift_check_now_ns: u64 = supplier_payout_expires_at_ns + 1;
@@ -965,7 +965,7 @@ test "runAllowedTradeScenario persists and exposes decision cards and drift cont
     );
     try std.testing.expectEqualStrings(supplier_payout_beneficiary, result.decision_cards.money_proposal_card.beneficiarySlice());
     try std.testing.expectEqualStrings(supplier_payout_source_event, result.decision_cards.money_proposal_card.sourceEventSlice());
-    try std.testing.expectEqualStrings(supplier_payout_currency, result.decision_cards.money_proposal_card.currencySlice());
+    try std.testing.expectEqualStrings(supplier_payout_currency.isoCode(), result.decision_cards.money_proposal_card.currencySlice());
     try std.testing.expect(result.drift_contract.thesis_drift.has_drift);
     try std.testing.expect(result.drift_contract.payment_drift.has_drift);
 
