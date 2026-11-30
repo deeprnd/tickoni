@@ -11,6 +11,7 @@ const system_lane = @import("lanes/system.zig");
 const perf_lane = @import("lanes/perf.zig");
 const cov_lane = @import("lanes/cov.zig");
 const cli_lane = @import("lanes/cli.zig");
+const c_asan_lane = @import("lanes/c_asan.zig");
 
 const modules = @import("mod/modules.zig");
 const test_modules = @import("mod/test_modules.zig");
@@ -29,6 +30,9 @@ pub fn registerTestLanes(
 ) void {
     // Unit tests (no top-level "test" step — run test-unit-tk instead)
     build_lane.strategy(b, shared, tm, target, optimize, fd_lib_dir, exe_install);
+
+    // The same C unit tests built with clang ASan+UBSan (security lane).
+    c_asan_lane.register(b, target);
 
     // CLI lane — unit tests + integration tests.
     cli_lane.strategy(b, target, optimize, fd_lib_dir, shared, cli_exe_install);

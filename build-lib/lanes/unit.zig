@@ -12,6 +12,7 @@ const firedancer = @import("../lib/firedancer.zig");
 const topo_run = @import("../lib/topo_run.zig");
 const shared_mod = @import("../mod/modules.zig");
 const test_mod = @import("../mod/test_modules.zig");
+const c_unit_tests = @import("c_unit_tests.zig");
 
 /// Register all unit test binaries. Called from build.zig.
 pub fn strategy(
@@ -774,217 +775,19 @@ pub fn strategy(
     });
     run_count += 1;
 
-    // === tkpoly DURING_FRAG unit test (P5.2 — staging validation) ===
-    // C test that exercises DURING_FRAG: size validation, chunk bounds,
-    // and the invariant that invalid transport changes no counters/state.
-    // Uses a static library + executable pattern to avoid Zig root-module
-    // initialization issues with bare addExecutable(C-file).
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkpoly-during-frag-lib", &.{"src/tickoni/test/unit/test_tkpoly_during_frag.c"});
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        // Create executable from the static library (re-exports the main)
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkpoly-during-frag",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === tkmodl DURING_FRAG unit test ===
-    // Compiles the real tile source into the test and drives the real
-    // tkmodl_during_frag / tkmodl_after_frag: staging, bounds, wire-shape
-    // rejection, and the abandoned-fragment (stale stage_valid) case.
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkmodl-during-frag-lib", &.{
-            "src/tickoni/test/unit/test_tkmodl_during_frag.c",
-            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
+    // === C unit tests (c_unit_tests.zig; also built with ASan by c_asan.zig) ===
+    // Each entry is a static library + executable pair, which avoids Zig
+    // root-module initialization issues with a bare addExecutable(C-file).
+    for (c_unit_tests.tests) |t| {
+        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, b.fmt("{s}-lib", .{t.name}), t.sources);
+        for (c_unit_tests.include_dirs) |dir| test_lib.root_module.addIncludePath(b.path(dir));
+        for (t.fd_libs) |lib| {
+            test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib{t}.a", .{ fd_lib_dir, lib }) });
+        }
         codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
 
         const test_exe = b.addExecutable(.{
-            .name = "test-tkmodl-during-frag",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === tkaudt DURING_FRAG unit test ===
-    // Compiles the real tile source into the test and drives the real
-    // tk_audit_during_frag / tk_audit_after_frag across two inputs with
-    // disjoint chunk ranges: the range check must use the fragment's own
-    // input. Reuses the tkmodl stub for tk_topo_find_tile_obj (never called).
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkaudt-during-frag-lib", &.{
-            "src/tickoni/test/unit/test_tkaudt_during_frag.c",
-            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkaudt-during-frag",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === tkcase AFTER_FRAG unit test ===
-    // Compiles the real tile source into the test and drives the real
-    // tkcase_during_frag / tkcase_after_frag over real mcaches: case opening,
-    // case id stamping, forwarding to tkpoly and tkdisp, the capsule, and the
-    // creation and completion records to tkaudt. Reuses the tkmodl stub for the
-    // topology and liveness symbols the tile references but the test never runs.
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkcase-after-frag-lib", &.{
-            "src/tickoni/test/unit/test_tkcase_after_frag.c",
-            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkcase-after-frag",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === tkrepl AFTER_FRAG unit test ===
-    // Compiles the real tile source into the test and drives the real
-    // tkrepl_during_frag / tkrepl_after_frag over a real mcache and CNC: the
-    // capsule fold, the one verdict request, the RECORD_REPLAY_RESULT record to
-    // tkaudt and the CNC result slots. A recording stub stands in for the Zig
-    // verdict (tested in test-replay-decision). Reuses the tkmodl stub for the
-    // topology and liveness symbols the tile references but the test never runs.
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkrepl-after-frag-lib", &.{
-            "src/tickoni/test/unit/test_tkrepl_after_frag.c",
-            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkrepl-after-frag",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === tkagnt admission / correlation unit test ===
-    // Compiles the real tile source into the test and drives the real
-    // before_frag / after_frag with multipart streams: admission, routing
-    // verdicts, correlation of results to the one pending dispatch, hash
-    // verification, and fail-closed handling of bad directives and streams.
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tkagnt-correlation-lib", &.{
-            "src/tickoni/test/unit/test_tkagnt_correlation.c",
-            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkagnt-correlation",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === multipart model-content framing test ===
-    // Pure protocol test of tk_multipart.h (bounded reassembly + sender):
-    // exact round trip across the framing boundaries and above the 16-bit fd
-    // fragment size, and fail-closed handling of every malformed stream.
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-multipart-lib", &.{"src/tickoni/test/unit/test_multipart.c"});
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_ballet.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        const test_exe = b.addExecutable(.{
-            .name = "test-multipart",
-            .root_module = test_lib.root_module,
-        });
-
-        run_sequence[run_count] = test_exe;
-        run_count += 1;
-    }
-
-    // === P6.1 dispatcher identity test ===
-    // C test that proves TK_POLICY_RUN resolves to a real policy tile
-    // descriptor: name == TILE_ID_TKPOLY, privileged_init != NULL,
-    // run != NULL. Links only tk_policy_stem.c (no topob.c or other shim deps).
-    {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, "test-tile-dispatcher-lib", &.{
-            "src/tickoni/test/unit/test_tile_dispatcher.c",
-            "src/tickoni/test/unit/test_tile_dispatcher_stub.c",
-            "src/tickoni/c_abi/shim/tk_policy_stem.c",
-        });
-        test_lib.root_module.addIncludePath(b.path("src/tickoni/c_abi/shim"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/src"));
-        test_lib.root_module.addIncludePath(b.path("build/fd-tickoni-fd/firedancer"));
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_tango.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_util.a", .{fd_lib_dir}) });
-        test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_disco.a", .{fd_lib_dir}) });
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
-
-        // Do not name this exe "*dispatch*": Windows' installer-detection
-        // heuristic treats manifest-less exes containing "patch" as installers
-        // and refuses to spawn them without elevation.
-        const test_exe = b.addExecutable(.{
-            .name = "test-tkdisp",
+            .name = t.name,
             .root_module = test_lib.root_module,
         });
 

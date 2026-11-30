@@ -46,9 +46,9 @@ pub const LaneKind = enum {
     domain,
 };
 
-/// Max possible run count across all lane kinds (all=27: 10 tile files,
-/// 9 process files, 1 mock-server/model-HTTP series and 7 domain files).
-const max_run_count: usize = 27;
+/// Max possible run count across all lane kinds (all=28: 10 tile files,
+/// 10 process files, 1 mock-server/model-HTTP series and 7 domain files).
+const max_run_count: usize = 28;
 
 /// Register integration tests for the requested lane kind.
 pub fn strategy(
@@ -147,6 +147,7 @@ pub fn strategy(
         "src/tickoni/test/integration/test_link_bounds.zig",
         "src/tickoni/test/integration/test_minimal_setup.zig",
         "src/tickoni/test/integration/test_stem_heartbeat.zig",
+        "src/tickoni/test/integration/test_process_alloc_guard.zig",
     };
 
     const infra_file_groups = [_]struct { enabled: bool, files: []const []const u8 }{
