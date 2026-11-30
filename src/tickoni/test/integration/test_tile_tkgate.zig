@@ -280,7 +280,7 @@ test "tkgate_integration: agent-request events pass through the same wire check"
     var events: [3]TkEvent = undefined;
     for (&events, 0..) |*ev, i| {
         ev.* = .{};
-        ev.version = 1;
+        ev.version = c_abi.tkgate.event_wire_version;
         ev.kind = 2; // TK_EVENT_KIND_AGENT_REQUEST
         ev.source = source_tkgate;
         ev.idempotency_key = 1_000_000 + i;
@@ -538,8 +538,8 @@ test "tkgate_integration: event body fields survive tkgate forwarding unchanged"
         events[i] = raw_events[i];
         // Override with specific known values.
         events[i].body.payment.amount_cents = 1000 * @as(i64, @intCast(i + 1));
-        // currency is a 3-byte array at a fixed offset in TkEvent.body.payment.
-        events[i].body.payment.currency = @as([3]u8, .{ 'U', 'S', 'D' });
+        // currency is a one-byte code at a fixed offset in TkEvent.body.payment.
+        events[i].body.payment.currency = c_abi.currency.Currency.usd.wire();
     }
 
     var run: Run = undefined;

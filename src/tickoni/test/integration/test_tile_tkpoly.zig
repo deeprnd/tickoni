@@ -129,7 +129,8 @@ fn expectedSourceHash(config: RunConfig, offset: u64) u64 {
     hashU64(&hash, 10_000 + canonical_offset);
     hashU32(&hash, @intCast(42 + canonical_offset % 17));
     hashU64(&hash, @bitCast(amount));
-    for ("USD") |byte| hashByte(&hash, byte);
+    // The one-byte currency code (tk_currency.h), as tknorm hashes it.
+    hashByte(&hash, ingest.Currency.usd.wire());
     return hash;
 }
 
@@ -472,7 +473,7 @@ test "tkpoly_integration: configuration does not leak between runs" {
     try std.testing.expectEqual(@as(u64, 1), metrics2.policy_updates_applied);
     try std.testing.expectEqual(@as(u64, 0), metrics2.policy_updates_denied);
     try std.testing.expectEqual(@as(u64, 1), metrics2.policy_version);
-    try std.testing.expectEqual(@as(u64, 999), metrics2.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 999), metrics2.policyLimitCents(.usd));
     try assertNoCrash(&sup2);
 
     feed2.finish();
@@ -1003,6 +1004,32 @@ fn policyEventAs(n: u64, op: u8, role: u8, limit_cents: i64) TkEvent {
     }, 1_000 + n);
 }
 
+/// A payment of `amount_cents` in `cur`, with offset `offset`'s identity.
+fn paymentIn(offset: u64, cur: ingest.Currency, amount_cents: i64) TkEvent {
+    var ev = payment(offset);
+    ev.body.payment.currency = cur.wire();
+    ev.body.payment.amount_cents = amount_cents;
+    return ev;
+}
+
+/// An admin policy update for `cur`'s limit.
+fn policyEventIn(n: u64, op: u8, cur: ingest.Currency, limit_cents: i64) TkEvent {
+    return ingest.policyUpdateEvent(.{
+        .op = op,
+        .currency = cur,
+        .limit_cents = limit_cents,
+        .idempotency_key = ingest.policy_key_base + n,
+    }, 1_000 + n);
+}
+
+/// No currency has a policy.
+fn expectNoPolicy(metrics: Supervisor.ProcessMetricSnapshot) !void {
+    for (c_abi.currency.all) |cur| {
+        try std.testing.expect(!metrics.policyPresent(cur));
+        try std.testing.expectEqual(@as(u64, 0), metrics.policyLimitCents(cur));
+    }
+}
+
 fn startEvents(sup: *Supervisor, feed: *Harness, run_dir: []const u8, events: []const TkEvent) !void {
     var workspace_buf: [16]u8 = undefined;
     try sup.startPaymentPipelineProcess(std.testing.io, .{
@@ -1056,8 +1083,8 @@ test "tkpoly_policy: with no policy every payment is denied" {
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 3), metrics.denied);
     try std.testing.expectEqual(@as(u64, 3), metrics.audited);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_limit_cents);
+    try expectNoPolicy(metrics);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policyLimitCents(.usd));
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
     try assertNoCrash(&sup);
@@ -1092,8 +1119,8 @@ test "tkpoly_policy: create sets the limit the next payments are held to" {
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
-    try std.testing.expectEqual(@as(u64, 1), metrics.policy_present);
-    try std.testing.expectEqual(@as(u64, 1_001), metrics.policy_limit_cents);
+    try std.testing.expect(metrics.policyPresent(.usd));
+    try std.testing.expectEqual(@as(u64, 1_001), metrics.policyLimitCents(.usd));
     try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
     try assertNoCrash(&sup);
     try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
@@ -1128,8 +1155,8 @@ test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-
     try std.testing.expectEqual(@as(u64, 1), metrics.allowed);
     try std.testing.expectEqual(@as(u64, 2), metrics.denied);
     try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_applied);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_limit_cents);
+    try expectNoPolicy(metrics);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policyLimitCents(.usd));
     try std.testing.expectEqual(@as(u64, 3), metrics.policy_version);
     try assertNoCrash(&sup);
     try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
@@ -1166,7 +1193,7 @@ test "tkpoly_policy: only the policy_admin role may change the policy" {
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
     try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_denied);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try expectNoPolicy(metrics);
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try std.testing.expectEqual(@as(u64, 0), metrics.allowed);
@@ -1200,7 +1227,7 @@ test "tkpoly_policy: create needs no policy, update and delete need one" {
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
     try std.testing.expectEqual(@as(u64, 3), metrics.policy_updates_denied);
-    try std.testing.expectEqual(@as(u64, 1_000), metrics.policy_limit_cents);
+    try std.testing.expectEqual(@as(u64, 1_000), metrics.policyLimitCents(.usd));
     try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try assertNoCrash(&sup);
@@ -1265,7 +1292,7 @@ test "tkpoly_policy: a malformed policy update is dropped by tknorm and changes 
     try std.testing.expectEqual(@as(u64, 3), metrics.invalid);
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_applied);
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
-    try std.testing.expectEqual(@as(u64, 0), metrics.policy_present);
+    try expectNoPolicy(metrics);
     try std.testing.expectEqual(@as(u64, 1), metrics.denied);
     try assertNoCrash(&sup);
     const scratch = try auditScratch(&sup);
@@ -1304,4 +1331,69 @@ test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
     try std.testing.expectEqual(@as(u64, 0), metrics.policy_version);
     try assertNoCrash(&sup);
     try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.create", "actor_role");
+}
+
+test "tkpoly_policy: each currency is held to its own limit (SEC-23)" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    // A policy update in an unsupported currency (code 0): tknorm drops it.
+    var no_currency = policyEventIn(4, tkpoly_api.op_create, .gbp, 1_000);
+    no_currency.body.policy_update.currency = 0;
+    const events = [_]TkEvent{
+        policyEventIn(0, tkpoly_api.op_create, .usd, 1_001),
+        policyEventIn(1, tkpoly_api.op_create, .eur, 1_500),
+        paymentIn(0, .usd, 1_000), // 2: allow, within USD
+        paymentIn(1, .eur, 1_400), // 3: allow under EUR, though above the USD limit
+        paymentIn(2, .gbp, 1), // 4: deny, no GBP policy
+        paymentIn(3, .usd, 1_400), // 5: deny, the EUR limit does not apply to USD
+        policyEventIn(2, tkpoly_api.op_update, .eur, 1_002),
+        paymentIn(4, .eur, 1_400), // 7: deny under the new EUR limit
+        policyEventIn(3, tkpoly_api.op_delete, .usd, 0),
+        paymentIn(5, .usd, 1), // 9: deny, USD policy deleted
+        paymentIn(6, .eur, 1_000), // 10: allow, EUR untouched by the USD delete
+        no_currency, // 11: malformed at tknorm, changes nothing
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 3), metrics.allowed);
+    try std.testing.expectEqual(@as(u64, 4), metrics.denied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.invalid);
+    try std.testing.expectEqual(@as(u64, 4), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 0), metrics.policy_updates_denied);
+    try std.testing.expectEqual(@as(u64, 4), metrics.policy_version);
+    // Per-currency gauges: only EUR still holds a policy.
+    for (c_abi.currency.all) |cur| {
+        const want: u64 = if (cur == .eur) 1_002 else 0;
+        try std.testing.expectEqual(want, metrics.policyLimitCents(cur));
+        try std.testing.expectEqual(cur == .eur, metrics.policyPresent(cur));
+    }
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
+    try expectPolicyRecord(&sup, 1, c_abi.tkaudit.POLICY_ALLOW, 2, "policy_update.create", "");
+    try expectPolicyRecord(&sup, 6, c_abi.tkaudit.POLICY_ALLOW, 3, "policy_update.update", "");
+    try expectPolicyRecord(&sup, 8, c_abi.tkaudit.POLICY_ALLOW, 4, "policy_update.delete", "");
+    const scratch = try auditScratch(&sup);
+    const want = [_]struct { idx: usize, outcome: u8 }{
+        .{ .idx = 2, .outcome = c_abi.tkaudit.POLICY_ALLOW },
+        .{ .idx = 3, .outcome = c_abi.tkaudit.POLICY_ALLOW },
+        .{ .idx = 4, .outcome = c_abi.tkaudit.POLICY_DENY },
+        .{ .idx = 5, .outcome = c_abi.tkaudit.POLICY_DENY },
+        .{ .idx = 7, .outcome = c_abi.tkaudit.POLICY_DENY },
+        .{ .idx = 9, .outcome = c_abi.tkaudit.POLICY_DENY },
+        .{ .idx = 10, .outcome = c_abi.tkaudit.POLICY_ALLOW },
+        .{ .idx = 11, .outcome = c_abi.tkaudit.POLICY_MALFORMED_DROP },
+    };
+    for (want) |w| try std.testing.expectEqual(w.outcome, c_abi.tkaudit.recordOutcome(scratch, w.idx));
 }

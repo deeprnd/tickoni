@@ -44,8 +44,9 @@ const event_sig: u64 = 0; // TK_LINK_SIG_EVENT
 const source_tkgate: u8 = 1; // TK_EVENT_SOURCE_TKGATE
 const kind_payment: u8 = 1; // TK_EVENT_KIND_PAYMENT
 const kind_agent_request: u8 = 2; // TK_EVENT_KIND_AGENT_REQUEST
-const event_wire_version: u16 = 1; // TK_EVENT_WIRE_VERSION
+const event_wire_version = c_abi.tkgate.event_wire_version;
 const tkpoly = c_abi.tkpoly;
+pub const Currency = c_abi.currency.Currency;
 
 comptime {
     // The local names above are the C header's (shim/tk_event_wire.h).
@@ -73,7 +74,7 @@ pub fn paymentEvent(cfg: tiles.PaymentPipelineConfig, offset: u64) TkEvent {
     var ev = envelope(kind_payment, offset, raw.idempotency_key);
     ev.body.payment.amount_cents = raw.amount_cents;
     ev.body.payment.account_id = raw.account_id;
-    ev.body.payment.currency = raw.currency;
+    ev.body.payment.currency = raw.currency.wire();
     ev.body.payment.malformed = @intFromBool(raw.malformed);
     return ev;
 }
@@ -93,6 +94,8 @@ pub const PolicyRequest = struct {
     actor_role: u8 = tkpoly.role_admin,
     /// create/update: the new limit (> 0); delete: 0.
     limit_cents: i64 = 0,
+    /// The currency whose limit this changes.
+    currency: Currency = .usd,
     /// Distinct per request: tkdedu drops a repeated (key, hash) pair.
     idempotency_key: u64 = policy_key_base,
 };
@@ -109,7 +112,7 @@ pub fn policyUpdateEvent(req: PolicyRequest, offset: u64) TkEvent {
     var ev = envelope(tkpoly.kind_policy_update, offset, req.idempotency_key);
     ev.body.policy_update.op = req.op;
     ev.body.policy_update.actor_role = req.actor_role;
-    ev.body.policy_update.currency = .{ 'U', 'S', 'D' };
+    ev.body.policy_update.currency = req.currency.wire();
     ev.body.policy_update.limit_cents = req.limit_cents;
     return ev;
 }
