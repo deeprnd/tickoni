@@ -10,7 +10,9 @@
 
      tkings, tknorm, tkdedu, tkpoly, tkaudt        (the spine)
      tkgate, tkcase, tkdisp, tkagnt, tkmodl        (the runtime tiles)  ->  tkdiag
-         one fragment per processed event, over a dedicated UNRELIABLE link
+         one fragment per processed event (tkdisp and tkagnt, whose counters
+         also move between events: one per change of the counters they
+         report, see stem_diag.h), over a dedicated UNRELIABLE link
          (depth TK_DIAG_LINK_DEPTH, MTU TK_DIAG_LINK_MTU).  A producer never
          waits for tkdiag; tkdiag keeps only the latest fragment per input.
 

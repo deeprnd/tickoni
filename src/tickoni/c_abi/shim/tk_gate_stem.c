@@ -109,7 +109,6 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
     } else {
         TkEvent * ev = &ctx->stage;
         if( tk_event_trace_id_is_zero( ev->trace_id ) ) tkgate_trace_id_generate( ctx->rng, ev->trace_id );
-        FD_LOG_DEBUG(( "tkgate: after_frag published" ));
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->published++;
     }

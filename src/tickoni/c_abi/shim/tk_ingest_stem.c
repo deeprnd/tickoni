@@ -112,7 +112,6 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
             ev->body.policy_update.applied_version = 0U;
         }
 
-        FD_LOG_DEBUG(( "tkings: after_frag published source=%lu offset=%lu", (ulong)ev->source, ev->source_offset ));
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->produced++;
     }

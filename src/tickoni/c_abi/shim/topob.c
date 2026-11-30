@@ -300,9 +300,7 @@ tk_topob_new( void * mem, char const * app_name ) {
 
 ulong
 tk_topob_wksp( void * topo, char const * name ) {
-  fprintf(stderr, "[c-shim] tk_topob_wksp: topo=%p name=%s\n", topo, name ? name : "(NULL)");
   fd_topo_wksp_t * wksp = fd_topob_wksp( (fd_topo_t *)topo, name );
-  fprintf(stderr, "[c-shim] tk_topob_wksp: ok wksp=%p id=%lu\n", wksp, wksp->id);
   return wksp->id;
 }
 
@@ -799,25 +797,26 @@ tk_topo_tile_set_metric_port( void * topo, ulong tile_id, ushort port ) {
   ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = FD_IP4_ADDR( 127, 0, 0, 1 );
 }
 
-/* Debug: print workspace-to-object mapping.
-   Called from topo_build.zig before topob_finish to diagnose
-   "no object found for workspace" errors. */
+/* Logs the workspace-to-object mapping, to diagnose "no object found for
+   workspace" errors; an empty workspace, which topob_finish will refuse, is a
+   WARNING.  topo_build.zig calls this only when its logger is at debug level:
+   a tile child builds its topology before fd_boot, when fd_log would print
+   even FD_LOG_DEBUG, so the gate is the caller's and the lines are NOTICE. */
 void
 tk_topob_debug_wksp_objs_internal( void * topo ) {
   fd_topo_t * t = (fd_topo_t *)topo;
-  fprintf(stderr, "\n[topo_build debug] wksp_cnt=%lu obj_cnt=%lu tile_cnt=%lu link_cnt=%lu\n",
-          t->wksp_cnt, t->obj_cnt, t->tile_cnt, t->link_cnt);
+  FD_LOG_NOTICE(( "topo: wksp_cnt=%lu obj_cnt=%lu tile_cnt=%lu link_cnt=%lu",
+                 t->wksp_cnt, t->obj_cnt, t->tile_cnt, t->link_cnt ));
   for( ulong w=0UL; w<t->wksp_cnt; w++ ) {
     ulong obj_cnt = 0UL;
     for( ulong o=0UL; o<t->obj_cnt; o++ )
       if( t->objs[ o ].wksp_id==w ) obj_cnt++;
-    fprintf(stderr, "  wksp[%lu] '%s' => %lu objects", w, t->workspaces[ w ].name, obj_cnt);
-    if( obj_cnt==0UL )
-      fprintf(stderr, " *** EMPTY! ***");
-    fprintf(stderr, "\n");
+    if( FD_UNLIKELY( obj_cnt==0UL ) )
+      FD_LOG_WARNING(( "topo: wksp[%lu] '%s' has no objects", w, t->workspaces[ w ].name ));
+    FD_LOG_NOTICE(( "topo: wksp[%lu] '%s' => %lu objects", w, t->workspaces[ w ].name, obj_cnt ));
     for( ulong o=0UL; o<t->obj_cnt; o++ ) {
       if( t->objs[ o ].wksp_id==w )
-        fprintf(stderr, "    obj[%lu] '%s' (wksp_id=%lu)\n", o, t->objs[ o ].name, t->objs[ o ].wksp_id);
+        FD_LOG_NOTICE(( "topo:   obj[%lu] '%s' (wksp_id=%lu)", o, t->objs[ o ].name, t->objs[ o ].wksp_id ));
     }
   }
 }

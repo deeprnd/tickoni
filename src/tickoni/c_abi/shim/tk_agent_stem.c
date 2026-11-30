@@ -852,7 +852,9 @@ tkagnt_after_frag( tkagnt_ctx_t *      ctx,
                    ulong               tsorig,
                    ulong               tspub,
                    fd_stem_context_t * stem ) {
-    (void)in_idx; (void)seq; (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
+    (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
+
+    stk_diag_note_frag( &ctx->diag, in_idx, seq );
 
     if( !ctx->stage_valid )
         return;
@@ -1084,9 +1086,10 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
     stk_publish_counter( ctx->cnc, 2UL, ctx->denied );
     stk_publish_counter( ctx->cnc, 3UL, ctx->tokens );
     stk_publish_counter( ctx->cnc, 4UL, ctx->embeddings );
-    /* Unreliable diagnostic link: draws no credit, STEM_BURST is unaffected. */
-    stk_diag_publish( &ctx->diag, stem, ctx->req_in, 0UL, ctx->dispatched + ctx->denied,
-                      ctx->mismatched + ctx->transport_dropped, 0UL );
+    /* Unreliable diagnostic link: draws no credit, STEM_BURST is unaffected.
+       This runs on every loop iteration, so it publishes only on a change. */
+    stk_diag_publish_changed( &ctx->diag, stem, ctx->dispatched + ctx->denied,
+                              ctx->mismatched + ctx->transport_dropped, 0UL );
 
     /* Shutdown.  Set only after the last publication above, so the stem
        cannot stop with an accepted run still owed a terminal result. */

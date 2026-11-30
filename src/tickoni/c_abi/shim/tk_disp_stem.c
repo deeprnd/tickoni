@@ -304,7 +304,9 @@ tkdisp_after_frag( tkdisp_ctx_t *      ctx,
                    ulong               tsorig,
                    ulong               tspub,
                    fd_stem_context_t * stem ) {
-    (void)in_idx; (void)seq; (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
+    (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
+
+    stk_diag_note_frag( &ctx->diag, in_idx, seq );
 
     if( !ctx->stage_valid ) {
         if( ctx->stage_reject ) ctx->rejected += 1UL;
@@ -385,13 +387,10 @@ tkdisp_after_credit( tkdisp_ctx_t *      ctx,
         ctx->input_exhausted = 1;
         *charge_busy = 1;
     }
-    if( FD_LIKELY( !budget || !ctx->queue_cnt || ctx->inflight_cnt >= TKDISP_MAX_INFLIGHT ) ) {
-        FD_LOG_DEBUG(( "tkdisp: after_credit scheduled=%lu answered=%lu queue_left=%lu",
-                       ctx->scheduled, ctx->answered, ctx->queue_cnt ));
-    }
     stk_publish_counter( ctx->cnc, 0UL, ctx->scheduled );
-    /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
-    stk_diag_publish( &ctx->diag, stem, ctx->event_in, 0UL, ctx->events_seen, ctx->rejected, 0UL );
+    /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1.  This
+       runs on every loop iteration, so it publishes only on a change. */
+    stk_diag_publish_changed( &ctx->diag, stem, ctx->events_seen, ctx->rejected, 0UL );
 }
 
 static void

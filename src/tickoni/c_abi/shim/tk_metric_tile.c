@@ -53,10 +53,7 @@
    a fd_topo_tile_t pointer as required by the callback signature. */
 static ulong
 tk_metric_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_footprint_tile ENTER" ));
-  ulong result = scratch_footprint( tile );
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_footprint_tile EXIT %lu", result ));
-  return result;
+  return scratch_footprint( tile );
 }
 
 /* No-argument wrapper — delegates to TK_METRIC_RUN.scratch_footprint
@@ -64,10 +61,7 @@ tk_metric_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
    fd_metric_tile.c only reads tile->uses_obj_cnt. */
 ulong
 tk_metric_scratch_footprint( void ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_footprint ENTER" ));
-  ulong result = TK_METRIC_RUN.scratch_footprint( NULL );
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_footprint EXIT %lu", result ));
-  return result;
+  return TK_METRIC_RUN.scratch_footprint( NULL );
 }
 
 /* Liveness hook installed in fd_metric_ctx_t.liveness: heartbeat the CNC and
@@ -81,10 +75,7 @@ tk_metric_liveness( void * cnc ) {
 
 static ulong
 tk_metric_scratch_align( void ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_align ENTER" ));
-  ulong result = scratch_align();
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_scratch_align EXIT %lu", result ));
-  return result;
+  return scratch_align();
 }
 
 /* ---------------------------------------------------------------------
@@ -95,9 +86,7 @@ tk_metric_scratch_align( void ) {
 static void
 tk_metric_privileged_init( fd_topo_t const *      topo,
                            fd_topo_tile_t const * tile ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_privileged_init ENTER tile_id=%lu", tile->id ));
   privileged_init( topo, tile );
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_privileged_init EXIT tile_id=%lu", tile->id ));
 }
 
 /* ---------------------------------------------------------------------
@@ -108,13 +97,11 @@ tk_metric_privileged_init( fd_topo_t const *      topo,
 static void
 tk_metric_unprivileged_init( fd_topo_t const *      topo,
                              fd_topo_tile_t const * tile ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_unprivileged_init ENTER tile_id=%lu tile_obj_id=%lu", tile->id, tile->tile_obj_id ));
   unprivileged_init( topo, tile );
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_unprivileged_init after unprivileged_init tile_id=%lu", tile->id ));
 
   /* Write boot_ts to CNC app-region immediately so the supervisor can
      read it without timing issues. Index 2 = metric_boot_timestamp
-     (indices 0,1 are metric_snapshots and metric_backpressure_waits). */
+     (index 0 is metric_snapshots; index 1 is unused). */
   void * scratch = (void *)fd_topo_obj_laddr( topo, tile->tile_obj_id );
   fd_metric_ctx_t * ctx = (fd_metric_ctx_t *)scratch;
   ulong cnc_obj_id = tk_topo_find_tile_obj( (fd_topo_t *)topo, tile->id, "cnc" );
@@ -122,7 +109,6 @@ tk_metric_unprivileged_init( fd_topo_t const *      topo,
     void * cnc_laddr = fd_topo_obj_laddr( (fd_topo_t *)topo, cnc_obj_id );
     ctx->cnc = cnc_laddr;
     ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2] = (ulong)ctx->boot_ts;
-    ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[3] = 0xCAFEBABE;
   }
 }
 
@@ -140,16 +126,12 @@ tk_metric_unprivileged_init( fd_topo_t const *      topo,
 static void
 tk_metric_run( fd_topo_t *      topo,
                fd_topo_tile_t * tile ) {
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_run ENTER tile_id=%lu tile_obj_id=%lu", tile->id, tile->tile_obj_id ));
+  FD_LOG_DEBUG(( "metric: run entry tile=%s:%lu", tile->name, tile->id ));
 
   /* ctx is the first object allocated from scratch. We set ctx->cnc before
      entering the metric stem so its shutdown callback can detect HALT. */
   void * scratch = fd_topo_obj_laddr( topo, tile->tile_obj_id );
   fd_metric_ctx_t * ctx = (fd_metric_ctx_t *)scratch;
-
-  /* DIAG: log that we reached tk_metric_run */
-  FD_LOG_NOTICE(( "tk_metric_run: entering, tile_id=%lu tile_obj_id=%lu boot_ts=%lld",
-                  tile->id, tile->tile_obj_id, (long long)ctx->boot_ts ));
 
   /* Find the CNC object for this tile and set ctx->cnc so
      STEM_CALLBACK_SHOULD_SHUTDOWN can detect HALT. */
@@ -162,19 +144,13 @@ tk_metric_run( fd_topo_t *      topo,
     /* Write boot_ts to the CNC app-region so the supervisor can read it
        across the process boundary without needing to inspect scratch.
        Index 2 is reserved for metric_boot_timestamp (indices 0,1 are
-       metric_snapshots and metric_backpressure_waits per tile_registry).
+       metric_snapshots and unused, per tile_registry).
        This is the diagnostic hook for "boot_timestamp is a valid large
        positive value" — if the supervisor reads 0, unprivileged_init
        never ran (tile crashed in privileged_init), and HTTP never
        started. If the supervisor reads a valid timestamp but HTTP fails,
        the problem is isolated to the HTTP subsystem. */
-    ulong app_laddr = (ulong)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr);
-    FD_LOG_NOTICE(( "tk_metric_run: writing boot_ts=%lld to cnc_app_laddr=%lu obj_id=%lu",
-                    (long long)ctx->boot_ts, app_laddr, cnc_obj_id ));
     ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2] = (ulong)ctx->boot_ts;
-    /* Verify write */
-    ulong verify = ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2];
-    FD_LOG_NOTICE(( "tk_metric_run: verify write boot_ts=%lu", (ulong)verify ));
   } else {
     /* Fail closed, as every other stem tile: without its CNC the tile can
        neither see HALT nor report liveness, so it could only be killed. */
@@ -192,7 +168,7 @@ tk_metric_run( fd_topo_t *      topo,
      before calling run(), then checks it after — crash if still 0. */
   tile->allow_shutdown = 1;
 
-  FD_LOG_NOTICE(( "tk_metric_tile: tk_metric_run EXIT tile_id=%lu", tile->id ));
+  FD_LOG_DEBUG(( "metric: run exit tile=%s:%lu", tile->name, tile->id ));
 }
 
 /* ---------------------------------------------------------------------

@@ -741,9 +741,6 @@ tkmodl_after_credit( tkmodl_ctx_t *      ctx,
            being sent, so the transmit buffer is never reused under it. */
         *opt_poll_in = 0;
         if( tkmodl_emit( ctx, stem, TKMODL_STEM_BURST_FRAGS )>0UL ) *charge_busy = 1;
-    } else {
-        FD_LOG_DEBUG(( "tkmodl: after_credit no tx_active processed=%lu allowed=%lu denied=%lu dropped=%lu",
-                       ctx->processed, ctx->allowed, ctx->denied, ctx->dropped ));
     }
 }
 
