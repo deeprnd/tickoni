@@ -24,13 +24,40 @@ pub const include_dirs = [_][]const u8{
 const tile_libs = [_]FdLib{ .fd_tango, .fd_util, .fd_disco, .fd_ballet };
 
 pub const tests = [_]CUnitTest{
-    // tkpoly DURING_FRAG (P5.2 — staging validation): size validation, chunk
-    // bounds, and the invariant that invalid transport changes no
-    // counters/state.
+    // tkpoly DURING_FRAG (P5.2 staging, SEC-21 drop verdicts): compiles the
+    // real tile source and drives tkpoly_during_frag / tkpoly_after_frag:
+    // chunk bounds, staging, and every refused fragment counted once in
+    // transport_dropped with no other state change. Reuses the tkmodl stub
+    // for the topology and liveness symbols the tile references.
     .{
         .name = "test-tkpoly-during-frag",
-        .sources = &.{"src/tickoni/test/unit/test_tkpoly_during_frag.c"},
-        .fd_libs = &.{ .fd_tango, .fd_util },
+        .sources = &.{
+            "src/tickoni/test/unit/test_tkpoly_during_frag.c",
+            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
+        },
+        .fd_libs = &tile_libs,
+    },
+    // tknorm DURING_FRAG (SEC-21): drives the real tknorm_during_frag /
+    // tknorm_after_frag: every refused fragment is counted once in
+    // transport_dropped, never published, never counted invalid.
+    .{
+        .name = "test-tknorm-during-frag",
+        .sources = &.{
+            "src/tickoni/test/unit/test_tknorm_during_frag.c",
+            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
+        },
+        .fd_libs = &tile_libs,
+    },
+    // tkdedu DURING_FRAG (SEC-21): drives the real tkdedu_during_frag /
+    // tkdedu_after_frag: every refused fragment is counted once in
+    // transport_dropped, never remembered or published.
+    .{
+        .name = "test-tkdedu-during-frag",
+        .sources = &.{
+            "src/tickoni/test/unit/test_tkdedu_during_frag.c",
+            "src/tickoni/test/unit/test_tkmodl_during_frag_stub.c",
+        },
+        .fd_libs = &tile_libs,
     },
     // tkmodl DURING_FRAG: compiles the real tile source into the test and
     // drives the real tkmodl_during_frag / tkmodl_after_frag: staging, bounds,

@@ -124,7 +124,7 @@ pub fn addPlainTestRun(
 /// 48+ test binaries chain their stdout/stderr — the buffer fills and
 /// blocks the writer before the reader can drain it.
 /// Most test binaries one chained series (and so one lane) can hold.
-pub const max_test_run_series: usize = 72;
+pub const max_test_run_series: usize = 80;
 
 pub fn addPlainTestRunSeries(
     b: *std.Build,
