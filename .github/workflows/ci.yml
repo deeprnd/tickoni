@@ -174,9 +174,9 @@ jobs:
       - name: Project Tests aggregated
         run: echo "done"
 
-  # ── SECURITY / DEEP: 4 parallel sub-checks (sanitize, seccomp, proof, engine) ──
-  security-deep-sanitize:
-    name: Security / Deep — sanitize
+  # ── SECURITY / DEEP: parallel sub-checks (sanitize-fd, sanitize-tk, seccomp, proof, engine, sanitize-qt) ──
+  security-deep-sanitize-fd:
+    name: Security / Deep — sanitize-fd
     needs: [plan, project-build, project-tests]
     if: >-
       always() &&
@@ -185,7 +185,19 @@ jobs:
       needs.project-tests.result == 'success'
     uses: ./.github/workflows/_ci-security-deep.yml
     with:
-      check: sanitize
+      check: sanitize-fd
+
+  security-deep-sanitize-tk:
+    name: Security / Deep — sanitize-tk
+    needs: [plan, project-build, project-tests]
+    if: >-
+      always() &&
+      needs.plan.outputs.core == 'true' &&
+      needs.project-build.result == 'success' &&
+      needs.project-tests.result == 'success'
+    uses: ./.github/workflows/_ci-security-deep.yml
+    with:
+      check: sanitize-tk
 
   security-deep-seccomp:
     name: Security / Deep — seccomp
@@ -241,14 +253,16 @@ jobs:
     name: Project Security
     needs:
       [plan, security-secrets,
-       security-deep-sanitize, security-deep-seccomp,
+       security-deep-sanitize-fd, security-deep-sanitize-tk,
+       security-deep-seccomp,
        security-deep-proof, security-deep-engine,
        security-deep-sanitize-qt]
     if: >-
       always() &&
       needs.plan.outputs.core == 'true' &&
       needs.security-secrets.result == 'success' &&
-      needs.security-deep-sanitize.result == 'success' &&
+      needs.security-deep-sanitize-fd.result == 'success' &&
+      needs.security-deep-sanitize-tk.result == 'success' &&
       needs.security-deep-seccomp.result == 'success' &&
       needs.security-deep-proof.result == 'success' &&
       needs.security-deep-engine.result == 'success' &&

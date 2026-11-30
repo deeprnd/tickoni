@@ -34,10 +34,10 @@ Usage: bash contrib/security/security.sh <command>
 
 Commands:
   # Firedancer (clang + ASan/UBSan)
-  sanitize-check-fd   Build fd with Clang ASan + UBSan
+  sanitize-check-fd   Build and run fd unit tests with Clang ASan + UBSan
 
   # Tickoni (gcc + Zig ReleaseSafe)
-  sanitize-check-tk   Build tk with ReleaseSafe (Zig built-in safety checks)
+  sanitize-check-tk   tk unit tests in ReleaseSafe; tk C unit tests with Clang ASan + UBSan
 
   # Qt terminal (cmake + clang + Qt6)
   sanitize-check-qt   Build Qt terminal with Clang ASan + UBSan via CMake
@@ -50,8 +50,8 @@ Commands:
   gitleaks-check-tk   Secret scanning on tk source tree
   seccomp-check-fd    Verify seccomp policies for fd tiles
   proof-check-fd      CBMC proof checks on C source
-  sanitize-check-fd   Build fd with Clang ASan + UBSan
-  sanitize-check-tk   Build tk with ReleaseSafe (Zig built-in safety checks)
+  sanitize-check-fd   Build and run fd unit tests with Clang ASan + UBSan
+  sanitize-check-tk   tk unit tests in ReleaseSafe; tk C unit tests with Clang ASan + UBSan
 
   # Qt checks
   gitleaks-check-qt   Secret scanning on Qt terminal source tree
@@ -108,17 +108,43 @@ cmd_proof_check_fd() {
   run_step "proof checks" "${MAKE_RUNNER[@]}" proof
 }
 
-cmd_sanitize_check_fd() {
+# Firedancer libraries and unit tests built with clang ASan+UBSan. The fd
+# check runs Firedancer's own unit tests against them; the tk check links
+# Tickoni's C unit tests against the same libraries.
+fd_asan_builddir="clang-asan-ubsan"
+fd_asan_extras="asan ubsan blst zstd lz4"
+
+# Sanitizer reports are only readable with a symbolizer. Ubuntu's llvm-18
+# installs it as llvm-symbolizer-18, which the runtimes do not search for.
+export_symbolizer() {
+  local sym
+  sym="$(command -v llvm-symbolizer-18 || command -v llvm-symbolizer || true)"
+  if [ -n "$sym" ]; then
+    export ASAN_SYMBOLIZER_PATH="$sym" UBSAN_SYMBOLIZER_PATH="$sym"
+  fi
+}
+
+require_clang_sanitizers() {
   if ! command -v clang >/dev/null 2>&1; then
-    echo "sanitize-check-fd requires clang on PATH" >&2
+    echo "$1 requires clang on PATH" >&2
     return 1
   fi
+  if [ ! -f "$(clang -print-resource-dir)/lib/linux/libclang_rt.asan-$(uname -m).a" ]; then
+    echo "$1 requires clang's sanitizer runtime (libclang-rt-18-dev); run 'just setup-build-linux-x86-gcc'" >&2
+    return 1
+  fi
+}
+
+cmd_sanitize_check_fd() {
+  require_clang_sanitizers sanitize-check-fd
+  export_symbolizer
 
   # Use the shared FD builder so the Makefile path, Tickoni machine profile,
-  # source scope, extras, and unit-test target stay in one place.
+  # source scope, extras, and unit-test target stay in one place. It builds
+  # Firedancer's unit tests with the sanitizers and runs them.
   run_step "clang asan+ubsan unit-test" \
     python3 contrib/build/orchestrator.py --ldflags="-Wl,-z,shstk" --jobs "$make_jobs" \
-    build-fd clang-asan-ubsan test clang "asan ubsan blst zstd lz4"
+    build-fd "$fd_asan_builddir" test clang "$fd_asan_extras" --run-unit-tests
 }
 
 cmd_sanitize_check_tk() {
@@ -127,13 +153,23 @@ cmd_sanitize_check_tk() {
   # fd_disco, fd_waltz) plus their third-party deps, then writes the
   # Windows Zig link-manifest files into the same lib dir.
   run_step "build fd-tickoni-fd libs" \
-    python3 contrib/build/orchestrator.py --jobs "$make_jobs" build-fd fd-tickoni-fd test gcc "lz4 blst zstd nanopb"
+    python3 contrib/build/orchestrator.py --jobs "$make_jobs" build-fd fd-tickoni-fd test gcc "lz4 blst zstd"
   # Route zig local cache to build/.zig-cache (defined in just/common.just)
   local _cache_dir
   _cache_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/build/.zig-cache"
   run_step "zig sanitize" \
     export ZIG_VERSION=$(zig version)
-    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib test-unit-tk
+    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib -Doptimize=ReleaseSafe test-unit-tk
+
+  # Tickoni's C unit tests under clang ASan+UBSan (Zig ships no ASan
+  # runtime), against the Firedancer libraries built the same way.
+  require_clang_sanitizers sanitize-check-tk
+  export_symbolizer
+  run_step "build fd clang-asan-ubsan libs" \
+    python3 contrib/build/orchestrator.py --jobs "$make_jobs" \
+    build-fd "$fd_asan_builddir" test clang "$fd_asan_extras"
+  run_step "tk c asan+ubsan unit-test" \
+    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib -Dfd-asan-lib-dir="build/$fd_asan_builddir/lib" test-unit-tk-c-asan
 }
 
 # ── Qt Security Checks ────────────────────────────────────────────────────────

@@ -19,7 +19,7 @@ Tickoni repository.
 
 <p align="center">
   <!-- badge:unit:start -->
-  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-failing-red?style=flat-square" />
+  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-passing-brightgreen?style=flat-square" />
   <!-- badge:unit:end -->
 
   <!-- badge:integration:start -->
@@ -41,7 +41,7 @@ Tickoni repository.
   <!-- badge:cov-fd:end -->
 
   <!-- badge:cov-tk:start -->
-  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-45.4%25-red?style=flat-square" />
+  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-45.3%25-red?style=flat-square" />
   <!-- badge:cov-tk:end -->
 </p>
 
@@ -203,7 +203,7 @@ reference for which commands exist and which are stubbed.
 | `test-integration-tk-windows-x86` | Tickoni integration — Windows x86 | Windows x86 | Active |
 | `test-integration-tk-infra` | Infra lane: `-tile`, then `-process`, sequentially (never concurrent: both spawn tile processes that share ports and workspaces) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-tk-infra-tile` | Per-tile files: metric, tkagnt, tkgate, tkaudt, tkdedu, tkdiag, tkings, tkmodl, tknorm, tkpoly | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
-| `test-integration-tk-infra-process` | Process, topology, link-bound, minimal-setup, stem-heartbeat and workspace exclusive-create files, plus the mock-server and model-HTTP series | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
+| `test-integration-tk-infra-process` | Process, topology, link-bound, minimal-setup, stem-heartbeat, allocation-guard and workspace exclusive-create files, plus the mock-server and model-HTTP series | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-tk-domain` | Domain lane: investment policy, allowed/blocked trades, replay | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-cli` | CLI integration (spawn tickoni binary) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-cli-linux-arm` | CLI integration — Linux ARM | Linux ARM | Active |
@@ -654,6 +654,19 @@ elsewhere in the test tree and so run under `just test-unit-tk` instead, even
 where they substitute external systems the same way integration tests do —
 the directory, not the mocking style, decides the lane.
 
+On Linux (glibc), every tile child that a `-Dtest=true` `tickoni-supervisor`
+spawns, in this lane and in the system lane, runs under the SEC-20
+post-initialization allocation guard (`src/app/tickoni/alloc_guard.zig`,
+`src/tickoni/test/alloc_guard/tk_alloc_guard.c`). From the end of tile
+initialization until the run loop returns, any libc heap call (C, Firedancer
+C, C++, libc itself), page mapping (`mmap`/`munmap`/`mremap`, which every Zig
+page-backed allocator reaches), or use of the Zig allocator handed to the tile
+aborts that tile, and the test that spawned it fails with the tile reported
+crashed by `SIGABRT`. The guard writes `tk_alloc_guard: post-init <call>` to
+the tile's stderr (visible with `--verbose`). `test_process_alloc_guard.zig`
+proves each of the three layers fires. macOS and Windows test builds run
+without the guard.
+
 `just test-integration-all` composes this lane with the current Tickoni
 integration wiring so the aggregate command shape stays stable as coverage
 grows.
@@ -736,8 +749,12 @@ Preferred validation commands in order:
   Current placeholder components are documented in [Security](./security.md).
 - `just security-proof-check-all` runs proof-related checks for the lanes that
   currently expose them.
-- `just security-sanitize-check-all` runs sanitizer-oriented checks, including
-  Tickoni `ReleaseSafe` Zig tests and the Firedancer sanitizer path.
+- `just security-sanitize-check-all` runs sanitizer-oriented checks: Firedancer
+  unit tests built and run with Clang ASan+UBSan, Tickoni `ReleaseSafe` Zig unit
+  tests, and the Tickoni C unit tests built and run with Clang ASan+UBSan
+  (`zig build -Dtest=true -Dfd-asan-lib-dir=build/clang-asan-ubsan/lib
+  test-unit-tk-c-asan`, Linux; the C tests are listed once, in
+  `build-lib/lanes/c_unit_tests.zig`, for this step and `test-unit-tk`).
 - `just security-check-all` runs the full repository security bundle:
   engine, CodeQL, gitleaks, seccomp, proof, and sanitizer checks.
 - `just test-unit-tk` runs Tickoni Zig harness unit tests.

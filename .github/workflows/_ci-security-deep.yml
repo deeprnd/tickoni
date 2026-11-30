@@ -34,6 +34,18 @@ jobs:
           git fetch origin main
           git branch --force main origin/main
 
+      # Fail closed: an unknown check would otherwise match no step below and
+      # the job would pass without running anything.
+      - name: Validate check input
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$CHECK" in
+            sanitize-fd|sanitize-tk|sanitize-qt|seccomp|proof|engine) ;;
+            *) echo "unknown security-deep check: '$CHECK'" >&2; exit 1 ;;
+          esac
+
       - name: Install just
         uses: taiki-e/install-action@just
 

@@ -238,8 +238,14 @@ review; a slow path is not an implicit exception.
   and scratch buffers. Run the applicable sanitizer and safety-check recipes
   listed below and in the next section. Sanitizers and allocation guards
   detect different classes of defects; neither alone proves memory safety.
-- Allocation-free tests and enforcement are requirements, not a claim that a
-  dedicated post-initialization allocation checker already exists in CI.
+- On Linux (glibc) test builds, the post-initialization allocation guard
+  enforces this for every tile child: from the end of tile initialization
+  until the run loop returns, any libc heap call, page mapping, or use of the
+  Zig allocator handed to the tile aborts the tile, so every integration and
+  system test fails on a violation (see
+  [Testing](testing-tickoni.md), Integration Layer). macOS, Windows, and the
+  supervisor parent process have no such checker yet; there the requirement
+  still rests on review.
 
 ### C/Zig Memory And Stack Safety
 
@@ -271,7 +277,8 @@ Best practices:
   explicitly depth-bounded; unbounded recursion on attacker-controlled nesting
   is a stack-exhaustion vector, not just a style issue.
 - Run and keep passing `security-sanitize-check-fd` (Clang ASan+UBSan) and
-  `security-sanitize-check-tk` (`zig build test -Doptimize=ReleaseSafe`) for
+  `security-sanitize-check-tk` (`zig build -Dtest=true -Doptimize=ReleaseSafe test-unit-tk`,
+  then the Tickoni C unit tests under Clang ASan+UBSan) for
   any change that touches parsing, codecs, the C ABI membrane, or pointer
   arithmetic; treat a sanitizer or safety-check crash as a real bug to fix,
   never noise to route around.
@@ -404,8 +411,15 @@ Sanitizers:
   Zig code depends on, then builds and tests the Firedancer-derived code with
   Clang ASan + UBSan (invoked via `contrib/build/orchestrator.py`)
 - `security-sanitize-check-tk` builds the Firedancer C libraries, then runs
-  `zig build -Dtest=true compile-tk -Doptimize=ReleaseSafe` to exercise Zig
-  built-in safety checks (bounds, overflow, alignment) on Tickoni-owned Zig code
+  `zig build -Dtest=true -Doptimize=ReleaseSafe test-unit-tk` to exercise Zig
+  built-in safety checks (bounds, overflow, alignment) on Tickoni-owned Zig code.
+  It then builds the Firedancer libraries with Clang ASan + UBSan and runs
+  `zig build -Dtest=true test-unit-tk-c-asan`, which compiles every Tickoni C
+  unit test (`build-lib/lanes/c_unit_tests.zig`, the same table `test-unit-tk`
+  builds) with system clang and those sanitizers, and runs them with leak
+  detection on. Zig ships no ASan runtime, so this needs clang's compiler-rt
+  (`libclang-rt-18-dev`, installed by `just setup-build-linux-x86-gcc`).
+  Linux only.
 - `security-sanitize-check-qt` builds the Qt terminal with Clang ASan + UBSan
   via CMake
 - `security-sanitize-check-all` runs all three
