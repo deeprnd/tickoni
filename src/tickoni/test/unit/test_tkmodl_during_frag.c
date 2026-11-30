@@ -10,11 +10,14 @@
    1. A multipart fragment in range is staged verbatim, with its SOM/EOM bits,
       and nothing else changes (no counter, no progress, no output cursor, no
       reassembly state).  Both chunk bounds are inclusive.
-   2. DURING_FRAG clears stage_valid FIRST: an invalid fragment following a
-      valid, never-committed one (the abandoned-fragment case) leaves nothing
-      for AFTER_FRAG to feed.
-   3. An empty fragment, one larger than the link MTU, and one below
-      in_chunk0 or above in_wmark are each rejected with no state change.
+   2. DURING_FRAG overwrites the stage FIRST: an invalid fragment following a
+      valid, never-committed one (the abandoned-fragment case) stages a drop,
+      so AFTER_FRAG feeds nothing and counts one drop.
+   3. An empty fragment, one larger than the link MTU, one below in_chunk0 or
+      above in_wmark, one with an unknown sig and a malformed run-end are each
+      staged as a drop with no state change in DURING_FRAG; AFTER_FRAG counts
+      each exactly once in `dropped` and feeds nothing to the reassembler,
+      even with a message in progress (SEC-21: no silent drop).
    4. AFTER_FRAG with nothing staged feeds nothing (and never touches the stem,
       so a NULL stem is safe here).
    5. A staged fragment reaches the reassembler in AFTER_FRAG: the first
@@ -98,7 +101,7 @@ test_valid_is_staged( void ) {
     snapshot_t s = snap( &ctx );
 
     frag( &ctx, IN_CHUNK0, g_frag_sz, 1, 0 );
-    CHECK( ctx.stage_valid==1, "valid fragment must be staged" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "valid fragment must be staged" );
     CHECK( ctx.stage_sz==g_frag_sz && ctx.stage_som==1 && ctx.stage_eom==0, "staged size and boundary bits" );
     CHECK( memcmp( ctx.stage, g_buf+IN_CHUNK0*CHUNK_BYTES, g_frag_sz )==0, "the staged copy must be the fragment" );
     CHECK( unchanged( &ctx, &s ), "staging must not touch counters/progress/outputs/reassembly" );
@@ -107,27 +110,45 @@ test_valid_is_staged( void ) {
     place_first_fragment( IN_WMARK );
     ctx.stage_valid = 0;
     frag( &ctx, IN_WMARK, g_frag_sz, 1, 0 );
-    CHECK( ctx.stage_valid==1, "chunk == in_wmark must be accepted" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "chunk == in_wmark must be accepted" );
 }
 
 static void
 test_invalid_cases( void ) {
-    struct { char const * name; ulong chunk; ulong sz; } cases[] = {
-        { "sz zero",               IN_CHUNK0,     0UL },
-        { "sz over the link MTU",  IN_CHUNK0,     (ulong)TK_MP_LINK_MTU+1UL },
-        { "chunk below in_chunk0", IN_CHUNK0-1UL, 100UL },
-        { "chunk above in_wmark",  IN_WMARK+1UL,  100UL },
+    ulong const end_ctl = fd_frag_meta_ctl( 0UL, 1, 1, 0 );
+    struct { char const * name; ulong sig; ulong chunk; ulong sz; ulong ctl; } cases[] = {
+        { "sz zero",               TK_LINK_SIG_MODEL_REQUEST, IN_CHUNK0,     0UL,                          end_ctl },
+        { "sz over the link MTU",  TK_LINK_SIG_MODEL_REQUEST, IN_CHUNK0,     (ulong)TK_MP_LINK_MTU+1UL,    end_ctl },
+        { "chunk below in_chunk0", TK_LINK_SIG_MODEL_REQUEST, IN_CHUNK0-1UL, 100UL,                        end_ctl },
+        { "chunk above in_wmark",  TK_LINK_SIG_MODEL_REQUEST, IN_WMARK+1UL,  100UL,                        end_ctl },
+        { "unknown sig",           TK_LINK_SIG_MODEL_RESULT,  IN_CHUNK0,     100UL,                        end_ctl },
+        { "run-end of wrong size", TK_LINK_SIG_RUN_END,       IN_CHUNK0,     sizeof(TkRunEndMsg)+1UL,      end_ctl },
+        { "run-end not one frag",  TK_LINK_SIG_RUN_END,       IN_CHUNK0,     sizeof(TkRunEndMsg),          fd_frag_meta_ctl( 0UL, 1, 0, 0 ) },
     };
     for( ulong i=0UL; i<sizeof(cases)/sizeof(cases[0]); i++ ) {
         tkmodl_ctx_t ctx; ctx_init( &ctx );
+        /* A message in progress: a refused fragment must not disturb it. */
         place_first_fragment( IN_CHUNK0 );
+        frag( &ctx, IN_CHUNK0, g_frag_sz, 1, 0 );
+        tkmodl_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+        CHECK( ctx.rx.active==1, "precondition: a message in progress" );
         snapshot_t s = snap( &ctx );
+        tk_mp_rx_t rx_before; memcpy( &rx_before, &ctx.rx, sizeof(rx_before) );
 
-        frag( &ctx, cases[i].chunk, cases[i].sz, 1, 0 );
-        if( ctx.stage_valid!=0 || !unchanged( &ctx, &s ) )
-            fprintf( stderr, "case failed: %s\n", cases[i].name );
-        CHECK( ctx.stage_valid==0, "invalid fragment must not be staged" );
-        CHECK( unchanged( &ctx, &s ), "invalid fragment must change no counter/progress/output state" );
+        tkmodl_during_frag( &ctx, 0UL, 0UL, cases[i].sig, cases[i].chunk, cases[i].sz, cases[i].ctl );
+        if( ctx.stage_valid!=1 || ctx.stage_drop!=1 || !unchanged( &ctx, &s ) )
+            fprintf( stderr, "case failed in DURING_FRAG: %s\n", cases[i].name );
+        CHECK( ctx.stage_valid==1 && ctx.stage_drop==1, "an invalid fragment must be staged as a drop" );
+        CHECK( unchanged( &ctx, &s ), "DURING_FRAG must change no counter/progress/output state" );
+
+        tkmodl_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+        if( ctx.dropped!=s.dropped+1UL ) fprintf( stderr, "case failed in AFTER_FRAG: %s\n", cases[i].name );
+        CHECK( ctx.dropped==s.dropped+1UL, "AFTER_FRAG must count the refused fragment once" );
+        CHECK( ctx.stage_valid==0, "the drop is consumed" );
+        CHECK( !memcmp( &ctx.rx, &rx_before, sizeof(rx_before) ),
+               "a refused fragment must not touch the message in progress" );
+        CHECK( ctx.processed==0UL && ctx.input_exhausted==0 && ctx.tx_active==0,
+               "a refused fragment is not governed, answered or taken as a run-end" );
     }
 }
 
@@ -144,11 +165,13 @@ test_stale_stage_is_cleared_first( void ) {
     CHECK( ctx.stage_valid==1, "precondition: staged" );
 
     frag( &ctx, IN_WMARK+1UL, g_frag_sz, 1, 0 );       /* next fragment is invalid */
-    CHECK( ctx.stage_valid==0, "an invalid fragment must clear a stale staged fragment" );
+    CHECK( ctx.stage_drop==1, "an invalid fragment must replace a stale staged fragment with a drop" );
 
     snapshot_t s = snap( &ctx );
     tkmodl_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
-    CHECK( unchanged( &ctx, &s ), "AFTER_FRAG after an abandoned fragment must feed nothing" );
+    CHECK( ctx.rx.active==s.rx_active && ctx.processed==s.processed && ctx.tx_active==s.tx_active,
+           "AFTER_FRAG after an abandoned fragment must feed nothing" );
+    CHECK( ctx.dropped==s.dropped+1UL, "and counts the invalid fragment that replaced it" );
 }
 
 static void

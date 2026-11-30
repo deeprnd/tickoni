@@ -20,9 +20,11 @@
       state completed, and the shutdown gate set.  A one-event run opens and
       closes on the same event (two audit publishes in one iteration: the
       reason STEM_BURST is 2).  Without an event count the case stays open.
-   5. DURING_FRAG stages only, clears a stale stage first, and rejects a wrong
-      sig, a wrong size and a chunk outside the input's range; AFTER_FRAG with
-      nothing staged publishes and commits nothing.
+   5. DURING_FRAG stages only and overwrites a stale stage first.  A wrong
+      sig, a wrong size and a chunk outside the input's range are each staged
+      as a drop; AFTER_FRAG counts each once in transport_dropped and
+      publishes, attaches and opens nothing (SEC-21: no silent drop).
+      AFTER_FRAG with nothing staged commits nothing.
    6. Two runs draw different case ids (a case id is generated, not derived).
    7. With tkrepl in the topology, every event appended to the capsule also goes
       to tkrepl as forwarded, and the event that closes the case is followed
@@ -270,27 +272,43 @@ test_during_frag_stages_only_and_rejects_bad_fragments( void ) {
     memcpy( g_buf + IN_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
 
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==1, "a well-formed event is staged" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "a well-formed event is staged" );
     CHECK( ctx.consumed==0UL && ctx.scope.state==TK_CASE_STATE_NONE && ctx.capsule_count==0UL &&
            f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "staging commits and publishes nothing" );
 
     /* The abandoned-fragment case: an invalid fragment after a valid,
-       never-committed one leaves nothing to commit. */
+       never-committed one replaces it with a drop, so nothing is committed. */
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_WMARK+1UL, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a chunk above the input range clears the stale stage" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==1, "a chunk above the input range replaces the stale stage with a drop" );
+    CHECK( ctx.transport_dropped==0UL, "DURING_FRAG counts nothing" );
     tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
-    CHECK( ctx.consumed==0UL && f.seqs[0]==0UL && f.seqs[2]==0UL, "AFTER_FRAG with nothing staged commits nothing" );
+    CHECK( ctx.transport_dropped==1UL, "AFTER_FRAG counts the refused fragment" );
+    CHECK( ctx.consumed==0UL && ctx.capsule_count==0UL && ctx.scope.state==TK_CASE_STATE_NONE &&
+           f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "a refused fragment opens, attaches and publishes nothing" );
 
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0-1UL, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a chunk below the input range is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_CASE_AUDIT, IN_CHUNK0, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a fragment that is not an event is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, TK_EVENT_SIZE-1UL, 0UL );
-    CHECK( ctx.stage_valid==0, "a short event is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, 0UL, 0UL );
-    CHECK( ctx.stage_valid==0, "an empty fragment is rejected" );
+    struct { char const * name; ulong sig; ulong chunk; ulong sz; } bad[] = {
+        { "chunk below the input range", TK_LINK_SIG_EVENT,      IN_CHUNK0-1UL, TK_EVENT_SIZE },
+        { "not an event",                TK_LINK_SIG_CASE_AUDIT, IN_CHUNK0,     TK_EVENT_SIZE },
+        { "short event",                 TK_LINK_SIG_EVENT,      IN_CHUNK0,     TK_EVENT_SIZE-1UL },
+        { "empty fragment",              TK_LINK_SIG_EVENT,      IN_CHUNK0,     0UL },
+    };
+    for( ulong i=0UL; i<sizeof(bad)/sizeof(bad[0]); i++ ) {
+        ulong before = ctx.transport_dropped;
+        tkcase_during_frag( &ctx, 0UL, 0UL, bad[i].sig, bad[i].chunk, bad[i].sz, 0UL );
+        if( ctx.stage_drop!=1 ) fprintf( stderr, "not staged as a drop: %s\n", bad[i].name );
+        CHECK( ctx.stage_valid==1 && ctx.stage_drop==1, "a refused fragment is staged as a drop" );
+        tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
+        if( ctx.transport_dropped!=before+1UL ) fprintf( stderr, "not counted: %s\n", bad[i].name );
+        CHECK( ctx.transport_dropped==before+1UL, "each refused fragment is counted once" );
+    }
+    CHECK( ctx.consumed==0UL && ctx.capsule_count==0UL && ctx.forwarded==0UL &&
+           f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "no refused fragment is committed" );
+
+    tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
+    CHECK( ctx.transport_dropped==5UL, "AFTER_FRAG with nothing staged counts nothing" );
+
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_WMARK, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==1, "the input range is inclusive at its watermark" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "the input range is inclusive at its watermark" );
 }
 
 static void
