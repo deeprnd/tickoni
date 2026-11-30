@@ -13,7 +13,6 @@
 /// HTTP client: spawns a Python subprocess that calls urllib.request.
 /// Cross-platform, no POSIX socket code.
 const std = @import("std");
-const builtin = @import("builtin");
 const c_abi = @import("c_abi");
 const runtime = @import("runtime");
 const tile_ids = runtime.tile_ids;
@@ -22,6 +21,7 @@ const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
+const metrics_scrape = @import("metrics_scrape");
 
 /// The harness creates the payment policy ahead of the payments, so the spine
 /// carries one more event than a test's `event_count`.
@@ -29,132 +29,20 @@ const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
 
-const METRICS_HOST = "127.0.0.1";
-const PYTHON = if (builtin.os.tag == .windows) "py" else "python3";
+const METRICS_HOST = metrics_scrape.metrics_host;
 /// Minimum wait after pipeline completion to let the metric tile's HTTP
 /// server finish bootstrap before firing the first HTTP retry.
 const HTTP_READY_MINIMUM_WAIT_MS: u32 = 500;
-const HTTP_READY_MAX_ATTEMPTS: u8 = 20;
-const HTTP_REQUEST_TIMEOUT_MS: u32 = 500;
+const HTTP_READY_MAX_ATTEMPTS = metrics_scrape.http_ready_max_attempts;
+const HTTP_REQUEST_TIMEOUT_MS = metrics_scrape.http_request_timeout_ms;
 
 // ---------------------------------------------------------------------------
-// HTTP client: subprocess + Python script.
+// HTTP client: subprocess + Python script (metrics_scrape.zig).
 // ---------------------------------------------------------------------------
 
-const HttpResponse = struct {
-    status_code: u16,
-    body: []u8,
-};
-
-/// Find the metric_http_get.py script relative to the working directory.
-fn httpScriptPath(allocator: std.mem.Allocator) ![]const u8 {
-    return try std.fs.path.join(allocator, &.{
-        "src", "tickoni", "test", "integration", "metric_http_get.py",
-    });
-}
-
-/// Spawn the Python HTTP client script and return the response.
-fn httpGetProcess(host: []const u8, port: u16, path: []const u8, timeout_ms: u32) anyerror!HttpResponse {
-    const script_path = httpScriptPath(std.testing.allocator) catch unreachable;
-    defer std.testing.allocator.free(script_path);
-
-    const port_str = try std.fmt.allocPrint(std.testing.allocator, "{d}", .{port});
-    const timeout_str = try std.fmt.allocPrint(std.testing.allocator, "{d}", .{timeout_ms});
-    defer std.testing.allocator.free(port_str);
-    defer std.testing.allocator.free(timeout_str);
-
-    const result = std.process.run(std.testing.allocator, std.testing.io, .{
-        .argv = &.{
-            PYTHON,
-            script_path,
-            host,
-            port_str,
-            path,
-            timeout_str,
-        },
-        .stdout_limit = .limited(65536),
-        .timeout = .{ .duration = .{ .raw = .{ .nanoseconds = @as(i96, 10) * std.time.ns_per_s }, .clock = .awake } },
-    }) catch |err| {
-        std.debug.print("\n[metric-http-debug] process error={s} host={s} port={d} path={s}\n", .{ @errorName(err), host, port, path });
-        return err;
-    };
-    defer {
-        std.testing.allocator.free(result.stdout);
-        std.testing.allocator.free(result.stderr);
-    }
-
-    if (result.stdout.len == 0) {
-        std.debug.print("\n[metric-http-debug] empty stdout stderr={s}\n", .{result.stderr});
-        return error.NoOutput;
-    }
-
-    // Parse JSON response
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result.stdout, .{});
-    defer parsed.deinit();
-
-    const obj = switch (parsed.value) {
-        .object => |o| o,
-        else => return error.InvalidJsonFormat,
-    };
-
-    var status_code: u16 = 0;
-    var body_str: ?[]const u8 = null;
-    var has_error: bool = false;
-
-    if (obj.get("status_code")) |sc_val| {
-        switch (sc_val) {
-            .integer => |v| {
-                status_code = @intCast(v);
-            },
-            else => {},
-        }
-    }
-    if (obj.get("body")) |b_val| {
-        switch (b_val) {
-            .string => |s| {
-                body_str = s;
-            },
-            else => {},
-        }
-    }
-    if (obj.get("error")) |e_val| {
-        switch (e_val) {
-            .string => |s| {
-                if (s.len > 0) has_error = true;
-            },
-            .integer => |v| {
-                if (v != 0) has_error = true;
-            },
-            else => {},
-        }
-    }
-
-    if (has_error) {
-        std.debug.print("\n[metric-http-debug] response stdout={s}\n", .{result.stdout});
-        return error.HttpRequestFailed;
-    }
-    if (body_str == null) {
-        return error.NoBody;
-    }
-
-    return HttpResponse{
-        .status_code = status_code,
-        .body = try std.testing.allocator.dupe(u8, body_str.?),
-    };
-}
-
-/// Retry httpGetProcess with bounded attempts.
-fn httpGetWithRetry(host: []const u8, port: u16, path: []const u8, max_attempts: u8, timeout_ms: u32) anyerror!HttpResponse {
-    var attempt: u8 = 0;
-    while (attempt < max_attempts) : (attempt += 1) {
-        const resp = httpGetProcess(host, port, path, timeout_ms) catch {
-            util.process.sleepNanos(10 * std.time.ns_per_ms);
-            continue;
-        };
-        return resp;
-    }
-    return error.ConnectionTimeout;
-}
+const HttpResponse = metrics_scrape.HttpResponse;
+const httpGetProcess = metrics_scrape.httpGetProcess;
+const httpGetWithRetry = metrics_scrape.httpGetWithRetry;
 
 // ---------------------------------------------------------------------------
 // Prometheus text-format parser — extract a single metric value.
@@ -1058,25 +946,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
 // and /metrics renders them. tkdiag has no HTTP server of its own.
 // ---------------------------------------------------------------------------
 
-/// Value of the first series called `name` (or `name_total`) whose `kind` label
-/// is `kind`, e.g. `tkdiag_tiles_reporting{kind="tkdiag",kind_id="0"} 5`.
-fn seriesValue(body: []const u8, name: []const u8, kind: []const u8) ?u64 {
-    var kind_label_buf: [32]u8 = undefined;
-    const kind_label = std.fmt.bufPrint(&kind_label_buf, "kind=\"{s}\"", .{kind}) catch return null;
-    var it = std.mem.splitScalar(u8, body, '\n');
-    while (it.next()) |line| {
-        if (line.len == 0 or line[0] == '#') continue;
-        const brace = std.mem.indexOfScalar(u8, line, '{') orelse continue;
-        var series = line[0..brace];
-        if (std.mem.endsWith(u8, series, "_total")) series = series[0 .. series.len - "_total".len];
-        if (!std.mem.eql(u8, series, name)) continue;
-        const close = std.mem.indexOfScalarPos(u8, line, brace, '}') orelse continue;
-        if (std.mem.indexOf(u8, line[brace..close], kind_label) == null) continue;
-        const value = std.mem.trim(u8, line[close + 1 ..], " \r");
-        return std.fmt.parseInt(u64, value, 10) catch null;
-    }
-    return null;
-}
+const seriesValue = metrics_scrape.seriesValue;
 
 test "seriesValue matches on metric name and kind label" {
     const shouldSkip = false;
@@ -1095,24 +965,7 @@ test "seriesValue matches on metric name and kind label" {
     try std.testing.expectEqual(@as(?u64, null), seriesValue(body, "missing", "tkdiag"));
 }
 
-const metrics_fetch_polls: u32 = 100;
-
-/// Fetches /metrics until `ready` accepts the body, or the budget runs out.
-/// The tkdiag metrics refresh a few times a second, so a single early fetch can
-/// legitimately show zeros.
-fn fetchMetricsUntil(port: u16, comptime ready: fn ([]const u8) bool) ![]u8 {
-    var poll: u32 = 0;
-    while (poll < metrics_fetch_polls) : (poll += 1) {
-        const resp = httpGetWithRetry(METRICS_HOST, port, "/metrics", HTTP_READY_MAX_ATTEMPTS, HTTP_REQUEST_TIMEOUT_MS) catch {
-            util.process.sleepNanos(100 * std.time.ns_per_ms);
-            continue;
-        };
-        if (resp.status_code == 200 and ready(resp.body)) return resp.body;
-        std.testing.allocator.free(resp.body);
-        util.process.sleepNanos(100 * std.time.ns_per_ms);
-    }
-    return error.MetricsNeverReady;
-}
+const fetchMetricsUntil = metrics_scrape.fetchMetricsUntil;
 
 /// Diagnostic producers of paymentPipelineProcess(): the five spine tiles and tkgate.
 const payment_diag_producers: u64 = 6;

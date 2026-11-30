@@ -12,6 +12,7 @@ const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
+const stem_liveness = @import("stem_liveness");
 
 /// The harness creates the payment policy ahead of the payments: the spine
 /// carries one more event than `event_count`.
@@ -213,6 +214,89 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     try std.testing.expectEqual(@as(usize, 1), exit_crash_count);
     try std.testing.expectEqual(event_count + policy_events, metrics.produced);
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
+}
+
+/// Kills tile `idx` of an idle paymentPipelineProcess() and returns after the
+/// supervisor reports it. `start-process` (main.zig) prints exactly these
+/// lines: the state change while it samples, the crashed tiles after it stops.
+fn expectKilledTileReported(idx: usize) !void {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    const topo = topologies.paymentPipelineProcess();
+    var sup = try Supervisor.init(std.testing.allocator, topo);
+    defer sup.deinit();
+    var ws_buf: [16]u8 = undefined;
+    // Idle (event_count 0): every tile loops until it is killed or halted.
+    try sup.startPaymentPipelineProcess(std.testing.io, .{
+        .run_dir = run_dir,
+        .event_count = 0,
+        .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .metric_port = util.nextMetricPort(),
+    });
+    var stopped = false;
+    defer if (!stopped) sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    try stem_liveness.expectStemTilesAlive(&sup);
+
+    var last_state: [topologies.paymentPipelineProcess().tiles.len]rt.tile.TileState = undefined;
+    for (sup.monitor(), &last_state) |h, *st| st.* = h.state;
+    // The kill is a signal on POSIX and an exit code on Windows; the report
+    // must name whichever one ended the tile.
+    const action = switch (util.process_api.forceTerminate(sup.monitor()[idx].pid orelse return error.NoChildPid)) {
+        .accepted => |a| a,
+        .failed => return error.ProcessControlFailed,
+    };
+
+    const max_polls: u32 = 400;
+    var poll: u32 = 0;
+    while (poll < max_polls and !sup.hasCrashed()) : (poll += 1) util.process.sleepNanos(5 * std.time.ns_per_ms);
+
+    const name = topo.tiles[idx].name.slice();
+    var buf: [1024]u8 = undefined;
+    var expect_buf: [128]u8 = undefined;
+    var cause_buf: [64]u8 = undefined;
+    const cause = switch (action) {
+        .signal => |sig| try std.fmt.bufPrint(&cause_buf, " crashed_because=signal signal={d}\n", .{sig}),
+        .exit_code => |code| try std.fmt.bufPrint(&cause_buf, " crashed_because=exit_code exit_code={d}\n", .{code}),
+    };
+
+    // While sampling: one line, for the killed tile only, naming it and why.
+    var changes: std.Io.Writer = .fixed(&buf);
+    try sup.writeTileStateChanges(&last_state, &changes);
+    const want_change = try std.fmt.bufPrint(&expect_buf, "  tile={s} idx={d} state=running->crashed{s}", .{ name, idx, cause });
+    try std.testing.expectEqualStrings(want_change, changes.buffered());
+    // Reported once: a second call with the updated states writes nothing.
+    var again: std.Io.Writer = .fixed(&buf);
+    try sup.writeTileStateChanges(&last_state, &again);
+    try std.testing.expectEqual(@as(usize, 0), again.buffered().len);
+
+    // After stopping: the crash outlives the stop, and only that tile is listed.
+    stopped = true;
+    try sup.stopProcess(std.testing.io);
+    var after: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(usize, 1), try sup.writeCrashedTiles(&after));
+    const want_crashed = try std.fmt.bufPrint(&expect_buf, "  crashed: tile={s} idx={d} pid=", .{ name, idx });
+    try std.testing.expect(std.mem.startsWith(u8, after.buffered(), want_crashed));
+    try std.testing.expect(std.mem.endsWith(u8, after.buffered(), cause));
+}
+
+test "process_topology_integration: a killed first tile is reported by name and cause, during the run and after the stop" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    try expectKilledTileReported(0);
+}
+
+test "process_topology_integration: a killed last tile (tkgate) is reported by name and cause, during the run and after the stop" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    const topo = topologies.paymentPipelineProcess();
+    const last = topo.tiles.len - 1;
+    try std.testing.expectEqualStrings(tile_ids.tkgate.slice(), topo.tiles[last].name.slice());
+    try expectKilledTileReported(last);
 }
 
 test "process_topology_integration: process mode refuses to start a heap_dev-backed channel" {

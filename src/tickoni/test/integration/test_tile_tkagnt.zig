@@ -35,6 +35,7 @@ const audit_zig = @import("audit");
 const stem_liveness = @import("stem_liveness");
 const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
+const metrics_scrape = @import("metrics_scrape");
 
 const Supervisor = supervisor_mod.Supervisor;
 const model_instances = supervisor_mod.model_instances;
@@ -116,6 +117,8 @@ const AgentRun = struct {
     n_models: usize,
     /// The external producer on tkings's input, its only source.
     harness: Harness = .{},
+    /// The metric tile's /metrics port (startWorkflowRun only).
+    metric_port: u16 = 0,
 
     fn deinit(self: *AgentRun) void {
         // The harness writes into the shared workspace: stop it first.
@@ -224,6 +227,7 @@ fn startWorkflowRunStale(
     run.n_models = specs.len;
     // `init`, not `initForTest`: the registry must accept the whole topology.
     run.sup = try Supervisor.init(std.testing.allocator, topologies.investmentWorkflow());
+    run.metric_port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     try run.sup.startPaymentPipelineProcess(std.testing.io, .{
@@ -232,7 +236,7 @@ fn startWorkflowRunStale(
         .heartbeat_stale_after_ns = stale_after_ns,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
-        .metric_port = util.nextMetricPort(),
+        .metric_port = run.metric_port,
         .dispatch_template = template,
         .agent_prompts = run.built.prompts,
         .model_configs = run.built.configs,
@@ -1298,6 +1302,11 @@ test "tkagnt_tile: the full investment workflow turns each event into one audite
     const m = run.sup.snapshotProcessMetrics();
     try std.testing.expectEqual(event_count, m.produced);
     try std.testing.expectEqual(event_count, m.agent_dispatched);
+    // tkdisp's and the idle tool and adapter tiles' CNC counters reach the
+    // snapshot and agree with their scratch.
+    try std.testing.expectEqual(c_abi.tkdisp.scheduled(disp), m.dispatch_scheduled);
+    try std.testing.expectEqual(c_abi.tkpass.consumed(tool), m.tool_consumed);
+    try std.testing.expectEqual(c_abi.tkpass.consumed(adapter), m.adapter_consumed);
 }
 
 test "tkagnt_tile: the full workflow commits the same event-ordered chain on every run" {
@@ -1346,6 +1355,67 @@ test "tkagnt_tile: every stem tile of the full workflow reaches CNC RUN and adva
     try stem_liveness.expectStemTilesAlive(&run.sup);
     try stem_liveness.expectNoStemTileStale(&run.sup);
     try expectNoCrash(&run.sup);
+}
+
+// ---------------------------------------------------------------------------
+// The diagnostic fan-in of the full workflow (tk_diag_fragment.h): a producer
+// sends a fragment per processed event, or, for tkdisp and tkagnt, whose
+// counters also move in AFTER_CREDIT, per change of what it reports -- never
+// one per stem loop iteration.
+// ---------------------------------------------------------------------------
+
+/// Several hundred idle loop iterations of every stem tile: fd_stem sleeps
+/// about 100 us per idle iteration.
+const diag_idle_window_ns: u64 = 500 * std.time.ns_per_ms;
+
+test "tkagnt_tile: an idle full workflow sends tkdiag no diagnostic fragment" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
+    const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .low }};
+    var run: AgentRun = undefined;
+    // event_count 0: no events, so every tile idles in its stem loop.
+    try startWorkflowRunStale(&run, &specs, 0, singleSource(.valid_replay, .low, .{}), stem_liveness.stale_after_ns, 0);
+    defer run.deinit();
+    // Every stem tile, tkdiag, tkdisp and tkagnt among them, is looping.
+    try stem_liveness.expectStemTilesAlive(&run.sup);
+    util.process.sleepNanos(diag_idle_window_ns);
+
+    // Nothing was processed and no counter moved, so nothing was reported.
+    const m = run.sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 0), m.diag_fragments_accepted);
+    try std.testing.expectEqual(@as(u64, 0), m.diag_fragments_rejected);
+    try std.testing.expectEqual(@as(u64, 0), m.diag_tiles_reporting);
+    try expectNoCrash(&run.sup);
+}
+
+/// Diagnostic producers of investmentWorkflow(), all of which process an
+/// agent-request run: tkgate (the harness feeds its input), tkings, tknorm,
+/// tkdedu, tkcase, tkpoly, tkaudt, tkdisp, tkagnt and tkmodl.
+const workflow_diag_reporters: u64 = 10;
+
+fn tkdiagSawEveryWorkflowProducer(body: []const u8) bool {
+    return metrics_scrape.seriesValue(body, "tkdiag_tiles_reporting", "tkdiag") == workflow_diag_reporters;
+}
+
+test "tkagnt_tile: tkdiag_max_queue_depth of the full workflow stays within a link's depth" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    // More events than any pipeline link holds (64), so a backlog measured
+    // against anything but the fragment just processed would exceed it.
+    const event_count: u64 = 96;
+    const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .low }};
+    var run: AgentRun = undefined;
+    try startWorkflowRun(&run, &specs, event_count, singleSource(.valid_replay, .low, .{}));
+    defer run.deinit();
+    waitForWorkflow(&run.sup, event_count);
+    try expectNoCrash(&run.sup);
+
+    const body = try metrics_scrape.fetchMetricsUntil(run.metric_port, tkdiagSawEveryWorkflowProducer);
+    defer std.testing.allocator.free(body);
+    try std.testing.expectEqual(@as(?u64, 0), metrics_scrape.seriesValue(body, "tkdiag_fragments_rejected", "tkdiag"));
+    // The deepest pipeline link of the workflow holds 64 fragments.
+    try std.testing.expect(metrics_scrape.seriesValue(body, "tkdiag_max_queue_depth", "tkdiag").? <= 64);
 }
 
 test "tkagnt_tile: a frozen stem tile of the full workflow is classified stale and its siblings are not" {
