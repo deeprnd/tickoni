@@ -36,6 +36,21 @@ def load_config() -> dict:
         return json.load(f)
 
 
+SANITIZER_EXTRAS = ("asan", "ubsan", "msan", "tsan")
+
+
+def may_retry_without_extras(mode, extras, run_unit_tests):
+    """Whether a failed build may be retried without EXTRAS.
+
+    A sanitizer build or a unit-test run must fail closed: retrying without
+    EXTRAS would silently drop the sanitizers (or the tested configuration)
+    and report the check as passing.
+    """
+    if mode == "libs" or run_unit_tests:
+        return False
+    return not any(x in (extras or "").split() for x in SANITIZER_EXTRAS)
+
+
 def make_path(path: str) -> str:
     """Use make's portable path separator for generated target names."""
     return path.replace("\\", "/")
@@ -249,9 +264,15 @@ def cmd_build_fd(args, config: dict) -> None:
     # 'OPT=build/opt' becomes 'OPT=build,opt' which fails wildcard.
     env["OPT"] = "build/opt"
 
+    # The same make invocation without targets, for running unit tests below.
+    base_cmd = list(cmd)
+
     cmd.extend(targets)
     if build_target:
         cmd.append(build_target)
+    if args.run_unit_tests:
+        cmd.append("unit-test")
+
 
     # Dry run
     if args.dry_run:
@@ -265,7 +286,7 @@ def cmd_build_fd(args, config: dict) -> None:
         subprocess.run(cmd, cwd=ROOT_DIR, env=env, check=True)
     except subprocess.CalledProcessError:
         # On failure (non-test mode), retry without EXTRAS
-        if mode != "libs":
+        if may_retry_without_extras(mode, extras, args.run_unit_tests):
             print("[+] retrying without EXTRAS", file=sys.stderr)
             cmd_no_extras = [c for c in cmd if not c.startswith("EXTRAS=")]
             # Strip extra-lib targets (blst/zstd/lz4) that require EXTRAS
@@ -290,6 +311,15 @@ def cmd_build_fd(args, config: dict) -> None:
             subprocess.run(cmd_no_extras, cwd=ROOT_DIR, env=env, check=True)
         else:
             raise
+
+    # Post-build: --run-unit-tests runs the unit tests this build produced,
+    # with the same flags (e.g. under the sanitizers in EXTRAS).
+    if args.run_unit_tests:
+        test_jobs = max(nproc_val // 2, 1)
+        run_cmd = base_cmd + ["run-unit-test",
+                              f"TEST_OPTS=--page-sz normal --job-mem 268435456 -j {test_jobs}"]
+        print(f"[+] running unit tests for {target_name}")
+        subprocess.run(run_cmd, cwd=ROOT_DIR, env=env, check=True)
 
     # Post-build: cov mode runs unit-test with coverage
     if mode == "cov":
@@ -436,6 +466,8 @@ def main() -> None:
     p_fd.add_argument("--build-target", default="",
                       help="Additional make target (e.g. unit-test)")
     p_fd.add_argument("--arch", default=None, help="Windows arch (x86_64/arm64)")
+    p_fd.add_argument("--run-unit-tests", action="store_true",
+                      help="Also build the unit-test target and run it (run-unit-test)")
 
     # build-tk
     p_tk = sub.add_parser("build-tk", help="Build Tickoni Zig exe")

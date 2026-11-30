@@ -572,12 +572,13 @@
       "parameters": {
         "packages": [
           "clang-18",
-          "llvm-18"
+          "llvm-18",
+          "libclang-rt-18-dev"
         ],
         "version_key": "clang"
       },
-      "idempotent_check": "command -v clang",
-      "_note": "Linux apt: clang-18 + llvm-18 are same toolchain version"
+      "idempotent_check": "command -v clang && command -v llvm-symbolizer-18 && test -f \"$(clang -print-resource-dir)/lib/linux/libclang_rt.asan-$(uname -m).a\"",
+      "_note": "Linux apt: clang-18 + llvm-18 are same toolchain version; libclang-rt-18-dev is clang's compiler-rt (ASan/UBSan runtimes) for the sanitizer checks, and llvm-18 provides llvm-symbolizer-18 for their stack traces"
     },
     "llvm": {
       "category": "toolchain",
