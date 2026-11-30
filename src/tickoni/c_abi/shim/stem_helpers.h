@@ -23,11 +23,15 @@
    the producer overran the reader.  DURING_FRAG therefore runs on data that
    may be torn, and anything it commits cannot be taken back.
 
-   1. DURING_FRAG stages, and nothing else.  Clear the staging-valid flag
+   1. DURING_FRAG stages, and nothing else.  Reset the staging state
       first, validate via stk_validate_frag, copy out of the input dcache
       into tile-local scratch, and compute only pure functions of that copy
       (hashes, framing verdicts).  No counters, no table/ring writes, no
       stk_publish_counter, no STK_EVENT_EXHAUSTED, no fd_stem_publish.
+      Every fragment leaves with a verdict: a staged copy, or a drop verdict
+      for one it refuses (sig, size, chunk range, wire shape), which
+      AFTER_FRAG counts and reports on the diagnostic link.  Never return
+      with nothing staged: that makes the refusal a silent drop.
 
    2. AFTER_FRAG commits.  It is the first callback reached after the overrun
       re-check, so it is the only point at which the frag is known intact.
