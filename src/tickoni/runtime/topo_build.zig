@@ -173,9 +173,9 @@ pub fn build(
     metric_port: u16,
     event_count: u64,
 ) !BuiltTopo {
-    std.debug.print("[topo-build] ENTER build workspace={s}\n", .{workspace_name});
     const log = logger.get();
     log.enter("topo_build", "build");
+    log.kvFmt("topo_build", "build", "workspace={s}", .{workspace_name});
     defer log.exit("topo_build", "build");
 
     // Firedancer assigns kind_id by registration order, which below is
@@ -212,30 +212,24 @@ pub fn build(
     c_abi.tkdisp.setEventCount(event_count);
 
     const align_check = c_abi.topob.topoAlignof();
-    std.debug.print("[topo-build] alignof={d} <= {d} check={}\n", .{ align_check, topo_alloc_align.toByteUnits(), align_check <= topo_alloc_align.toByteUnits() });
     const size = c_abi.topob.topoSizeof();
-    std.debug.print("[topo-build] size={d} ws={s}\n", .{ size, workspace_name });
-    std.debug.print("[topo-build] before alignedAlloc\n", .{});
-    std.debug.print("[topo-build] alloc ptr={x} page_align={d} size={d} bytes={d}MB\n", .{ @intFromPtr(&allocator), topo_alloc_align.toByteUnits(), size, size / 1024 / 1024 });
+    log.kvFmt("topo_build", "build", "topo alignof={d} align={d} size={d}", .{ align_check, topo_alloc_align.toByteUnits(), size });
     const buf = allocator.alignedAlloc(u8, topo_alloc_align, size) catch |err| {
-        std.debug.print("[topo-build] alignedAlloc FAILED: {any}\n", .{err});
+        var msg_buf: [128]u8 = undefined;
+        log.err("topo_build", "build", std.fmt.bufPrint(&msg_buf, "topology allocation of {d} bytes failed: {t}", .{ size, err }) catch "topology allocation failed");
         return error.AllocFailed;
     };
-    std.debug.print("[topo-build] alignedAlloc ok\n", .{});
     errdefer allocator.free(buf);
 
     log.kvFmt("topo_build", "build", "allocated buf ptr={x} len={d}", .{ @intFromPtr(buf.ptr), buf.len });
 
     var app_name_buf: [64]u8 = undefined;
-    std.debug.print("[topo-build] before topobNew\n", .{});
     log.kvFmt("topo_build", "build", "passing to topobNew ptr={x}", .{@intFromPtr(buf.ptr)});
     const topo = c_abi.topob.topobNew(buf.ptr, util.toZ(&app_name_buf, app_name)) orelse return error.TopobNewFailed;
-    std.debug.print("[topo-build] topobNew ok\n", .{});
 
     var wksp_name_buf: [64]u8 = undefined;
-    std.debug.print("[topo-build] before topobWksp(name={s})\n", .{workspace_name});
     const wksp_idx = c_abi.topob.topobWksp(topo, util.toZ(&wksp_name_buf, workspace_name));
-    std.debug.print("[topo-build] topobWksp ok idx={d}\n", .{wksp_idx});
+    log.kvFmt("topo_build", "build", "topobWksp(name={s}) idx={d}", .{ workspace_name, wksp_idx });
     var wksp_name_z_buf: [64]u8 = undefined;
     const wksp_name_z = util.toZ(&wksp_name_z_buf, workspace_name);
 
@@ -389,7 +383,6 @@ pub fn build(
         const fd_idx = fd_tile_idx_by_desc[desc_idx];
         log.kvFmt("topo_build", "build", "calling topobObj(tile_desc={d}, fd_idx={d}, type=cnc)", .{ desc_idx, fd_idx });
         const cnc_obj = c_abi.topob.topobObj(topo, "cnc", wksp_name_z);
-        std.debug.print("[topo-build] cnc_obj[{d}]={x} wksp_name={s}\\n", .{ fd_idx, cnc_obj, wksp_name_z });
         log.kvFmt("topo_build", "build", "calling topobTileUses(fd_idx={d}, cnc_obj={d})", .{ fd_idx, cnc_obj });
         c_abi.topob.topobTileUses(topo, fd_idx, cnc_obj, true);
         cnc_obj_id[fd_idx] = cnc_obj;
@@ -483,10 +476,10 @@ pub fn build(
     }
     log.kvFmt("topo_build", "build", "done channel wiring (channel_cnt={d})", .{topo_desc.channels.len});
 
-    // Print workspace -> object mapping before finish
-    log.kvFmt("topo_build", "build", "calling topobDebugWkspObjIds", .{});
-    c_abi.topob.topobDebugWkspObjIds(topo);
-    log.kvFmt("topo_build", "build", "topobDebugWkspObjIds returned", .{});
+    // The workspace -> object mapping, before finish, at debug level only. A
+    // tile child builds its topology before fd_boot, when fd_log gates no level,
+    // so the gate is this logger's, not FD_LOG_DEBUG's.
+    if (log.shouldLogModule("topo_build", .debug)) c_abi.topob.topobDebugWkspObjIds(topo);
 
     const metric_tile_obj_id = if (metric_tile_idx != c_abi.topob.not_found)
         c_abi.topob.topoTileObjId(topo, metric_tile_idx)
