@@ -13,6 +13,7 @@ const c_abi = @import("c_abi");
 const tiles = @import("tiles");
 const model_instances = @import("model_instances.zig");
 const agent_prompts = @import("agent_prompts.zig");
+const logger = @import("logger");
 
 /// Reads this child's own `tkmodl.<kind_id>.config` beside its topology.spec,
 /// checks that it is bound to the `(tkmodl, kind_id)` this process was launched
@@ -38,10 +39,7 @@ pub fn loadModelConfig(
     // as they are installed; a capture that does not match installs nothing and
     // the child exits before it can serve a request.
     for (inst.contents) |content| try c_abi.tkmodl.setFixtureContent(content.key, content.bytes);
-    std.debug.print(
-        "[tile-main] stemRun: tkmodl#{d} tier={s} config loaded from {s} ({d} captures)\n",
-        .{ spec.tile_kind_id, inst.tier.name(), path, inst.contents.len },
-    );
+    logger.get().kvFmt("tile_main", "loadModelConfig", "tkmodl#{d} tier={s} config loaded from {s} ({d} captures)", .{ spec.tile_kind_id, inst.tier.name(), path, inst.contents.len });
     return inst.tier;
 }
 
@@ -74,7 +72,7 @@ pub fn loadAgentSetup(
     var prompts_path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
     const prompts_path = try agent_prompts.path(&prompts_path_buf, shmem_path);
     const installed = try agent_prompts.install(io, dir orelse std.Io.Dir.cwd(), prompts_path, allocator);
-    std.debug.print("[tile-main] stemRun: tkagnt prompt table: {d} prompt(s)\n", .{installed});
+    logger.get().kvFmt("tile_main", "loadAgentSetup", "tkagnt prompt table: {d} prompt(s)", .{installed});
     const instance_cnt = model_instances.instanceCount(topo);
     if (instance_cnt == 0) return error.AgentWithoutModels;
     for (topo.tiles) |t| {
@@ -83,7 +81,7 @@ pub fn loadAgentSetup(
         const path = try model_instances.path(&path_buf, shmem_path, t.kind_id);
         const tier = try model_instances.readTier(io, dir orelse std.Io.Dir.cwd(), path, t.kind_id, instance_cnt);
         try c_abi.tkagnt.setRoute(@backingInt(tier), t.kind_id);
-        std.debug.print("[tile-main] stemRun: tkagnt route tier={s} -> tkmodl#{d}\n", .{ tier.name(), t.kind_id });
+        logger.get().kvFmt("tile_main", "loadAgentSetup", "tkagnt route tier={s} -> tkmodl#{d}", .{ tier.name(), t.kind_id });
     }
 }
 
@@ -116,10 +114,7 @@ pub fn loadDispatchTemplate(
     defer allocator.free(scratch);
     const request = src.buildAgentRequest(source, 0, scratch);
     try c_abi.tkdisp.setTemplate(&request);
-    std.debug.print(
-        "[tile-main] stemRun: tkdisp dispatch template tier={d} prompt_bytes={d}\n",
-        .{ source.tierAt(0), source.shape.prompt_bytes },
-    );
+    logger.get().kvFmt("tile_main", "loadDispatchTemplate", "tkdisp dispatch template tier={d} prompt_bytes={d}", .{ source.tierAt(0), source.shape.prompt_bytes });
 }
 
 // ---------------------------------------------------------------------------

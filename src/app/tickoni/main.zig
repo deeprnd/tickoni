@@ -185,27 +185,38 @@ fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: 
     const max_samples: u32 = 600; // 10 min bound
     var sample_count: u32 = 0;
 
-    // Collect per-tile snapshots for delta comparison.
-    var prev_per_tile: [8]Supervisor.ProcessMetricSnapshot = undefined;
-    for (0..prev_per_tile.len) |i| {
-        prev_per_tile[i] = try sup.snapshotProcessMetricsForTile(i);
-    }
+    // Every tile of the topology is sampled. A tile that has stopped or died
+    // has no readable counters: it is skipped (null), and its state change is
+    // reported below instead.
+    const prev_per_tile = try init.gpa.alloc(?Supervisor.ProcessMetricSnapshot, topo.tiles.len);
+    defer init.gpa.free(prev_per_tile);
+    const curr_per_tile = try init.gpa.alloc(?Supervisor.ProcessMetricSnapshot, topo.tiles.len);
+    defer init.gpa.free(curr_per_tile);
+    const last_state = try init.gpa.alloc(rt.tile.TileState, topo.tiles.len);
+    defer init.gpa.free(last_state);
+    for (sup.monitor(), last_state) |h, *s| s.* = h.state;
+    for (prev_per_tile, 0..) |*p, i| p.* = try readTileSnapshot(&sup, i);
 
+    var report_buf: [4096]u8 = undefined;
     // Poll for pipeline completion with per-tile delta output
     while (sample_count < max_samples) : (sample_count += 1) {
         if (sup.snapshotProcessMetrics().audited >= process_config.event_count) break;
         util.process.sleepNanos(sample_interval_ns);
 
-        var curr_per_tile: [8]Supervisor.ProcessMetricSnapshot = undefined;
-        for (0..curr_per_tile.len) |i| {
-            curr_per_tile[i] = try sup.snapshotProcessMetricsForTile(i);
-        }
+        // Reap and classify first, so a tile that died is reported, by name
+        // and cause, before anything else.
+        const crashed = sup.hasCrashed();
+        var report: std.Io.Writer = .fixed(&report_buf);
+        try sup.writeTileStateChanges(last_state, &report);
+        try File.writeStreamingAll(stdout, init.io, report.buffered());
+        if (crashed) break;
+
+        for (curr_per_tile, 0..) |*c, i| c.* = try readTileSnapshot(&sup, i);
 
         // Print per-tile deltas
-        const count = @min(prev_per_tile.len, curr_per_tile.len);
-        for (0..count) |i| {
-            const p = prev_per_tile[i];
-            const c = curr_per_tile[i];
+        for (prev_per_tile, curr_per_tile, 0..) |maybe_p, maybe_c, i| {
+            const p = maybe_p orelse continue;
+            const c = maybe_c orelse continue;
             const tile_name = topo.tiles[i].name.slice();
             const delta_prod = @as(i64, @intCast(c.produced)) - @as(i64, @intCast(p.produced));
             const delta_norm = @as(i64, @intCast(c.normalized)) - @as(i64, @intCast(p.normalized));
@@ -225,9 +236,7 @@ fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: 
         }
         try File.writeStreamingAll(stdout, init.io, "\n");
 
-        for (0..curr_per_tile.len) |i| {
-            prev_per_tile[i] = curr_per_tile[i];
-        }
+        @memcpy(prev_per_tile, curr_per_tile);
     }
 
     const metrics = sup.snapshotProcessMetrics();
@@ -256,7 +265,29 @@ fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: 
     }
 
     try sup.stopProcess(init.io);
+
+    // A crashed tile is never reported as a successful run: name every one,
+    // with its cause, and exit non-zero (observability.md, Failure Visibility).
+    var crash_report: std.Io.Writer = .fixed(&report_buf);
+    const crashed_cnt = try sup.writeCrashedTiles(&crash_report);
+    if (crashed_cnt > 0) {
+        try File.writeStreamingAll(stdout, init.io, crash_report.buffered());
+        const msg = try std.fmt.bufPrint(&buf, "tickoni-supervisor: process-mode pipeline stopped with {d} crashed tile(s)\n", .{crashed_cnt});
+        log.err("main", "cmdStartProcess", msg);
+        try File.writeStreamingAll(File.stderr(), init.io, msg);
+        std.process.exit(1);
+    }
     try File.writeStreamingAll(stdout, init.io, "tickoni-supervisor: process-mode pipeline stopped\n");
+}
+
+/// One tile's counters, or null when the tile has stopped or died and its CNC
+/// is no longer readable. Any other failure is a supervisor fault and fails
+/// the command.
+fn readTileSnapshot(sup: *Supervisor, tile_idx: usize) !?Supervisor.ProcessMetricSnapshot {
+    return sup.snapshotProcessMetricsForTile(tile_idx) catch |err| switch (err) {
+        error.CncUnreadable => null,
+        else => err,
+    };
 }
 
 fn cmdStatus(io: std.Io, topo: rt.topology.Topology) !void {

@@ -646,16 +646,16 @@ pub const Supervisor = struct {
         // as errors: a std.debug.assert would be compiled out of a release build.
         // Metric workspaces are only created when the metric tile is present,
         // so skip their validation when has_metric_tile is false.
-        std.debug.print("[sup-debug] About to validate workspaces\\n", .{});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "About to validate workspaces", .{});
         {
-            std.debug.print("[sup-debug] Validating main wksp joined={any} footprint={d}\\n", .{
+            log.kvFmt("supervisor", "startPaymentPipelineProcess", "Validating main wksp joined={any} footprint={d}", .{
                 c_abi.topob.topoValidateWorkspaceJoined(built_topo.topo, built_topo.wksp_idx),
                 c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.wksp_idx),
             });
             if (!c_abi.topob.topoValidateWorkspaceJoined(built_topo.topo, built_topo.wksp_idx)) return error.WkspNotJoined;
             if (c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.wksp_idx) == 0) return error.WkspEmptyFootprint;
             if (built_topo.metric_wksp_idx != c_abi.topob.not_found) {
-                std.debug.print("[sup-debug] Validating metric wksp joined={any} footprint={d}\\n", .{
+                log.kvFmt("supervisor", "startPaymentPipelineProcess", "Validating metric wksp joined={any} footprint={d}", .{
                     c_abi.topob.topoValidateWorkspaceJoined(built_topo.topo, built_topo.metric_wksp_idx),
                     c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.metric_wksp_idx),
                 });
@@ -663,7 +663,7 @@ pub const Supervisor = struct {
                 if (c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.metric_wksp_idx) == 0) return error.MetricWkspEmptyFootprint;
             }
             if (built_topo.metric_in_wksp_idx != c_abi.topob.not_found) {
-                std.debug.print("[sup-debug] Validating metric_in wksp joined={any} footprint={d}\\n", .{
+                log.kvFmt("supervisor", "startPaymentPipelineProcess", "Validating metric_in wksp joined={any} footprint={d}", .{
                     c_abi.topob.topoValidateWorkspaceJoined(built_topo.topo, built_topo.metric_in_wksp_idx),
                     c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.metric_in_wksp_idx),
                 });
@@ -671,11 +671,11 @@ pub const Supervisor = struct {
                 if (c_abi.topob.topoWkspFootprint(built_topo.topo, built_topo.metric_in_wksp_idx) == 0) return error.MetricInWkspEmptyFootprint;
             }
         }
-        std.debug.print("[sup-debug] Workspace validation passed\\n", .{});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "Workspace validation passed", .{});
 
-        std.debug.print("[sup-debug] Workspace validation passed, allocating ProcessState\\n", .{});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "Workspace validation passed, allocating ProcessState", .{});
         const bytes = try self.allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(ProcessState)), @sizeOf(ProcessState));
-        std.debug.print("[sup-debug] ProcessState allocated\\n", .{});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "ProcessState allocated", .{});
         const state: *ProcessState = @ptrCast(@alignCast(bytes));
         const tile_cnt = self.topo.tiles.len;
         state.* = .{
@@ -716,7 +716,7 @@ pub const Supervisor = struct {
         for (state.cnc_gaddrs, 0..) |*gaddr, i| {
             const laddr = c_abi.topob.topoObjLaddr(built_topo.topo, built_topo.cnc_obj_id[i]);
             const gaddr_val = c_abi.wksp.wkspGaddr(wksp, laddr);
-            std.debug.print("[sup-debug] cnc_obj_id[{d}]={x} laddr={x} gaddr={x} wksp={x}\\n", .{ i, built_topo.cnc_obj_id[i], @intFromPtr(laddr), gaddr_val, @intFromPtr(wksp) });
+            log.kvFmt("supervisor", "startPaymentPipelineProcess", "cnc_obj_id[{d}]={d}", .{ i, built_topo.cnc_obj_id[i] });
             gaddr.* = gaddr_val;
         }
         for (state.cncs, 0..) |*maybe_cnc, i| {
@@ -770,7 +770,7 @@ pub const Supervisor = struct {
         defer self.allocator.free(topology_spec_path);
         var topology_spec = try rt.topology_spec.TopologySpec.fromTopology(self.topo, config.metric_port, config.event_count);
         topology_spec.case_rng_seed = config.case_rng_seed;
-        std.debug.print("[sup-debug] TOPO_SPEC: sizeof={d} magic={x} version={d} tile_cnt={d} chan_cnt={d}\n", .{
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "TOPO_SPEC: sizeof={d} magic={x} version={d} tile_cnt={d} chan_cnt={d}", .{
             @sizeOf(rt.topology_spec.TopologySpec),
             topology_spec.magic_field,
             topology_spec.version_field,
@@ -782,7 +782,7 @@ pub const Supervisor = struct {
         // (tests set a unique workspace_name like "test0"; the topology
         // source has it hardcoded to "tkpay0").
         topology_spec.workspace_name = try rt.link.WorkspaceName.parse(full_workspace_name);
-        std.debug.print("[sup-debug] AFTER override: magic={x}\n", .{topology_spec.magic_field});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "AFTER override: magic={x}", .{topology_spec.magic_field});
         try topology_spec.writeToFile(io, std.Io.Dir.cwd(), topology_spec_path);
 
         const spawn_log = logger.get();
@@ -870,9 +870,9 @@ pub const Supervisor = struct {
                 .exclusive, .shared, .floating => {},
             }
         }
-        std.debug.print("[supervisor] spawn loop complete: tile_cnt={d}\n", .{self.topo.tiles.len});
+        log.kvFmt("supervisor", "startPaymentPipelineProcess", "spawn loop complete: tile_cnt={d}", .{self.topo.tiles.len});
         for (self.handles, 0..) |h, i| {
-            std.debug.print("[supervisor] tile {d}: pid={any} state={s}\n", .{ i, h.pid, @tagName(h.state) });
+            log.kvFmt("supervisor", "startPaymentPipelineProcess", "tile {d}: pid={any} state={s}", .{ i, h.pid, @tagName(h.state) });
         }
     }
 
@@ -989,19 +989,19 @@ pub const Supervisor = struct {
         const state = self.process_state orelse return;
         const now_ns = self.process_operations.now();
         const now_ms = heartbeatNowMs(now_ns) orelse return;
-        std.debug.print("[sup-refresh] now_ms={d} stale_ms={d} tile_count={d}\n", .{ now_ms, state.heartbeat_stale_after_ms, state.cncs.len });
+        log.kvFmt("supervisor", "refreshProcessHealth", "now_ms={d} stale_ms={d} tile_count={d}", .{ now_ms, state.heartbeat_stale_after_ms, state.cncs.len });
         const tile_cnt = state.cncs.len;
         for (state.suppress_cnc[0..tile_cnt]) |*v| v.* = false;
         for (state.children[0..], 0..) |*record, i| {
             const fd_idx = state.tile_cnc_idx[i];
             if (record.ownership != .owned) {
                 state.suppress_cnc[fd_idx] = true;
-                std.debug.print("[sup-refresh] tile {d}: ownership not owned, suppressing cnc\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: ownership not owned, suppressing cnc", .{i});
                 continue;
             }
             const child = &(record.child orelse {
                 state.suppress_cnc[fd_idx] = true;
-                std.debug.print("[sup-refresh] tile {d}: no child ptr, suppressing cnc\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: no child ptr, suppressing cnc", .{i});
                 continue;
             });
             const result = self.process_operations.poll(child);
@@ -1017,7 +1017,7 @@ pub const Supervisor = struct {
             if (self.handles[i].state == .crashed) {
                 state.has_child_crashed = true;
                 state.suppress_cnc[fd_idx] = true;
-                std.debug.print("[sup-refresh] tile {d}: already crashed, suppressing cnc\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: already crashed, suppressing cnc", .{i});
             }
         }
         // Read heartbeats from surviving tiles only — skip any tile whose
@@ -1025,17 +1025,17 @@ pub const Supervisor = struct {
         for (self.handles, 0..) |*h, i| {
             const fd_idx = state.tile_cnc_idx[i];
             const maybe_cnc = state.cncs[fd_idx];
-            std.debug.print("[sup-refresh] tile {d}: state={s} suppress={any}\n", .{ i, @tagName(h.state), state.suppress_cnc[fd_idx] });
+            log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: state={s} suppress={any}", .{ i, @tagName(h.state), state.suppress_cnc[fd_idx] });
             if (h.state != .starting and h.state != .running) {
-                std.debug.print("[sup-refresh] tile {d}: not starting/running, skipping\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: not starting/running, skipping", .{i});
                 continue;
             }
             if (state.suppress_cnc[fd_idx]) {
-                std.debug.print("[sup-refresh] tile {d}: suppressed, skipping cnc read\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: suppressed, skipping cnc read", .{i});
                 continue;
             }
             const cnc = maybe_cnc orelse {
-                std.debug.print("[sup-refresh] tile {d}: cnc ptr null, skipping\n", .{i});
+                log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: cnc ptr null, skipping", .{i});
                 continue;
             };
             // A process can spend substantial time rebuilding and joining the
@@ -1044,17 +1044,15 @@ pub const Supervisor = struct {
             // liveness promise for that boot interval; classify heartbeat
             // staleness only after the tile has entered RUN.
             const sig = c_abi.cnc.signalQuery(cnc);
-            std.debug.print("[sup-refresh] tile {d}: sig={d} (expect {d}=RUN)\n", .{ i, sig, c_abi.cnc.signal_run });
+            log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: sig={d} (expect {d}=RUN)", .{ i, sig, c_abi.cnc.signal_run });
             if (sig != c_abi.cnc.signal_run) continue;
             const heartbeat_ms = c_abi.cnc.heartbeatQuery(cnc);
             // Tickoni stores wrapping u32 milliseconds in the CNC heartbeat.
             // A signed modular delta makes wraparound unambiguous while the
             // configured stale threshold remains below half the u32 range.
             const heartbeat_age_ms = heartbeatAgeMs(now_ms, heartbeat_ms) orelse continue;
-            std.debug.print("[sup-refresh] tile {d}: hb_ms={d} age_ms={d} stale_ms={d}\n", .{ i, heartbeat_ms, heartbeat_age_ms, state.heartbeat_stale_after_ms });
-            if (i == 0) log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: sig={d} hb_ms={d} age_ms={d} stale_ms={d}", .{ i, sig, heartbeat_ms, heartbeat_age_ms, state.heartbeat_stale_after_ms });
+            log.kvFmt("supervisor", "refreshProcessHealth", "tile {d}: hb_ms={d} age_ms={d} stale_ms={d}", .{ i, heartbeat_ms, heartbeat_age_ms, state.heartbeat_stale_after_ms });
             if (heartbeat_age_ms > state.heartbeat_stale_after_ms) {
-                std.debug.print("[sup-refresh] tile {d}: *** MARKED STALE *** age_ms={d} > stale_ms={d}\n", .{ i, heartbeat_age_ms, state.heartbeat_stale_after_ms });
                 log.kvFmt("supervisor", "refreshProcessHealth", "tile {d} marked stale: age_ms={d} > stale_ms={d}", .{ i, heartbeat_age_ms, state.heartbeat_stale_after_ms });
                 h.state = .stale;
                 h.crashed_because = .stale;
@@ -1099,7 +1097,6 @@ pub const Supervisor = struct {
         replay_checked: u64 = 0,
         replay_match: u64 = 0,
         metric_snapshots: u64 = 0,
-        metric_backpressure_waits: u64 = 0,
         diag_crash_count: u64 = 0,
         diag_sandbox_count: u64 = 0,
         // tkdiag fan-in counters: tiles that reported, and fragments accepted
@@ -1116,6 +1113,10 @@ pub const Supervisor = struct {
         agent_embeddings: u64 = 0,
         /// tkcase: event fragments forwarded, summed over tkpoly and tkdisp.
         forwarded: u64 = 0,
+        // tkdisp agent requests sent; tktool and tkadpt fragments consumed
+        dispatch_scheduled: u64 = 0,
+        tool_consumed: u64 = 0,
+        adapter_consumed: u64 = 0,
 
         /// The limit tkpoly holds for `cur`, 0 while it has none.
         pub fn policyLimitCents(self: *const @This(), cur: c_abi.currency.Currency) u64 {
@@ -1158,8 +1159,9 @@ pub const Supervisor = struct {
     }
 
     pub fn snapshotProcessMetrics(self: *Supervisor) ProcessMetricSnapshot {
+        const log = logger.get();
         const state = self.process_state orelse return .{};
-        std.debug.print("[snapshot] process_state exists, tile_infos.len={d}\n", .{state.built_topo.tile_infos.len});
+        log.kvFmt("supervisor", "snapshotProcessMetrics", "process_state exists, tile_infos.len={d}", .{state.built_topo.tile_infos.len});
         var snap = ProcessMetricSnapshot{};
         // Build a suppression mask from live children / non-crashed handles.
         // A crashed child's CNC is corrupted and reading it SIGABRTs the
@@ -1203,7 +1205,6 @@ pub const Supervisor = struct {
                                         .replay_checked => snap.replay_checked = v,
                                         .replay_match => snap.replay_match = v,
                                         .metric_snapshots => snap.metric_snapshots = v,
-                                        .metric_backpressure_waits => snap.metric_backpressure_waits = v,
                                         .diag_crashed_tile => snap.diag_crash_count = v,
                                         .diag_sandbox_failures => snap.diag_sandbox_count = v,
                                         .diag_tiles_reporting => snap.diag_tiles_reporting = v,
@@ -1216,6 +1217,9 @@ pub const Supervisor = struct {
                                         .agent_tokens => snap.agent_tokens = v,
                                         .agent_embeddings => snap.agent_embeddings = v,
                                         .forwarded => snap.forwarded = v,
+                                        .dispatch_scheduled => snap.dispatch_scheduled = v,
+                                        .tool_consumed => snap.tool_consumed = v,
+                                        .adapter_consumed => snap.adapter_consumed = v,
                                     }
                                 }
                             }
@@ -1227,7 +1231,7 @@ pub const Supervisor = struct {
             }
             const child = &(record.child orelse {
                 state.suppress_cnc[fd_idx] = true;
-                std.debug.print("[snapshot] tile {d}: no child ptr, suppress\n", .{i});
+                log.kvFmt("supervisor", "snapshotProcessMetrics", "tile {d}: no child ptr, suppress", .{i});
                 continue;
             });
             const result = self.process_operations.poll(child);
@@ -1270,7 +1274,6 @@ pub const Supervisor = struct {
                                             .replay_checked => snap.replay_checked = v,
                                             .replay_match => snap.replay_match = v,
                                             .metric_snapshots => snap.metric_snapshots = v,
-                                            .metric_backpressure_waits => snap.metric_backpressure_waits = v,
                                             .diag_crashed_tile => snap.diag_crash_count = v,
                                             .diag_sandbox_failures => snap.diag_sandbox_count = v,
                                             .diag_tiles_reporting => snap.diag_tiles_reporting = v,
@@ -1283,6 +1286,9 @@ pub const Supervisor = struct {
                                             .agent_tokens => snap.agent_tokens = v,
                                             .agent_embeddings => snap.agent_embeddings = v,
                                             .forwarded => snap.forwarded = v,
+                                            .dispatch_scheduled => snap.dispatch_scheduled = v,
+                                            .tool_consumed => snap.tool_consumed = v,
+                                            .adapter_consumed => snap.adapter_consumed = v,
                                         }
                                     }
                                 }
@@ -1296,19 +1302,18 @@ pub const Supervisor = struct {
         }
         for (state.built_topo.tile_infos, 0..) |info, i| {
             if (state.suppress_cnc[i]) {
-                std.debug.print("[snapshot] tile {s}({d}): suppressed\n", .{ info.tile_id.slice(), i });
+                log.kvFmt("supervisor", "snapshotProcessMetrics", "tile {s}({d}): suppressed", .{ info.tile_id.slice(), i });
                 continue;
             }
-            std.debug.print("[snapshot] tile {s}({d}): reading cnc\n", .{ info.tile_id.slice(), i });
+            log.kvFmt("supervisor", "snapshotProcessMetrics", "tile {s}({d}): reading cnc", .{ info.tile_id.slice(), i });
             const cnc = state.cncs[i] orelse {
-                std.debug.print("[snapshot] tile {s}({d}): cnc null\n", .{ info.tile_id.slice(), i });
+                log.kvFmt("supervisor", "snapshotProcessMetrics", "tile {s}({d}): cnc null", .{ info.tile_id.slice(), i });
                 continue;
             };
-            std.debug.print("[snapshot] tile {s}({d}): cnc={x}\n", .{ info.tile_id.slice(), i, @intFromPtr(cnc) });
             const entry = tile_registry.findById(info.tile_id) orelse continue;
             for (entry.counters) |c| {
                 const v = rt.cnc_counters.appCounterRead(cnc, c.idx);
-                std.debug.print("[sup-snap] tile={s} firedancer_idx={d} counter_idx={d} field={s} val={d}\n", .{ info.tile_id.slice(), i, c.idx, @tagName(c.field), v });
+                log.kvFmt("supervisor", "snapshotProcessMetrics", "tile={s} firedancer_idx={d} counter_idx={d} field={s} val={d}", .{ info.tile_id.slice(), i, c.idx, @tagName(c.field), v });
                 switch (c.field) {
                     .produced => snap.produced = v,
                     .ingest_invalid => snap.ingest_invalid = v,
@@ -1327,7 +1332,6 @@ pub const Supervisor = struct {
                     .replay_checked => snap.replay_checked = v,
                     .replay_match => snap.replay_match = v,
                     .metric_snapshots => snap.metric_snapshots = v,
-                    .metric_backpressure_waits => snap.metric_backpressure_waits = v,
                     .diag_crashed_tile => snap.diag_crash_count = v,
                     .diag_sandbox_failures => snap.diag_sandbox_count = v,
                     .diag_tiles_reporting => snap.diag_tiles_reporting = v,
@@ -1340,6 +1344,9 @@ pub const Supervisor = struct {
                     .agent_tokens => snap.agent_tokens = v,
                     .agent_embeddings => snap.agent_embeddings = v,
                     .forwarded => snap.forwarded = v,
+                    .dispatch_scheduled => snap.dispatch_scheduled = v,
+                    .tool_consumed => snap.tool_consumed = v,
+                    .adapter_consumed => snap.adapter_consumed = v,
                 }
             }
         }
@@ -1367,7 +1374,6 @@ pub const Supervisor = struct {
         replay_checked: u64 = 0,
         replay_match: u64 = 0,
         metric_snapshots: u64 = 0,
-        metric_backpressure_waits: u64 = 0,
         diag_crash_count: u64 = 0,
         diag_sandbox_count: u64 = 0,
         metric_boot_timestamp: u64 = 0,
@@ -1392,7 +1398,6 @@ pub const Supervisor = struct {
             .replay_checked = snap.replay_checked,
             .replay_match = snap.replay_match,
             .metric_snapshots = snap.metric_snapshots,
-            .metric_backpressure_waits = snap.metric_backpressure_waits,
             .diag_crash_count = snap.diag_crash_count,
             .diag_sandbox_count = snap.diag_sandbox_count,
             .metric_boot_timestamp = snap.metric_boot_timestamp,
@@ -1448,7 +1453,6 @@ pub const Supervisor = struct {
                 .replay_checked => snap.replay_checked = v,
                 .replay_match => snap.replay_match = v,
                 .metric_snapshots => snap.metric_snapshots = v,
-                .metric_backpressure_waits => snap.metric_backpressure_waits = v,
                 .diag_crashed_tile => snap.diag_crash_count = v,
                 .diag_sandbox_failures => snap.diag_sandbox_count = v,
                 .diag_tiles_reporting => snap.diag_tiles_reporting = v,
@@ -1461,6 +1465,9 @@ pub const Supervisor = struct {
                 .agent_tokens => snap.agent_tokens = v,
                 .agent_embeddings => snap.agent_embeddings = v,
                 .forwarded => snap.forwarded = v,
+                .dispatch_scheduled => snap.dispatch_scheduled = v,
+                .tool_consumed => snap.tool_consumed = v,
+                .adapter_consumed => snap.adapter_consumed = v,
             }
         }
         return snap;
@@ -1576,6 +1583,53 @@ pub const Supervisor = struct {
     /// Returns the current handle slice — a read-only snapshot of tile states.
     pub fn monitor(self: *const Supervisor) []const TileHandle {
         return self.handles;
+    }
+
+    /// ── Operator Reporting ──
+    /// Writes one line per tile whose state differs from `last[i]`, then
+    /// records the current state in `last`. Pair it with `hasCrashed`, which
+    /// reaps and refreshes the handles first. `last` has one entry per tile.
+    pub fn writeTileStateChanges(self: *const Supervisor, last: []TileState, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        std.debug.assert(last.len == self.handles.len);
+        for (self.handles, last) |h, *prev| {
+            if (h.state == prev.*) continue;
+            try w.print("  tile={s} idx={d} state={s}->{s}", .{
+                self.topo.tiles[h.tile_idx].name.slice(), h.tile_idx, @tagName(prev.*), @tagName(h.state),
+            });
+            try writeCrashCause(h, w);
+            try w.writeAll("\n");
+            prev.* = h.state;
+        }
+    }
+
+    /// Writes one line per crashed tile, with why it is crashed, and returns
+    /// how many there are. The handles outlive `stopProcess`, so this reports
+    /// a run after it has been stopped.
+    pub fn writeCrashedTiles(self: *const Supervisor, w: *std.Io.Writer) std.Io.Writer.Error!usize {
+        var crashed: usize = 0;
+        for (self.handles) |h| {
+            if (h.state != .crashed) continue;
+            crashed += 1;
+            try w.print("  crashed: tile={s} idx={d} pid={?}", .{ self.topo.tiles[h.tile_idx].name.slice(), h.tile_idx, h.pid });
+            try writeCrashCause(h, w);
+            try w.writeAll("\n");
+        }
+        return crashed;
+    }
+
+    /// ` crashed_because=<reason>` plus the exit code or signal that proves
+    /// it, for a crashed or stale tile; nothing otherwise.
+    fn writeCrashCause(h: TileHandle, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (h.state != .crashed and h.state != .stale) return;
+        try w.print(" crashed_because={s}", .{@tagName(h.crashed_because)});
+        switch (h.crashed_because) {
+            .exit_code => try w.print(" exit_code={d}", .{h.exit_code}),
+            .signal => if (h.observation) |o| switch (o) {
+                .signaled => |sig| try w.print(" signal={d}", .{sig}),
+                .exited, .stopped => {},
+            },
+            .none, .stale => {},
+        }
     }
 
     /// Check if any tile has crashed. Reaps children and refreshes health
