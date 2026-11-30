@@ -143,7 +143,7 @@ typedef struct {
     uint64_t  tokens;
     uint64_t  embeddings;
     uint64_t  mismatched;         /* results that matched no pending dispatch */
-    uint64_t  transport_dropped;  /* malformed request/result streams */
+    uint64_t  transport_dropped;  /* refused fragments and malformed request/result streams */
 
     /* Admission.  agent_seq values are 1..admitted; a run lives in
        runs[agent_seq % TKAGNT_PENDING] until its terminal result is published. */
@@ -178,6 +178,7 @@ typedef struct {
     /* The fragment DURING_FRAG staged for AFTER_FRAG: a multipart result
        fragment in `stage`, or a whole agent request in `stage_req`. */
     int       stage_valid;
+    int       stage_drop;         /* the staged fragment was refused; counted in transport_dropped */
     int       stage_is_req;
     int       stage_is_end;
     TkRunEndMsg stage_end;
@@ -585,7 +586,11 @@ tkagnt_during_frag( tkagnt_ctx_t * ctx,
                     ulong          ctl ) {
     (void)seq;
 
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment in transport_dropped (SEC-21).  It also overwrites
+       any stale stage from a fragment fd_stem abandoned on an overrun. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
 
     if( in_idx>=ctx->in_cnt ) return;
     stk_link_in_t const * in = &ctx->in[in_idx];
@@ -603,7 +608,7 @@ tkagnt_during_frag( tkagnt_ctx_t * ctx,
                              !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
             memcpy( &ctx->stage_end, stk_link_in_laddr( in, chunk ), sizeof(TkRunEndMsg) );
             ctx->stage_is_end = 1;
-            ctx->stage_valid = 1;
+            ctx->stage_drop   = 0;
             return;
         }
         ctx->stage_is_end = 0;
@@ -613,12 +618,12 @@ tkagnt_during_frag( tkagnt_ctx_t * ctx,
         if( FD_UNLIKELY( sz!=sizeof(TkAgentRequestMsg) ||
                          !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) {
             ctx->stage_sz    = 0UL;     /* AFTER_FRAG counts it as dropped */
-            ctx->stage_valid = 1;
+            ctx->stage_drop  = 0;
             return;
         }
         memcpy( &ctx->stage_req, stk_link_in_laddr( in, chunk ), sizeof(TkAgentRequestMsg) );
         ctx->stage_sz    = sz;
-        ctx->stage_valid = 1;
+        ctx->stage_drop  = 0;
         return;
     }
     ctx->stage_is_req = 0;
@@ -630,7 +635,7 @@ tkagnt_during_frag( tkagnt_ctx_t * ctx,
     ctx->stage_sz    = sz;
     ctx->stage_som   = fd_frag_meta_ctl_som( ctl );
     ctx->stage_eom   = fd_frag_meta_ctl_eom( ctl );
-    ctx->stage_valid = 1;
+    ctx->stage_drop  = 0;
 }
 
 /* ─── Hook queries ─── */
@@ -852,6 +857,10 @@ tkagnt_after_frag( tkagnt_ctx_t *      ctx,
     if( !ctx->stage_valid )
         return;
     ctx->stage_valid = 0;
+
+    /* A fragment DURING_FRAG refused: counted, never admitted or fed.  The
+       diagnostic fragment AFTER_CREDIT publishes reports it. */
+    if( ctx->stage_drop ) { ctx->transport_dropped += 1UL; return; }
 
     if( ctx->stage_is_end ) {
         if( FD_UNLIKELY( ctx->end_seen || ctx->stage_end.count!=ctx->admitted ) )

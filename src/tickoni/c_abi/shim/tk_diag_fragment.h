@@ -22,7 +22,10 @@
      errors              tknorm invalid, tkdedu duplicates, tkpoly denied,
                          tkaudt rejected records, tkgate wire-invalid
                          fragments, tkmodl dropped requests, tkagnt
-                         mismatched or dropped results
+                         mismatched or dropped results; plus, for tknorm,
+                         tkdedu, tkpoly, tkcase and tkagnt, the fragments
+                         DURING_FRAG refused for their transport shape
+                         (transport_dropped)
      backpressure_waits  tkings (its pipeline link's producer waits)
      audit_records       tkaudt
      max_queue_depth, sandbox_failures, replay_checked, replay_match, crashed

@@ -41,6 +41,9 @@ typedef struct {
     /* Counters */
     uint64_t duplicates;
     uint64_t processed;
+    /* Fragments refused for their transport shape (sig, size, chunk range):
+       counted, reported on the diagnostic link, never published. */
+    uint64_t transport_dropped;
 
     /* Dedup state — scratch-allocated arrays.  seen_cap is the reserved
        entry count that drives every scratch offset; it is NOT the
@@ -50,8 +53,10 @@ typedef struct {
     uint64_t *seen_keys;
     uint64_t *seen_hashes;
 
-    /* Staging state (written in during_frag, committed in after_frag) */
+    /* Staging state (written in during_frag, committed in after_frag).
+       stage_drop marks a refused fragment. */
     int      stage_valid;
+    int      stage_drop;
     uint64_t stage_sz;
 
     /* Output dcache allocation state (computed in unprivileged_init) */
@@ -289,10 +294,12 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
                     ulong          ctl ) {
     (void)in_idx; (void)seq; (void)ctl;
 
-    /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
-       overrun), and a stale stage_valid would let the next AFTER_FRAG publish
-       an abandoned message. */
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment in transport_dropped (SEC-21).  It also overwrites
+       any stale stage from a fragment fd_stem abandoned on an overrun, so the
+       next AFTER_FRAG never commits an abandoned message. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
 
     /* Shared boilerplate: empty check, size check, wksp check, chunk→gaddr */
     if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
@@ -305,12 +312,12 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
        the staged copy; the dedupe table, counters and publish are committed
        in AFTER_FRAG, after fd_stem has confirmed the fragment was intact. */
     memcpy(ctx->output_msg, msg_in, sizeof(TkEvent));
+    ctx->stage_drop = 0;
     if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END &&
         FD_UNLIKELY( !tk_event_run_end_ok( ctx->output_msg ) ) )
         FD_LOG_ERR(( "tkdedu: malformed run-end event" ));
     ctx->output_msg->pipeline_hops += 1;
 
-    ctx->stage_valid = 1;
     ctx->stage_sz = TK_EVENT_SIZE;
 }
 
@@ -334,6 +341,16 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
     if (!ctx->stage_valid)
         return;
     ctx->stage_valid = 0;
+
+    /* A fragment DURING_FRAG refused: there is no event to dedupe or audit,
+       so it is counted and reported, never published.  It is not a
+       committed message, so it does not advance `processed`. */
+    if( ctx->stage_drop ) {
+        ctx->transport_dropped += 1;
+        stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                         ctx->duplicates + ctx->transport_dropped, 0UL);
+        return;
+    }
 
     if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
         stk_link_out_publish(&ctx->out[ctx->normal_out], stem, ctx->normal_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
@@ -367,7 +384,8 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
                final fragment before it aborts (a tile killed from outside
                cannot; tkdiag sees that from the process). */
             stk_diag_fault(&ctx->diag);
-            stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed, ctx->duplicates, 0UL);
+            stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                             ctx->duplicates + ctx->transport_dropped, 0UL);
             FD_LOG_ERR(( "tkdedu: dedupe table full at %lu entries",
                          (unsigned long)ctx->seen_cap ));
         } else {
@@ -391,7 +409,8 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
-    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed, ctx->duplicates, 0UL);
+    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                     ctx->duplicates + ctx->transport_dropped, 0UL);
 
     /* No event-count gate here: tkdedu stops on tkings's RUN_END (above),
        which it must forward first. Stopping at a count would exit on the last
@@ -417,8 +436,8 @@ tkdedu_run_entry( fd_topo_t *      topo,
     tkdedu_run(topo, tile);  /* stem_run loop */
 
     tile->allow_shutdown = 1;
-    FD_LOG_DEBUG(( "tkdedu: run exit ctx=%p processed=%lu duplicates=%lu",
-                   (void*)ctx, ctx->processed, ctx->duplicates ));
+    FD_LOG_DEBUG(( "tkdedu: run exit ctx=%p processed=%lu duplicates=%lu transport_dropped=%lu",
+                   (void*)ctx, ctx->processed, ctx->duplicates, ctx->transport_dropped ));
 }
 
 /* ─── fd_topo_run_tile_t ─── */

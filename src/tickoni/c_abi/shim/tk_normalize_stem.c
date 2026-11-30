@@ -44,8 +44,14 @@ typedef struct {
     uint64_t normalized;
     uint64_t invalid;
 
-    /* Staging state (written in during_frag, committed in after_frag) */
+    /* Fragments refused for their transport shape (sig, size, chunk range):
+       counted, reported on the diagnostic link, never published. */
+    uint64_t transport_dropped;
+
+    /* Staging state (written in during_frag, committed in after_frag).
+       stage_drop marks a refused fragment. */
     int      stage_valid;
+    int      stage_drop;
     uint64_t stage_sz;
 
     /* Pre-existing unused field; left in place to keep the scratch layout
@@ -125,9 +131,9 @@ static void tknorm_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
    Agent request: the kind byte, idempotency_key(u64), then the bytes of the
    request with every field that is not request content zeroed -- the
    per-request identities other tiles stamp (scope.run_id, scope.trace_id,
-   scope.request_id, scope.prompt_hash) and all padding.  Two requests for the
-   same work hash the same whatever trace they belong to, so tkdedu's
-   (idempotency_key, event_hash) rule holds for both kinds. */
+   scope.request_id, scope.prompt_hash, scope.case_id) and all padding.  Two
+   requests for the same work hash the same whatever trace or case they belong
+   to, so tkdedu's (idempotency_key, event_hash) rule holds for both kinds. */
 static inline void
 tknorm_fnv_u64( uint64_t * h, uint64_t x, int n ) {
     for( int i=0; i<n; i++ ) { *h ^= (x & 0xff); *h *= 0x100000001b3ULL; x >>= 8; }
@@ -142,10 +148,13 @@ static uint64_t
 tknorm_event_hash( TkEvent const * ev ) {
     uint64_t h = 0ULL;  /* AUDIT_INITIAL_HASH == 0 in audit_consts.h */
     if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST ) {
-        /* Byte copy, then zero every padding byte: a producer controls them,
-           so hashing them would give equivalent requests different hashes and
-           let a duplicate past tkdedu.  That includes the implicit tail of
-           ModelRequestMsg after case_id (static asserts in audit_schema.h). */
+        /* Byte copy, then zero every padding byte and every identity field:
+           a producer or router controls them, so hashing them would give
+           equivalent requests different hashes and let a duplicate past
+           tkdedu.  Identity fields: scope.run_id, scope.trace_id,
+           scope.request_id, scope.prompt_hash, scope.case_id.  Padding:
+           _pad, _pad1, prompt_ref._pad, scope._pad0, and the implicit tail
+           of ModelRequestMsg after case_id (static asserts in audit_schema.h). */
         TkAgentRequestMsg canon;
         memcpy( &canon, &ev->body.agent_request, sizeof(canon) );
         canon._pad             = 0U;
@@ -160,6 +169,7 @@ tknorm_event_hash( TkEvent const * ev ) {
         memset( canon.scope.trace_id, 0, sizeof(canon.scope.trace_id) );
         canon.scope.request_id = 0UL;
         canon.scope.prompt_hash = 0UL;
+        canon.scope.case_id    = 0UL;   /* SEC-22: routing metadata, not content */
         uint8_t kind = ev->kind;
         tknorm_fnv_bytes( &h, &kind, 1UL );
         tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
@@ -345,10 +355,12 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
                     ulong          ctl ) {
     (void)in_idx; (void)seq; (void)ctl;
 
-    /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
-       overrun), and a stale stage_valid would let the next AFTER_FRAG publish
-       an abandoned message. */
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment in transport_dropped (SEC-21).  It also overwrites
+       any stale stage from a fragment fd_stem abandoned on an overrun, so the
+       next AFTER_FRAG never publishes an abandoned message. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
 
     /* Shared boilerplate: empty check, size check, wksp check, chunk→gaddr */
     if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
@@ -361,12 +373,12 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
        the staged copy; counters, progress and the publish are committed in
        AFTER_FRAG, after fd_stem has confirmed the fragment was intact. */
     memcpy(ctx->output_msg, msg_in, sizeof(TkEvent));
+    ctx->stage_drop = 0;
 
     if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
         if( FD_UNLIKELY( !tk_event_run_end_ok( ctx->output_msg ) ) )
             FD_LOG_ERR(( "tknorm: malformed run-end event" ));
         ctx->output_msg->pipeline_hops += 1;
-        ctx->stage_valid = 1;
         ctx->stage_sz = TK_EVENT_SIZE;
         return;
     }
@@ -383,7 +395,6 @@ tknorm_during_frag( tknorm_ctx_t * ctx,
                                      : (uint8_t)POLICY_MALFORMED_DROP;
     memcpy(ctx->output_msg->decided_by, TILE_ID_TKNORM, sizeof(ctx->output_msg->decided_by));
 
-    ctx->stage_valid = 1;
     ctx->stage_sz = TK_EVENT_SIZE;
 }
 
@@ -408,6 +419,15 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
         return;
     ctx->stage_valid = 0;
 
+    /* A fragment DURING_FRAG refused: there is no event to normalize or
+       audit, so it is counted and reported, never published. */
+    if( ctx->stage_drop ) {
+        ctx->transport_dropped += 1;
+        stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->normalized + ctx->invalid,
+                         ctx->invalid + ctx->transport_dropped, 0UL);
+        return;
+    }
+
     if( ctx->output_msg->kind==TK_EVENT_KIND_RUN_END ) {
         stk_link_out_publish(&ctx->out[ctx->normal_out], stem, ctx->normal_out, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
         if( ctx->audit_out!=ctx->normal_out )
@@ -430,7 +450,8 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
-    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->normalized + ctx->invalid, ctx->invalid, 0UL);
+    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->normalized + ctx->invalid,
+                     ctx->invalid + ctx->transport_dropped, 0UL);
 
     /* No event-count gate here: tknorm stops on tkings's RUN_END (above),
        which it must forward first. Stopping at a count would exit on the last
@@ -456,8 +477,8 @@ tknorm_run_entry( fd_topo_t *      topo,
     tknorm_run( topo, tile );  /* stem_run loop */
     tile->allow_shutdown = 1;
 
-    FD_LOG_DEBUG(( "tknorm: run exit ctx=%p normalized=%lu invalid=%lu",
-                   (void*)ctx, ctx->normalized, ctx->invalid ));
+    FD_LOG_DEBUG(( "tknorm: run exit ctx=%p normalized=%lu invalid=%lu transport_dropped=%lu",
+                   (void*)ctx, ctx->normalized, ctx->invalid, ctx->transport_dropped ));
 }
 
 /* ─── fd_topo_run_tile_t ─── */

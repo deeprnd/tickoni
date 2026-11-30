@@ -973,8 +973,11 @@ tk_audit_after_frag( tk_audit_ctx_t *    ctx,
 
     if( !ctx->stage_valid ) {
         /* An intact fragment DURING_FRAG refused: a counted drop, never a
-           silent one. */
-        if( ctx->stage_reject ) ctx->rejected += 1UL;
+           silent one, and reported to tkdiag like any other refusal. */
+        if( ctx->stage_reject ) {
+            ctx->rejected += 1UL;
+            stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->audited, ctx->rejected, ctx->audit_count );
+        }
         ctx->stage_reject = 0;
         return;
     }

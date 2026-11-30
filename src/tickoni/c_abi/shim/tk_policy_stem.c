@@ -41,9 +41,14 @@ typedef struct {
     uint64_t processed;
     uint64_t allowed;
     uint64_t denied;
+    /* Fragments refused for their transport shape (sig, size, chunk range):
+       counted, reported on the diagnostic link, never published. */
+    uint64_t transport_dropped;
 
-    /* Staging state (written in during_frag, committed in after_frag) */
+    /* Staging state (written in during_frag, committed in after_frag).
+       stage_drop marks a refused fragment. */
     int      stage_valid;
+    int      stage_drop;
     ulong    stage_sz;
     TkEvent staged_message;
 
@@ -325,7 +330,12 @@ tkpoly_during_frag( tkpoly_ctx_t * ctx,
                     ulong          ctl ) {
     (void)in_idx; (void)seq; (void)ctl;
 
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment in transport_dropped (SEC-21).  It also overwrites
+       any stale stage from a fragment fd_stem abandoned on an overrun, so the
+       next AFTER_FRAG never commits an abandoned message. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
 
     if (sig!=TK_LINK_SIG_EVENT || !stk_validate_frag(sz, TK_EVENT_SIZE, ctx->in.wksp))
         return;
@@ -340,7 +350,7 @@ tkpoly_during_frag( tkpoly_ctx_t * ctx,
 
     /* Stage the input message */
     memcpy(&ctx->staged_message, msg_in, sizeof(TkEvent));
-    ctx->stage_valid = 1;
+    ctx->stage_drop = 0;
     ctx->stage_sz = sizeof(TkEvent);
 }
 
@@ -358,6 +368,16 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
     if (!ctx->stage_valid)
         return;
     ctx->stage_valid = 0;
+
+    /* A fragment DURING_FRAG refused: there is no event to decide or audit,
+       so it is counted and reported, never published.  It is not a
+       committed message, so it does not advance `processed`. */
+    if( ctx->stage_drop ) {
+        ctx->transport_dropped += 1;
+        stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                         ctx->denied + ctx->transport_dropped, 0UL);
+        return;
+    }
 
     TkEvent * msg = &ctx->staged_message;
 
@@ -464,7 +484,8 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
-    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed, ctx->denied, 0UL);
+    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                     ctx->denied + ctx->transport_dropped, 0UL);
 
     /* Gate on processed, never allowed+denied: duplicate and malformed events
        count toward completion too, so the tile self-exits on the Nth
@@ -489,8 +510,8 @@ tkpoly_run_entry( fd_topo_t *      topo,
     tkpoly_run(topo, tile);  /* stem_run loop */
 
     tile->allow_shutdown = 1;
-    FD_LOG_DEBUG(( "tkpoly: run exit ctx=%p processed=%lu allowed=%lu denied=%lu",
-                   (void*)ctx, ctx->processed, ctx->allowed, ctx->denied ));
+    FD_LOG_DEBUG(( "tkpoly: run exit ctx=%p processed=%lu allowed=%lu denied=%lu transport_dropped=%lu",
+                   (void*)ctx, ctx->processed, ctx->allowed, ctx->denied, ctx->transport_dropped ));
 }
 
 /* ─── fd_topo_run_tile_t ─── */

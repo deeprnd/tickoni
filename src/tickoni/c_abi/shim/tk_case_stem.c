@@ -79,6 +79,7 @@ typedef struct {
     uint64_t       consumed;           /* events committed from the input */
     uint64_t       forwarded;          /* event fragments published to tkpoly */
     uint64_t       case_audit_emitted; /* lifecycle records published to tkaudt */
+    uint64_t       transport_dropped;  /* fragments refused for sig, size or chunk range */
 
     /* The capsule: capsule_cap TkEvents in scratch, after the context, and
        its running hash (tk_capsule_hash.h). */
@@ -88,6 +89,7 @@ typedef struct {
     TkEvent *      capsule;
 
     int            stage_valid;
+    int            stage_drop;         /* the staged fragment was refused */
     TkEvent        stage;
 
     void *         cnc;
@@ -274,16 +276,19 @@ tkcase_during_frag( tkcase_ctx_t * ctx,
                     ulong          ctl ) {
     (void)in_idx; (void)seq; (void)ctl;
 
-    /* Clear first: fd_stem skips AFTER_FRAG for an overrun fragment, and a
-       stale flag would let the next AFTER_FRAG attach an abandoned event. */
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment in transport_dropped (SEC-21).  It also overwrites
+       any stale stage from a fragment fd_stem abandoned on an overrun, so the
+       next AFTER_FRAG never attaches an abandoned event. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
     if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT ) ) return;
     if( !stk_validate_frag( sz, (ulong)TK_EVENT_SIZE, ctx->in.wksp ) ) return;
     if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
 
     memcpy( &ctx->stage, stk_link_in_laddr( &ctx->in, chunk ), sizeof(TkEvent) );
     ctx->stage.pipeline_hops += 1;
-    ctx->stage_valid = 1;
+    ctx->stage_drop = 0;
 }
 
 /* ─── Case lifecycle ─── */
@@ -367,6 +372,14 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
 
     if( !ctx->stage_valid ) return;
     ctx->stage_valid = 0;
+
+    /* A fragment DURING_FRAG refused: there is no event to attach, so it is
+       counted and reported, never attached to the capsule or forwarded. */
+    if( ctx->stage_drop ) {
+        ctx->transport_dropped += 1UL;
+        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, ctx->transport_dropped, ctx->case_audit_emitted );
+        return;
+    }
     TkEvent * ev = &ctx->stage;
 
     if( ev->kind==TK_EVENT_KIND_RUN_END ) {
@@ -388,7 +401,7 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
        cannot hold.  A fault the tile detects itself, so it tells tkdiag first. */
     if( FD_UNLIKELY( ctx->capsule_count>=ctx->capsule_cap ) ) {
         stk_diag_fault( &ctx->diag );
-        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, 0UL, ctx->case_audit_emitted );
+        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, ctx->transport_dropped, ctx->case_audit_emitted );
         FD_LOG_ERR(( "tkcase: capsule full at %lu events", (ulong)ctx->capsule_cap ));
     }
 
@@ -423,7 +436,7 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
 
     stk_publish_counter( ctx->cnc, 0UL, ctx->forwarded );
     /* Unreliable diagnostic link: draws no credit, so STEM_BURST is unchanged. */
-    stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, 0UL, ctx->case_audit_emitted );
+    stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, ctx->transport_dropped, ctx->case_audit_emitted );
 }
 
 /* ─── Run entry ─── */
@@ -444,8 +457,8 @@ tkcase_run_entry( fd_topo_t *      topo,
     tkcase_run( topo, tile );
 
     tile->allow_shutdown = 1;
-    FD_LOG_DEBUG(( "tkcase: run exit consumed=%lu forwarded=%lu case_state=%u",
-                   (ulong)ctx->consumed, (ulong)ctx->forwarded, (uint)ctx->scope.state ));
+    FD_LOG_DEBUG(( "tkcase: run exit consumed=%lu forwarded=%lu transport_dropped=%lu case_state=%u",
+                   (ulong)ctx->consumed, (ulong)ctx->forwarded, (ulong)ctx->transport_dropped, (uint)ctx->scope.state ));
 }
 
 /* ─── fd_topo_run_tile_t ─── */

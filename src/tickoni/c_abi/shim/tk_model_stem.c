@@ -77,8 +77,11 @@ typedef struct {
     uint64_t denied;
     uint64_t dropped;       /* requests discarded: transport error, bad body, id mismatch */
 
-    /* Staged fragment (written in during_frag, fed in after_frag) */
+    /* Staged fragment (written in during_frag, fed in after_frag).  A fragment
+       DURING_FRAG refuses is staged too, as stage_drop, so AFTER_FRAG counts
+       it in `dropped` once fd_stem has confirmed the read was intact. */
     int      stage_valid;
+    int      stage_drop;
     int      stage_is_end;
     TkRunEndMsg stage_end;
     int      stage_som;
@@ -489,7 +492,11 @@ tkmodl_during_frag( tkmodl_ctx_t * ctx,
                     ulong          ctl ) {
     (void)in_idx; (void)seq;
 
-    ctx->stage_valid = 0;
+    /* A drop verdict first: every refusal below returns with it, so AFTER_FRAG
+       counts the fragment (SEC-21).  It also overwrites any stale stage from
+       a fragment fd_stem abandoned on an overrun. */
+    ctx->stage_valid = 1;
+    ctx->stage_drop  = 1;
 
     /* A multipart fragment is a header and at least one payload byte, up to the
        link MTU.  Exact-size checks belong to the reassembler, which sees the
@@ -506,7 +513,7 @@ tkmodl_during_frag( tkmodl_ctx_t * ctx,
                          !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
         memcpy( &ctx->stage_end, stk_link_in_laddr( &ctx->in, chunk ), sizeof(TkRunEndMsg) );
         ctx->stage_is_end = 1;
-        ctx->stage_valid = 1;
+        ctx->stage_drop   = 0;
         return;
     }
     if( FD_UNLIKELY( sig!=TK_LINK_SIG_MODEL_REQUEST ) ) return;
@@ -518,7 +525,7 @@ tkmodl_during_frag( tkmodl_ctx_t * ctx,
     ctx->stage_sz    = sz;
     ctx->stage_som   = fd_frag_meta_ctl_som( ctl );
     ctx->stage_eom   = fd_frag_meta_ctl_eom( ctl );
-    ctx->stage_valid = 1;
+    ctx->stage_drop  = 0;
 }
 
 static void
@@ -685,6 +692,14 @@ tkmodl_after_frag( tkmodl_ctx_t *      ctx,
     if( !ctx->stage_valid )
         return;
     ctx->stage_valid = 0;
+
+    if( ctx->stage_drop ) {
+        /* A fragment DURING_FRAG refused: counted, never fed.  It does not
+           touch a message in progress. */
+        ctx->dropped += 1UL;
+        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->processed, ctx->dropped, 0UL );
+        return;
+    }
 
     if( ctx->stage_is_end ) {
         if( FD_UNLIKELY( ctx->stage_end.count<ctx->processed || ctx->tx_active ) )

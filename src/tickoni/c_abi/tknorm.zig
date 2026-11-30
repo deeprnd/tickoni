@@ -254,6 +254,15 @@ test "an agent request's hash is its content, not the identities tiles stamp" {
     try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
 }
 
+test "an agent request's hash ignores scope.case_id" {
+    // SEC-22: tkdisp stamps the case id; at tknorm it is whatever the producer
+    // sent, so the same request in two cases is one request to tkdedu.
+    const base = agentFixture();
+    var different_case = agentFixture();
+    different_case.body.agent_request.scope.case_id = 0xDEAD_BEEF;
+    try std.testing.expectEqual(eventHash(&base), eventHash(&different_case));
+}
+
 test "an agent request's hash ignores every padding byte a producer controls" {
     // Padding is not content: two requests that differ only there are the same
     // request, or a producer could pass a duplicate past tkdedu.
