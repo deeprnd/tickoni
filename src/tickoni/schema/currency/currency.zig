@@ -29,19 +29,19 @@ pub const Currency = enum(u8) {
 
     /// Dense position 0..count-1, for per-currency tables.
     pub fn index(self: Currency) usize {
-        return @intFromEnum(self) - 1;
+        return @backingInt(self) - 1;
     }
 
     /// The one-byte wire code (TkEventPayment.currency, TkEventPolicyUpdate.currency).
     pub fn wire(self: Currency) u8 {
-        return @intFromEnum(self);
+        return @backingInt(self);
     }
 
     /// A wire code, or null when it is not a supported currency (including
     /// TK_CURRENCY_NONE).
     pub fn fromWire(code: u8) ?Currency {
         if (code == c.TK_CURRENCY_NONE or code >= c.TK_CURRENCY_CNT) return null;
-        return @enumFromInt(code);
+        return @fromBackingInt(@intCast(code));
     }
 
     /// An ISO 4217 code (exact, upper case), or null when it is not supported.
@@ -60,7 +60,7 @@ pub const count: usize = c.TK_CURRENCY_CNT - 1;
 /// Every supported currency, in wire-code order.
 pub const all: [count]Currency = blk: {
     var out: [count]Currency = undefined;
-    for (0..count) |i| out[i] = @enumFromInt(i + 1);
+    for (0..count) |i| out[i] = @fromBackingInt(@intCast(i + 1));
     break :blk out;
 };
 
