@@ -10,13 +10,13 @@
    - AFTER_FRAG: bump the normalized/invalid counters from the staged
      decision, publish to the output dcache via fd_stem_publish, publish
      progress, publish the diagnostic fragment to tkdiag when the topology
-     wires one (stem_diag.h), apply the event gate.
+     wires one (stem_diag.h); on tkings's RUN_END, forward it and stop.
    - AFTER_CREDIT: not defined — tknorm has no fragment-independent work.
-   - SHOULD_SHUTDOWN: CNC HALT + idle threshold + event_count exhaustion
+   - SHOULD_SHUTDOWN: CNC HALT + RUN_END forwarded
 
    Uses stem_helpers.h for shared boilerplate:
    STK_GET_CTX, stk_derive_wksp, STK_UNPRIV_INIT,
-   stk_validate_frag, stk_chunk_to_gaddr, STK_EVENT_EXHAUSTED,
+   stk_validate_frag, stk_chunk_to_gaddr,
    stk_publish_counter
 */
 
@@ -432,9 +432,10 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
     stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->normalized + ctx->invalid, ctx->invalid, 0UL);
 
-    /* Shared boilerplate: event-count gating, checked against the
-       post-increment total so the gate fires on the Nth fragment. */
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->normalized + ctx->invalid);
+    /* No event-count gate here: tknorm stops on tkings's RUN_END (above),
+       which it must forward first. Stopping at a count would exit on the last
+       data event and drop RUN_END, so downstream tiles never stop and the
+       run-end audit record is lost. */
 }
 
 /* ─── Run entry point ─── */

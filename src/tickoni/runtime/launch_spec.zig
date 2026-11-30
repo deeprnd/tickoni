@@ -35,7 +35,21 @@ pub const magic: u32 = 0x544b5350; // "TKSP"
 /// v2: carries the resolved `tile_kind_id` and raises the per-tile link
 /// capacity to the approved 128 inputs / 32 outputs.
 /// v3: carries the stem-tile stuck hook (`stuck_after_heartbeats`).
-pub const version: u16 = 3;
+/// v4: carries the allocation-guard self-test (`alloc_guard_self_test`).
+pub const version: u16 = 4;
+
+/// Test-only (SEC-20): the one post-initialization violation a tile child
+/// commits right after the allocation guard arms, so a test can prove the
+/// guard catches it (src/app/tickoni/alloc_guard.zig). `off` runs normally.
+pub const AllocGuardSelfTest = enum(u8) {
+    off = 0,
+    /// A libc heap allocation (`malloc`).
+    libc_malloc = 1,
+    /// A new page mapping (`mmap`).
+    mmap = 2,
+    /// An allocation through the Zig allocator handed to the tile.
+    zig_allocator = 3,
+};
 
 pub const shmem_path_cap: usize = 128;
 
@@ -78,6 +92,10 @@ pub const LaunchSpec = struct {
     /// this many heartbeats the tile blocks forever, emitting no heartbeat and
     /// never observing HALT. Null means run normally.
     stuck_after_heartbeats: ?u32 = null,
+    /// Test-only hook (SEC-20 allocation guard proof): an `AllocGuardSelfTest`
+    /// value, stored as its integer so a stray byte is rejected on read
+    /// instead of becoming an invalid enum. Read it with `allocGuardSelfTest`.
+    alloc_guard_self_test: u8 = @backingInt(AllocGuardSelfTest.off),
 
     pub fn init(fields: struct {
         tile_idx: u32,
@@ -90,6 +108,7 @@ pub const LaunchSpec = struct {
         heartbeat_interval_ns: u64,
         crash_after_heartbeats: u32 = 0,
         stuck_after_heartbeats: ?u32 = null,
+        alloc_guard_self_test: AllocGuardSelfTest = .off,
         /// Topology channels and their resolved shared-memory handles
         /// (parallel arrays, same index in both). Bucketed here into
         /// in_links/out_links by matching tile_idx against each channel's
@@ -113,6 +132,7 @@ pub const LaunchSpec = struct {
             .heartbeat_interval_ns = fields.heartbeat_interval_ns,
             .crash_after_heartbeats = fields.crash_after_heartbeats,
             .stuck_after_heartbeats = fields.stuck_after_heartbeats,
+            .alloc_guard_self_test = @backingInt(fields.alloc_guard_self_test),
         };
         @memcpy(spec.shmem_path_buf[0..fields.shmem_path.len], fields.shmem_path);
         for (fields.channels, fields.link_handles) |ch, lh| {
@@ -157,6 +177,12 @@ pub const LaunchSpec = struct {
         return self.shmem_path_buf[0..self.shmem_path_len];
     }
 
+    /// The allocation-guard self-test. `readFromFile` has already rejected
+    /// any value that is not an `AllocGuardSelfTest`.
+    pub fn allocGuardSelfTest(self: *const LaunchSpec) AllocGuardSelfTest {
+        return @fromBackingInt(@intCast(self.alloc_guard_self_test));
+    }
+
     const fio = @import("file_io.zig");
 
     pub fn writeToFile(self: *const LaunchSpec, io: std.Io, dir: std.Io.Dir, sub_path: []const u8) !void {
@@ -176,6 +202,7 @@ pub const LaunchSpec = struct {
         if (spec.version_field != version) return error.LaunchSpecUnsupportedVersion;
         if (spec.shmem_path_len > shmem_path_cap) return error.LaunchSpecMalformed;
         if (spec.in_cnt > max_in_links or spec.out_cnt > max_out_links) return error.LaunchSpecMalformed;
+        if (std.enums.fromInt(AllocGuardSelfTest, spec.alloc_guard_self_test) == null) return error.LaunchSpecMalformed;
         return spec;
     }
 };
@@ -198,6 +225,7 @@ test "LaunchSpec round-trips through a file" {
         .heartbeat_interval_ns = 50_000_000,
         .crash_after_heartbeats = 7,
         .stuck_after_heartbeats = 0,
+        .alloc_guard_self_test = .mmap,
     });
     try spec.writeToFile(std.testing.io, tmp.dir, "tile.spec");
 
@@ -211,6 +239,7 @@ test "LaunchSpec round-trips through a file" {
     try std.testing.expectEqual(@as(u64, 50_000_000), read_back.heartbeat_interval_ns);
     try std.testing.expectEqual(@as(u32, 7), read_back.crash_after_heartbeats);
     try std.testing.expectEqual(@as(?u32, 0), read_back.stuck_after_heartbeats);
+    try std.testing.expectEqual(AllocGuardSelfTest.mmap, read_back.allocGuardSelfTest());
     try std.testing.expectEqual(@as(u8, 0), read_back.in_cnt);
     try std.testing.expectEqual(@as(u8, 0), read_back.out_cnt);
 }
@@ -433,6 +462,24 @@ test "LaunchSpec readFromFile rejects a link count above the capacity" {
     spec.out_cnt = max_out_links + 1;
     try spec.writeToFile(std.testing.io, tmp.dir, "out.spec");
     try std.testing.expectError(error.LaunchSpecMalformed, LaunchSpec.readFromFile(std.testing.io, tmp.dir, "out.spec"));
+}
+
+test "LaunchSpec readFromFile rejects an unknown allocation-guard self-test" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+
+    var spec = try LaunchSpec.init(.{
+        .tile_idx = 0,
+        .tile_id = tile_ids.tkings,
+        .cpu_placement = .floating,
+        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .cnc_gaddr = 0,
+        .shmem_path = "/tmp",
+        .heartbeat_interval_ns = 1,
+    });
+    spec.alloc_guard_self_test = 0xff;
+    try spec.writeToFile(std.testing.io, tmp.dir, "guard.spec");
+    try std.testing.expectError(error.LaunchSpecMalformed, LaunchSpec.readFromFile(std.testing.io, tmp.dir, "guard.spec"));
 }
 
 test "LaunchSpec readFromFile rejects a previous version" {

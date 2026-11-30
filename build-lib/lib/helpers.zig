@@ -31,6 +31,7 @@ pub fn createSupervisorExe(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     fd_lib_dir: []const u8,
+    build_tests: bool,
 ) *std.Build.Step.Compile {
     const main_mod = b.createModule(.{
         .root_source_file = b.path("src/app/tickoni/main.zig"),
@@ -53,6 +54,16 @@ pub fn createSupervisorExe(
         .root_module = main_mod,
     });
     linkRuntimeExe(b, exe, target, optimize, fd_lib_dir, .with_tile_entry);
+    // SEC-20 post-initialization allocation guard: test builds on glibc Linux
+    // only (see src/app/tickoni/alloc_guard.zig). It replaces the libc heap
+    // and page-mapping entry points, so it must never reach a production
+    // binary.
+    if (build_tests and target.result.os.tag == .linux and target.result.isGnuLibC()) {
+        exe.root_module.addCSourceFile(.{
+            .file = b.path("src/tickoni/test/alloc_guard/tk_alloc_guard.c"),
+            .flags = &.{"-std=c17"},
+        });
+    }
     return exe;
 }
 

@@ -6,15 +6,22 @@ const c_abi = @import("c_abi");
 const config = @import("tile_main_config.zig");
 const model_instances = @import("model_instances.zig");
 const logger = @import("logger");
+const alloc_guard = @import("alloc_guard.zig");
+
+/// Test builds on Linux run every tile under the post-initialization
+/// allocation guard (SEC-20).
+const use_alloc_guard = rt.test_build.enabled and alloc_guard.supported;
 
 /// The tile's own fd_stem loop handles its lifecycle.
 ///
 /// Returns 1 if setup fails before the harness call; 0 if the tile runs to
 /// completion and the harness returns cleanly.
-pub fn stemRun(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) u8 {
+pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []const u8) u8 {
     const log = logger.get();
     log.enter("tile_main", "stemRun");
     defer log.exit("tile_main", "stemRun");
+
+    const allocator = if (use_alloc_guard) alloc_guard.wrap(child_allocator) else child_allocator;
 
     std.debug.print("[tile-main] stemRun: START\n", .{});
 
@@ -91,6 +98,7 @@ pub fn stemRun(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) 
     // Test-build liveness faults apply to whichever stem tile the supervisor
     // selected, through the shared stem liveness path (stk_cnc_liveness).
     if (rt.test_build.enabled) c_abi.cnc.setLivenessFaults(spec.crash_after_heartbeats, spec.stuck_after_heartbeats);
+    if (use_alloc_guard) alloc_guard.install(spec.allocGuardSelfTest());
     // tkpoly takes no configuration: it starts with no payment policy and
     // changes it only through an allowed policy update event.
 

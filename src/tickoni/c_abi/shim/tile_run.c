@@ -176,6 +176,33 @@ tile_is_diag( fd_topo_tile_t * tile ) {
 static int const TK_PROCESS_MODE_SANDBOX_NONE = 0;
 static int const TK_KEEP_CONTROLLING_TERMINAL = 1;
 
+/* Post-initialization allocation guard hooks (SEC-20). Test builds only:
+   tile_main.zig registers them (src/app/tickoni/alloc_guard.zig) before
+   the tile starts; nothing registers them in production, and then the
+   tile's run descriptor is used unchanged. When registered, `arm` runs
+   after fd_topo_run_tile has finished every init step (privileged_init,
+   fill, unprivileged_init) and right before the tile's run loop, and
+   `disarm` runs when the run loop returns (quiesced shutdown, where
+   cleanup is allowed). Process-global state: one tile runs per process. */
+typedef void (*tk_alloc_hook_fn)( void );
+
+static tk_alloc_hook_fn tk_alloc_arm_hook;
+static tk_alloc_hook_fn tk_alloc_disarm_hook;
+static void (*tk_alloc_guarded_run)( fd_topo_t * topo, fd_topo_tile_t * tile );
+
+void
+tk_tile_run_set_alloc_hooks( tk_alloc_hook_fn arm, tk_alloc_hook_fn disarm ) {
+  tk_alloc_arm_hook    = arm;
+  tk_alloc_disarm_hook = disarm;
+}
+
+static void
+tk_alloc_guarded_run_trampoline( fd_topo_t * topo, fd_topo_tile_t * tile ) {
+  tk_alloc_arm_hook();
+  tk_alloc_guarded_run( topo, tile );
+  tk_alloc_disarm_hook();
+}
+
 /* One tile per process, sandbox=none, regular core dumps, and the current
    process's uid/gid on hosted Unix. Reject unknown tile IDs before launch. */
 int
@@ -250,6 +277,14 @@ tk_topo_run_tile_simple( void * topo, void * tile ) {
   for( ulong j=0UL; j < tile_c->in_cnt; j++ ) {
     FD_LOG_DEBUG(( "tile_run:   in_link[%lu] fseq_obj_id=%lu",
       j, tile_c->in_link_fseq_obj_id[j] ));
+  }
+
+  fd_topo_run_tile_t guarded_run_tile;
+  if( FD_UNLIKELY( tk_alloc_arm_hook && tk_alloc_disarm_hook ) ) {
+    guarded_run_tile     = *run_tile;
+    tk_alloc_guarded_run = guarded_run_tile.run;
+    guarded_run_tile.run = tk_alloc_guarded_run_trampoline;
+    run_tile             = &guarded_run_tile;
   }
 
 #if FD_HAS_LINUX

@@ -8,14 +8,14 @@
      seen_keys/seen_hashes, mark duplicate or insert, write the staged message
      to the pre-computed output dcache slot, publish via fd_stem_publish,
      advance chunk, bump counters, publish progress, publish the diagnostic
-     fragment to tkdiag when the topology wires one (stem_diag.h), apply the
-     event gate.
+     fragment to tkdiag when the topology wires one (stem_diag.h); on
+     tkings's RUN_END, forward it and stop.
    - AFTER_CREDIT: not defined — tkdedu has no fragment-independent work.
-   - SHOULD_SHUTDOWN: CNC HALT + event_count exhaustion
+   - SHOULD_SHUTDOWN: CNC HALT + RUN_END forwarded
 
    Uses stem_helpers.h for shared boilerplate:
    STK_GET_CTX, stk_derive_wksp, STK_UNPRIV_INIT,
-   stk_validate_frag, stk_chunk_to_gaddr, STK_EVENT_EXHAUSTED,
+   stk_validate_frag, stk_chunk_to_gaddr,
    stk_publish_counter
 */
 
@@ -393,11 +393,10 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */
     stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed, ctx->duplicates, 0UL);
 
-    /* Shared boilerplate: event-count gating.  Checked against the
-       post-increment count so the gate fires on the Nth fragment and the
-       tile self-exits, rather than waiting for an (N+1)th that never
-       arrives and only stopping on CNC HALT. */
-    STK_EVENT_EXHAUSTED(ctx, ctx->event_count, ctx->processed);
+    /* No event-count gate here: tkdedu stops on tkings's RUN_END (above),
+       which it must forward first. Stopping at a count would exit on the last
+       data event and drop RUN_END, so downstream tiles never stop and the
+       run-end audit record is lost. */
 }
 
 /* ─── Run entry point ─── */

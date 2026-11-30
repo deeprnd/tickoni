@@ -41,6 +41,11 @@ pub const ProcessPipelineConfig = struct {
     /// through the shared stem liveness path (LaunchSpec.stuck_after_heartbeats).
     stuck_tile_idx: ?u32 = null,
     stuck_after_heartbeats: u32 = 0,
+    /// Test-only hook (SEC-20 allocation guard proof): the selected tile
+    /// commits `alloc_guard_self_test` right after the post-initialization
+    /// allocation guard arms (LaunchSpec.alloc_guard_self_test).
+    alloc_guard_self_test_tile_idx: ?u32 = null,
+    alloc_guard_self_test: rt.launch_spec.AllocGuardSelfTest = .off,
     /// Payment pipeline behavior for process-mode (event_count gates every
     /// spine tile's shutdown). The events themselves are not configuration: a
     /// producer publishes them on tkings's input link. Nor is the payment
@@ -801,6 +806,7 @@ pub const Supervisor = struct {
                 .heartbeat_interval_ns = config.heartbeat_interval_ns,
                 .crash_after_heartbeats = if (i < config.crash_after_heartbeats.len) config.crash_after_heartbeats[i] else 0,
                 .stuck_after_heartbeats = if (config.stuck_tile_idx) |idx| (if (idx == i) config.stuck_after_heartbeats else null) else null,
+                .alloc_guard_self_test = if (config.alloc_guard_self_test_tile_idx) |idx| (if (idx == i) config.alloc_guard_self_test else .off) else .off,
                 .channels = channels_copy,
                 .link_handles = link_handles,
             });
@@ -826,9 +832,7 @@ pub const Supervisor = struct {
                     const s = std.mem.span(entry);
                     const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
                     if (std.mem.startsWith(u8, s[0..eq], "ZIG_")) {
-                        const key = try self.allocator.dupe(u8, s[0..eq]);
-                        const val = try self.allocator.dupe(u8, s[eq + 1 ..]);
-                        _ = env.put(key, val);
+                        try env.put(s[0..eq], s[eq + 1 ..]);
                     }
                 }
             }
