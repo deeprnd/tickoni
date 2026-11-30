@@ -8,7 +8,8 @@
  *   (malformed > duplicate > no policy > high-amount, signed, for a payment;
  *   malformed > duplicate > allow for an agent request; malformed > duplicate >
  *   role > state for a policy update, which changes the policy this tile
- *   holds), stamp tkpoly attribution
+ *   holds; malformed > duplicate > deny for any other kind — deny by
+ *   default, SEC-17), stamp tkpoly attribution
  *   for owned decisions, publish once to the precomputed output chunk, bump
  *   allowed/denied and processed, publish both CNC slots, then apply the
  *   event gate.
@@ -431,8 +432,21 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
             ctx->warned_no_policy = 1;
             FD_LOG_WARNING(( "tkpoly: payment denied: no policy is set (a policy_admin must create one)" ));
         }
-    } else {
+    } else if (msg->kind == TK_EVENT_KIND_AGENT_REQUEST) {
         outcome = tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
+    } else {
+        /* A kind with no branch above is denied by default (SEC-17).  tknorm
+           should have rejected it; tkpoly fails closed rather than rely on
+           that.  Malformed and duplicate keep their usual precedence so
+           tknorm's attribution of a malformed event survives. */
+        if (msg->decision == (uint8_t)POLICY_MALFORMED_DROP)
+            outcome = (uint8_t)POLICY_MALFORMED_DROP;
+        else if (msg->duplicate)
+            outcome = (uint8_t)POLICY_DUPLICATE_DROP;
+        else
+            outcome = (uint8_t)POLICY_DENY;
+        FD_LOG_WARNING(( "tkpoly: unknown event kind=%u source_offset=%lu outcome=%u",
+                         (uint)msg->kind, (ulong)msg->source_offset, (uint)outcome ));
     }
 
     /* The helper returns MALFORMED_DROP only for an incoming malformed_drop,
@@ -446,8 +460,8 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
            the field. */
         memcpy(msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by));
 
-        /* allowed/denied count payment and agent-request decisions; policy
-           updates have their own counters. */
+        /* allowed/denied count payment, agent-request and unknown-kind
+           decisions; policy updates have their own counters. */
         if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE) {
             if (outcome == (uint8_t)POLICY_DENY)
                 ctx->denied += 1;

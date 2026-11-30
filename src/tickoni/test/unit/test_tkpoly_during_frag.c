@@ -21,6 +21,11 @@
    5. AFTER_FRAG with nothing staged counts and publishes nothing.
    6. After drops, an intact payment is still decided (denied: no policy) and
       published on the audit path.
+   7. SEC-17: an event kind with no tkpoly branch is denied by default,
+      attributed to tkpoly, counted as denied, published on the audit path
+      and never dispatched; malformed > duplicate precedence still holds, so
+      tknorm's malformed attribution survives.
+   8. An agent request is still allowed and dispatched (decision O1).
 */
 
 #define _GNU_SOURCE
@@ -176,6 +181,77 @@ test_decisions_are_unchanged_by_drops( void ) {
     CHECK( ctx.transport_dropped==1UL, "only the refused fragment is a transport drop" );
 }
 
+/* Stages and commits one event; returns the copy published on the audit path,
+   or NULL when nothing was published there. */
+static TkEvent const *
+decide( tkpoly_ctx_t * ctx, fake_stem_t * f, TkEvent const * ev ) {
+    ulong seq = f->seqs[1];
+    spine_place( ev );
+    tkpoly_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
+    tkpoly_after_frag( ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f->stem );
+    if( f->seqs[1]!=seq+1UL ) return NULL;
+    return (TkEvent const *)( g_buf + f->mcaches[1][ seq ].chunk*SPINE_CHUNK_BYTES );
+}
+
+static void
+test_unknown_kind_is_denied_by_default( void ) {
+    /* Output 0 stands in for tkdisp, so a dispatch would be observable. */
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.disp_out = 0UL;
+
+    uint8_t const unknown[] = { 0U, (uint8_t)(TK_EVENT_KIND_RUN_END+1), 0xffU };
+    for( ulong i=0UL; i<sizeof(unknown); i++ ) {
+        TkEvent ev = spine_payment_event( i );
+        ev.kind     = unknown[i];
+        ev.decision = (uint8_t)POLICY_ALLOW;
+        uint64_t denied = ctx.denied, allowed = ctx.allowed;
+        TkEvent const * out = decide( &ctx, &f, &ev );
+        CHECK( out!=NULL, "an unknown kind is still published on the audit path" );
+        CHECK( out && out->decision==(uint8_t)POLICY_DENY, "an unknown kind is denied" );
+        CHECK( out && !memcmp( out->decided_by, TILE_ID_TKPOLY, sizeof(out->decided_by) ),
+               "the deny is attributed to tkpoly" );
+        CHECK( out && !(out->flags & TK_EVENT_FLAG_DISPATCHED), "a denied unknown kind is not flagged for dispatch" );
+        CHECK( ctx.denied==denied+1UL && ctx.allowed==allowed, "an unknown kind counts as denied" );
+    }
+    CHECK( f.seqs[0]==0UL, "no unknown kind reaches tkdisp" );
+
+    /* Precedence holds: tknorm's malformed verdict and attribution survive. */
+    TkEvent ev = spine_payment_event( 10 );
+    ev.kind     = 0xffU;
+    ev.decision = (uint8_t)POLICY_MALFORMED_DROP;
+    memcpy( ev.decided_by, TILE_ID_TKNORM, sizeof(ev.decided_by) );
+    uint64_t denied = ctx.denied;
+    TkEvent const * out = decide( &ctx, &f, &ev );
+    CHECK( out && out->decision==(uint8_t)POLICY_MALFORMED_DROP, "a malformed unknown kind stays malformed" );
+    CHECK( out && !memcmp( out->decided_by, TILE_ID_TKNORM, sizeof(out->decided_by) ),
+           "with tknorm's attribution" );
+    CHECK( ctx.denied==denied, "and is not counted as denied" );
+
+    ev = spine_payment_event( 11 );
+    ev.kind      = 0xffU;
+    ev.duplicate = 1U;
+    out = decide( &ctx, &f, &ev );
+    CHECK( out && out->decision==(uint8_t)POLICY_DUPLICATE_DROP, "a duplicate unknown kind is a duplicate drop" );
+    CHECK( ctx.denied==denied, "and is not counted as denied" );
+    CHECK( f.seqs[0]==0UL, "still nothing reaches tkdisp" );
+}
+
+static void
+test_agent_request_is_still_allowed_and_dispatched( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.disp_out = 0UL;
+
+    TkEvent ev = spine_payment_event( 0 );
+    memset( &ev.body, 0, sizeof(ev.body) );
+    ev.kind     = TK_EVENT_KIND_AGENT_REQUEST;
+    ev.decision = (uint8_t)POLICY_ALLOW;
+    TkEvent const * out = decide( &ctx, &f, &ev );
+    CHECK( out && out->decision==(uint8_t)POLICY_ALLOW, "an agent request is allowed (decision O1)" );
+    CHECK( out && (out->flags & TK_EVENT_FLAG_DISPATCHED), "and flagged for dispatch" );
+    CHECK( ctx.allowed==1UL && ctx.denied==0UL, "and counted as allowed" );
+    CHECK( f.seqs[0]==1UL, "and published to tkdisp" );
+}
+
 int
 main( void ) {
     test_bounds_are_inclusive_and_wksp_relative();
@@ -183,6 +259,8 @@ main( void ) {
     test_refused_fragments_are_counted_once();
     test_abandoned_fragment_is_replaced_by_the_drop();
     test_decisions_are_unchanged_by_drops();
+    test_unknown_kind_is_denied_by_default();
+    test_agent_request_is_still_allowed_and_dispatched();
     if( g_failed ) { fprintf( stderr, "tkpoly DURING_FRAG tests FAILED\n" ); return 1; }
     printf( "all tkpoly DURING_FRAG tests passed\n" );
     return 0;

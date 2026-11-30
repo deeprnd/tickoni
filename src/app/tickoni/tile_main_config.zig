@@ -233,6 +233,31 @@ test "tile_main_config: loadModelConfig fails on bad magic, bad version, and a l
     try std.testing.expectError(error.LiveProviderEnabled, loadModelConfig(std.testing.io, &spec, 1, tmp.dir, std.testing.allocator));
 }
 
+// ---------------------------------------------------------------------------
+// tkdisp dispatch-template handoff (SEC-18): the loader refuses a malformed
+// payment_pipeline.config before anything reaches the C tile. The record's
+// field-by-field checks are covered in tiles/payment_pipeline/process.zig.
+// ---------------------------------------------------------------------------
+
+test "tile_main_config: loadDispatchTemplate fails on a malformed config and on a config without a template" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const spec = try modelSpec(0);
+
+    var template = tiles.model_request_source.ModelRequestSource{};
+    template.shape.fixtures = 1;
+    var f = try tiles.process.encode(.{ .pipeline = .{ .dispatch_template = template } });
+    f.template_tiers[0] = 0xff; // not a TkAgntModelTier
+    var file = try tmp.dir.createFile(std.testing.io, "payment_pipeline.config", .{});
+    try file.writePositionalAll(std.testing.io, std.mem.asBytes(&f), 0);
+    file.close(std.testing.io);
+    try std.testing.expectError(error.ProcessConfigMalformed, loadDispatchTemplate(std.testing.io, &spec, tmp.dir, std.testing.allocator));
+
+    try tiles.process.writeProcessConfig(.{}, std.testing.io, tmp.dir, "payment_pipeline.config");
+    const expected = if (rt.test_build.enabled) error.MissingDispatchTemplate else error.DispatchTemplateRequiresTestBuild;
+    try std.testing.expectError(expected, loadDispatchTemplate(std.testing.io, &spec, tmp.dir, std.testing.allocator));
+}
+
 test {
     _ = model_instances;
     _ = agent_prompts;

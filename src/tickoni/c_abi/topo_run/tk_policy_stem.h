@@ -54,7 +54,8 @@ extern uint8_t tkpoly_policy_update_helper( uint8_t decision,
 /* The argument is the owning tile object's scratch base, not a child-process
    pointer.  These accessors expose committed counters without leaking the
    private context layout over FFI. */
-/* An agent request's outcome: malformed > duplicate > allow (decision O1). */
+/* An agent request's outcome: malformed > duplicate > allow (decision O1).
+   Unknown event kinds are denied by default (SEC-17). */
 extern uint8_t tkpoly_agent_request_helper( uint8_t decision, int is_duplicate );
 
 extern ulong tkpoly_ctx_processed( void * scratch );
