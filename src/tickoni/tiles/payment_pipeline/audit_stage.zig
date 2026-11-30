@@ -47,7 +47,7 @@ test "sandbox failure records crash diagnostics and stops audit" {
 
     // Feed a valid event, then close the queue to force runAudit to exit
     try state.q_poly_audit.push(.{
-        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .{ 'U', 'S', 'D' } },
+        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .usd },
         .pipeline_hops = 1,
         .duplicate = false,
         .decision = .allow,

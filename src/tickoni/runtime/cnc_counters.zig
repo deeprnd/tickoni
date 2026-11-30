@@ -7,7 +7,7 @@ const c_abi = @import("c_abi");
 /// diagnostics reader can see them across the process boundary without a
 /// separate shared object per counter. Callers must ensure the cnc was
 /// created with app_sz >= (idx+1)*8.
-pub const app_counter_cap: usize = 8;
+pub const app_counter_cap: usize = c_abi.cnc.app_slot_cnt;
 
 /// Reads one u64 counter slot from the cnc's app-defined region.
 pub fn appCounterRead(cnc: *c_abi.cnc.Cnc, idx: usize) u64 {
@@ -39,4 +39,14 @@ test "appCounterRead/Write round-trip within a fake cnc-shaped buffer" {
     try std.testing.expectEqual(@as(u64, 42), appCounterRead(cnc, 0));
     try std.testing.expectEqual(@as(u64, 100), appCounterRead(cnc, 7));
     try std.testing.expectEqual(@as(u64, 0), appCounterRead(cnc, 1));
+}
+
+test "the last app slot is inside the CNC app region topob creates" {
+    try std.testing.expectEqual(@as(usize, 16), app_counter_cap);
+    try std.testing.expectEqual(app_counter_cap * 8, c_abi.cnc.app_region_sz);
+    // The app region starts cnc_app_offset bytes into the CNC.
+    var buf: [c_abi.cnc.cnc_app_offset + c_abi.cnc.app_region_sz]u8 align(128) = std.mem.zeroes([c_abi.cnc.cnc_app_offset + c_abi.cnc.app_region_sz]u8);
+    const cnc: *c_abi.cnc.Cnc = @ptrCast(&buf);
+    appCounterWrite(cnc, app_counter_cap - 1, 9);
+    try std.testing.expectEqual(@as(u64, 9), appCounterRead(cnc, app_counter_cap - 1));
 }

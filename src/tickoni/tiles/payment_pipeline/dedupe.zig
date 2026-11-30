@@ -36,7 +36,7 @@ test "sandbox failure records crash diagnostics and stops dedupe" {
 
     // Feed a valid event, then close the queue to force runDedupe to exit
     try state.q_norm_dedu.push(.{
-        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .{ 'U', 'S', 'D' } },
+        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .usd },
         .pipeline_hops = 1,
     }, &state.audit.stop);
     state.q_norm_dedu.close();

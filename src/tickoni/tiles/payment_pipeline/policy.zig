@@ -67,7 +67,7 @@ test "sandbox failure records crash diagnostics and stops policy" {
 
     // Feed a valid event, then close the queue to force runPolicy to exit
     try state.q_dedu_poly.push(.{
-        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .{ 'U', 'S', 'D' } },
+        .raw = runtime.RawPayment{ .source_offset = 0, .idempotency_key = 1, .account_id = 0, .amount_cents = 100, .currency = .usd },
         .pipeline_hops = 1,
         .duplicate = false,
         .decision = .allow,

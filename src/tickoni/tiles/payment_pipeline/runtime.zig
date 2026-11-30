@@ -21,6 +21,7 @@ const audit_sink = @import("audit_sink.zig");
 const audit_state = @import("audit_state.zig");
 const tile_ids = @import("runtime").tile_ids;
 const test_build = @import("runtime").test_build.enabled;
+const Currency = @import("c_abi").currency.Currency;
 
 pub const PolicyDecision = enum(u8) {
     allow,
@@ -67,7 +68,7 @@ pub const RawPayment = struct {
     idempotency_key: u64,
     account_id: u32,
     amount_cents: i64,
-    currency: [3]u8,
+    currency: Currency,
     malformed: bool = false,
 };
 
@@ -302,7 +303,7 @@ pub fn syntheticPayment(config: PaymentPipelineConfig, offset: u64) RawPayment {
         .idempotency_key = 10_000 + canonical_offset,
         .account_id = @intCast(42 + canonical_offset % 17),
         .amount_cents = amount,
-        .currency = .{ 'U', 'S', 'D' },
+        .currency = .usd,
         .malformed = config.inject_malformed and offset == malformed_offset,
     };
 }
@@ -312,13 +313,13 @@ pub fn stableEventHash(raw: RawPayment) u64 {
     hashU64(&h, raw.idempotency_key);
     hashU32(&h, raw.account_id);
     hashI64(&h, raw.amount_cents);
-    hashBytes(&h, &raw.currency);
+    // The one-byte wire code, as tknorm hashes it.
+    hashByte(&h, raw.currency.wire());
     return h;
 }
 
 pub fn validFraming(raw: RawPayment) bool {
     if (raw.malformed) return false;
-    if (!std.mem.eql(u8, &raw.currency, "USD")) return false;
     return raw.amount_cents > 0;
 }
 
@@ -342,10 +343,6 @@ fn hashU32(h: *u64, value: u32) void {
 
 fn hashI64(h: *u64, value: i64) void {
     hashU64(h, @bitCast(value));
-}
-
-fn hashBytes(h: *u64, bytes: []const u8) void {
-    for (bytes) |byte| hashByte(h, byte);
 }
 
 fn hashByte(h: *u64, byte: u8) void {
