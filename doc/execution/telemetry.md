@@ -58,7 +58,7 @@ caller or the metric tile's `/metrics` output.
 | `tkings` | `produced`, `ingest_invalid` | Accepted ingress events; framing rejects before normalization |
 | `tknorm` | `normalized`, `invalid` | Accepted normalized events; rejects at normalization |
 | `tkdedu` | `duplicates` | Duplicate events detected |
-| `tkpoly` | `allowed`, `denied`, `policy_updates_applied`, `policy_updates_denied`, `policy_limit_cents`, `policy_version`, `policy_present` | Payment and agent-request decisions; policy update outcomes; the payment policy tkpoly holds (the limit is 0 while `policy_present` is 0; the version increments on each applied change) |
+| `tkpoly` | `allowed`, `denied`, `policy_updates_applied`, `policy_updates_denied`, `policy_version`, `policy_limit_cents` (one per currency) | Payment and agent-request decisions; policy update outcomes; the payment policy tkpoly holds: one limit gauge per supported currency (`tk_currency.h`), 0 while that currency has no policy, so nonzero means present; the version increments on each applied change to any currency |
 | `tkaudt` | `audited` | Audit records committed |
 | `tkrepl` | `replay_checked`, `replay_match` | Replay verdict; only evaluate match after checked is set |
 | `metric` | `metric_snapshots`, `metric_backpressure_waits`, `metric_boot_timestamp` | Observer activity and initialization |
@@ -66,7 +66,8 @@ caller or the metric tile's `/metrics` output.
 
 The CLI prints `produced`, `normalized`, `invalid`, `duplicates`,
 `allowed`, `denied`, and `audited`, then a `policy:` line with the tkpoly
-policy gauges and update counters. Its per-tile deltas reflect CNC
+policy version and update counters, and one `policy: currency=<ISO>` line
+per supported currency with its presence and limit. Its per-tile deltas reflect CNC
 samples, not wall-clock latency. `diag_crash_count` counts tiles that died
 abnormally or reported a fatal fault; despite its name,
 `diag_sandbox_count` counts tiles that died before they ran. These names
