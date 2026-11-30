@@ -93,6 +93,18 @@ pub fn strategy(
         },
     });
 
+    // metrics_scrape — /metrics HTTP GET and series lookup, shared by the infra
+    // roots that start a topology with a metric tile (test_tile_metric,
+    // test_tile_tkagnt).
+    const metrics_scrape_mod = b.createModule(.{
+        .root_source_file = b.path("src/tickoni/test/integration/metrics_scrape.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "util", .module = int_mods.shared_util },
+        },
+    });
+
     // infra_imports — shared by infra test files that use supervisor/topology.
     const infra_imports = [_]std.Build.Module.Import{
         .{ .name = "runtime", .module = int_mods.shared_runtime },
@@ -105,6 +117,7 @@ pub fn strategy(
         .{ .name = "audit_consts", .module = int_mods.shared_audit_consts },
         .{ .name = "stem_liveness", .module = stem_liveness_mod },
         .{ .name = "ingest_harness", .module = ingest_harness_mod },
+        .{ .name = "metrics_scrape", .module = metrics_scrape_mod },
     };
 
     // ------------------------------------------------------------------
