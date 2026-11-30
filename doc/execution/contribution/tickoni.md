@@ -172,12 +172,17 @@ re-checks the input sequence number *after* `DURING_FRAG` returns
 when the producer overran the reader. `DURING_FRAG` therefore runs on data
 that may be torn, and anything it commits cannot be taken back.
 
-1. **`DURING_FRAG` stages, and nothing else.** Clear the staging-valid flag as
+1. **`DURING_FRAG` stages, and nothing else.** Reset the staging state as
    its first statement, validate the frag, copy it out of the input dcache
    into tile-local scratch, and compute only pure functions of that copy
    (hashes, framing verdicts). No counter increments, no table or ring-buffer
    writes, no CNC progress publish, no shutdown gating, no
-   `fd_stem_publish`.
+   `fd_stem_publish`. Every fragment leaves `DURING_FRAG` with a verdict: a
+   staged copy, or a drop verdict for a fragment it refuses (wrong sig, size,
+   chunk range or wire shape). `AFTER_FRAG` counts a drop verdict in the
+   tile's drop counter and reports it on the diagnostic link, so a refused
+   fragment is never a silent drop. The only fragment `AFTER_FRAG` does not
+   count is one `fd_stem` abandoned on an overrun.
 
 2. **`AFTER_FRAG` commits.** It is the first callback `fd_stem` reaches after
    the overrun re-check, so it is the only place a frag is known to be
