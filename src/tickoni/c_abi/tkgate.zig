@@ -6,6 +6,8 @@ const audit_mod = @import("audit_mod");
 const trace_id = @import("trace_id.zig");
 
 pub const TkEvent = audit_mod.TkEvent;
+/// TK_EVENT_WIRE_VERSION, for producers outside the C tiles (tests, harness).
+pub const event_wire_version: u16 = audit_mod.TK_EVENT_WIRE_VERSION;
 
 extern fn tkgate_set_event_count(event_count: u64) void;
 extern fn tkgate_wire_ok(ev: *const TkEvent) c_int;

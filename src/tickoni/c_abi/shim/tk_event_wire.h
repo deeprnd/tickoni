@@ -34,7 +34,9 @@
 #ifndef __TK_EVENT_WIRE_H__
 #define __TK_EVENT_WIRE_H__
 
-#define TK_EVENT_WIRE_VERSION  1
+#include "tk_currency.h"
+
+#define TK_EVENT_WIRE_VERSION  2
 
 /* Event kinds with a consumer today. */
 enum {
@@ -61,12 +63,13 @@ enum {
 /* What tkpoly decided for a policy update (TkEventPolicyUpdate.result).  Zero
    until tkpoly stamps it. */
 enum {
-    TK_POLICY_RESULT_NONE          = 0,
-    TK_POLICY_RESULT_APPLIED       = 1,
-    TK_POLICY_RESULT_DENIED_ROLE   = 2,
-    TK_POLICY_RESULT_DENIED_EXISTS = 3,
-    TK_POLICY_RESULT_DENIED_ABSENT = 4,
-    TK_POLICY_RESULT_DENIED_OP     = 5
+    TK_POLICY_RESULT_NONE            = 0,
+    TK_POLICY_RESULT_APPLIED         = 1,
+    TK_POLICY_RESULT_DENIED_ROLE     = 2,
+    TK_POLICY_RESULT_DENIED_EXISTS   = 3,
+    TK_POLICY_RESULT_DENIED_ABSENT   = 4,
+    TK_POLICY_RESULT_DENIED_OP       = 5,
+    TK_POLICY_RESULT_DENIED_CURRENCY = 6  /* not a supported currency (SEC-23) */
 };
 
 /* Producers.  The integration test harness stands in for tkgate, so there is no
@@ -93,11 +96,12 @@ enum { TK_EVENT_LINK_MTU = 512 };
 typedef struct {
     int64_t   amount_cents;            /* 0  */
     uint32_t  account_id;              /* 8  */
-    uint8_t   currency[3];             /* 12 */
+    uint8_t   currency;                /* 12 - TK_CURRENCY_* */
+    uint8_t   _pad[2];                 /* 13 - zero */
     uint8_t   malformed;               /* 15 */
 } TkEventPayment;                      /* 16 */
 
-/* A policy update event's fields: one USD payment limit.  The producer sets
+/* A policy update event's fields: the payment limit of one currency.  The producer sets
    op, actor_role, currency and limit_cents; tkpoly stamps result and
    applied_version (tkings zeroes both, tknorm leaves them out of the hash). */
 typedef struct {
@@ -105,7 +109,8 @@ typedef struct {
     uint32_t  applied_version;         /* 8  - tkpoly: policy version after this event */
     uint8_t   op;                      /* 12 - TK_POLICY_OP_* */
     uint8_t   actor_role;              /* 13 - TK_POLICY_ROLE_* */
-    uint8_t   currency[3];             /* 14 */
+    uint8_t   currency;                /* 14 - TK_CURRENCY_*: the limit's currency */
+    uint8_t   _pad0[2];                /* 15 - zero */
     uint8_t   result;                  /* 17 - tkpoly: TK_POLICY_RESULT_* */
     uint8_t   _pad[6];                 /* 18 - zero */
 } TkEventPolicyUpdate;                 /* 24 */
@@ -160,6 +165,9 @@ tk_event_run_end_ok( TkEvent const * ev ) {
 _Static_assert( sizeof(TkEventPayment)==16UL,            "TkEventPayment wire size drift" );
 _Static_assert( sizeof(TkEventPolicyUpdate)==24UL,       "TkEventPolicyUpdate wire size drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, result)==17UL, "TkEventPolicyUpdate.result ABI drift" );
+_Static_assert( offsetof(TkEventPolicyUpdate, currency)==14UL, "TkEventPolicyUpdate.currency ABI drift" );
+_Static_assert( offsetof(TkEventPayment, currency)==12UL,  "TkEventPayment.currency ABI drift" );
+_Static_assert( offsetof(TkEventPayment, malformed)==15UL, "TkEventPayment.malformed ABI drift" );
 _Static_assert( offsetof(TkEvent, trace_id)==16UL,        "TkEvent.trace_id ABI drift" );
 _Static_assert( offsetof(TkEvent, idempotency_key)==32UL, "TkEvent.idempotency_key ABI drift" );
 _Static_assert( offsetof(TkEvent, source_offset)==40UL,  "TkEvent.source_offset ABI drift" );

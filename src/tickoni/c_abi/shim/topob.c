@@ -37,6 +37,7 @@
 #include "../../../tango/mcache/fd_mcache.h"
 #include "../../../tango/dcache/fd_dcache.h"
 #include "../../../tango/fseq/fd_fseq.h"
+#include "tk_cnc_app.h"
 
 /* ---------------------------------------------------------------------
    tk_topob_auto_layout — Tickoni CPU placement.
@@ -217,11 +218,11 @@ static fd_topo_obj_callbacks_t tk_obj_cb_tile = {
    Firedancer's own tile_footprint() uses to find a tile from an obj id,
    just over uses_obj_id[] instead of tile_obj_id) and uses that tile's
    id as fd_cnc_new's cnc_type, matching what supervisor.zig passes
-   today. app_sz is fixed at 64 bytes, matching cnc_counters.zig's
-   existing app-region layout. */
+   today. app_sz is TK_CNC_APP_SZ (tk_cnc_app.h), the same region
+   cnc_counters.zig bounds its slot indices by. */
 static ulong
 cnc_footprint( fd_topo_t const * topo FD_FN_UNUSED, fd_topo_obj_t const * obj FD_FN_UNUSED ) {
-  return fd_cnc_footprint( 64UL );
+  return fd_cnc_footprint( (ulong)TK_CNC_APP_SZ );
 }
 
 static ulong
@@ -240,7 +241,7 @@ cnc_new( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
     if( FD_UNLIKELY( cnc_type!=ULONG_MAX ) ) break;
   }
   FD_TEST( cnc_type!=ULONG_MAX );
-  FD_TEST( fd_cnc_new( fd_topo_obj_laddr( topo, obj->id ), 64UL, cnc_type, fd_log_wallclock() ) );
+  FD_TEST( fd_cnc_new( fd_topo_obj_laddr( topo, obj->id ), (ulong)TK_CNC_APP_SZ, cnc_type, fd_log_wallclock() ) );
 }
 
 static fd_topo_obj_callbacks_t tk_obj_cb_cnc = {

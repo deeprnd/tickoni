@@ -155,7 +155,7 @@ const audit_mod = @import("audit_mod");
 const trace_id = @import("trace_id.zig");
 
 /// A payment event matching the plan's fixture:
-///   idempotency_key=1, account_id=2, amount_cents=100, currency="USD"
+///   idempotency_key=1, account_id=2, amount_cents=100, currency=USD
 fn makeFixture() TkEvent {
     var ev = std.mem.zeroes(TkEvent);
     ev.version = audit_mod.TK_EVENT_WIRE_VERSION;
@@ -165,7 +165,7 @@ fn makeFixture() TkEvent {
     ev.idempotency_key = 1;
     ev.body.payment.account_id = 2;
     ev.body.payment.amount_cents = 100;
-    ev.body.payment.currency = .{ 'U', 'S', 'D' };
+    ev.body.payment.currency = audit_mod.TK_CURRENCY_USD;
     return ev;
 }
 
@@ -208,15 +208,29 @@ test "the payment hash ignores the envelope fields tiles stamp" {
 
 test "FNV-1a payment hash matches expected value from fixture" {
     // Fields: idempotency_key=1 (u64), account_id=2 (u32), amount_cents=100
-    // (i64->u64), currency "USD"; seed 0 (AUDIT_INITIAL_HASH), little-endian.
+    // (i64->u64), currency code (u8, TK_CURRENCY_USD); seed 0
+    // (AUDIT_INITIAL_HASH), little-endian.
     // The same order as runtime.zig:stableEventHash.
     const fixture = makeFixture();
     var h: u64 = 0;
     fnv(&h, 1, 8);
     fnv(&h, 2, 4);
     fnv(&h, @bitCast(@as(i64, 100)), 8);
-    for ("USD") |c| h = (h ^ @as(u64, c)) *% 0x100000001b3;
+    fnv(&h, audit_mod.TK_CURRENCY_USD, 1);
     try std.testing.expectEqual(eventHash(&fixture), h);
+}
+
+test "the payment hash depends on the currency code" {
+    // A EUR payment is a different request from the same USD payment, so
+    // tkdedu never folds one into the other.
+    const usd = makeFixture();
+    var eur = makeFixture();
+    eur.body.payment.currency = audit_mod.TK_CURRENCY_EUR;
+    try std.testing.expect(eventHash(&usd) != eventHash(&eur));
+    // The payment padding is not content.
+    var padded = makeFixture();
+    @memset(&padded.body.payment._pad, 0xa5);
+    try std.testing.expectEqual(eventHash(&usd), eventHash(&padded));
 }
 
 fn agentFixture() TkEvent {
@@ -283,9 +297,21 @@ test "an agent request's hash ignores every padding byte a producer controls" {
 
 test "tknorm validates each kind's own fields" {
     try std.testing.expect(eventValid(&makeFixture()));
-    var bad_currency = makeFixture();
-    bad_currency.body.payment.currency = .{ 'E', 'U', 'R' };
-    try std.testing.expect(!eventValid(&bad_currency));
+    // Every supported currency is valid; NONE and codes past the list are not.
+    var code: u8 = 1;
+    while (code < audit_mod.TK_CURRENCY_CNT) : (code += 1) {
+        var ok = makeFixture();
+        ok.body.payment.currency = code;
+        try std.testing.expect(eventValid(&ok));
+    }
+    for ([_]u8{ audit_mod.TK_CURRENCY_NONE, audit_mod.TK_CURRENCY_CNT, 0xff }) |bad| {
+        var bad_currency = makeFixture();
+        bad_currency.body.payment.currency = bad;
+        try std.testing.expect(!eventValid(&bad_currency));
+    }
+    var negative = makeFixture();
+    negative.body.payment.amount_cents = -1;
+    try std.testing.expect(!eventValid(&negative));
     var zero = makeFixture();
     zero.body.payment.amount_cents = 0;
     try std.testing.expect(!eventValid(&zero));
@@ -318,7 +344,7 @@ fn policyUpdateFixture(op: u8, limit_cents: i64) TkEvent {
     const u = &ev.body.policy_update;
     u.op = op;
     u.actor_role = audit_mod.TK_POLICY_ROLE_ADMIN;
-    u.currency = .{ 'U', 'S', 'D' };
+    u.currency = audit_mod.TK_CURRENCY_USD;
     u.limit_cents = limit_cents;
     return ev;
 }
@@ -335,9 +361,17 @@ test "tknorm validates a policy update's shape, not who may send it" {
     try std.testing.expect(!eventValid(&policyUpdateFixture(0, 1)));
     try std.testing.expect(!eventValid(&policyUpdateFixture(4, 1)));
 
-    var eur = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
-    eur.body.policy_update.currency = .{ 'E', 'U', 'R' };
-    try std.testing.expect(!eventValid(&eur));
+    var code: u8 = 1;
+    while (code < audit_mod.TK_CURRENCY_CNT) : (code += 1) {
+        var ok = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
+        ok.body.policy_update.currency = code;
+        try std.testing.expect(eventValid(&ok));
+    }
+    for ([_]u8{ audit_mod.TK_CURRENCY_NONE, audit_mod.TK_CURRENCY_CNT, 0xff }) |bad| {
+        var bad_currency = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
+        bad_currency.body.policy_update.currency = bad;
+        try std.testing.expect(!eventValid(&bad_currency));
+    }
 
     // The role is tkpoly's to judge: a non-admin update is still well formed.
     var other_role = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
@@ -360,6 +394,11 @@ test "a policy update's hash is its request: not what tkpoly stamps, not padding
     var role = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
     role.body.policy_update.actor_role = 2;
     try std.testing.expect(eventHash(&base) != eventHash(&role));
+    var eur = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
+    eur.body.policy_update.currency = audit_mod.TK_CURRENCY_EUR;
+    try std.testing.expect(eventHash(&base) != eventHash(&eur));
+    @memset(&stamped.body.policy_update._pad0, 0x5a);
+    try std.testing.expectEqual(eventHash(&base), eventHash(&stamped));
     // The kind is part of the hash.
     try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
 }

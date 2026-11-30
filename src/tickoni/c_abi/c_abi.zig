@@ -22,6 +22,8 @@ pub const tkrepl = @import("tkrepl.zig");
 pub const tkpass = @import("tkpass.zig");
 pub const multipart = @import("multipart.zig");
 pub const tkaudit = @import("c_abi_audit");
+/// The shared currency enum (schema/currency/currency.zig).
+pub const currency = @import("currency");
 pub const tknorm = @import("tknorm.zig");
 pub const tkgate = @import("tkgate.zig");
 pub const tkings = @import("tkings.zig");

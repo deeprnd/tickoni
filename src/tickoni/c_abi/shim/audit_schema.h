@@ -488,6 +488,7 @@ _Static_assert( offsetof(AuditHeader, capability_envelope_id)==112UL, "AuditHead
 
 #include "tk_agent_wire.h"
 #include "tk_event_wire.h"
+#include "tk_cnc_app.h"
 #include "tk_diag_fragment.h"
 #include "tkrepl_frag.h"
 
