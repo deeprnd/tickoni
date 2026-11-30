@@ -238,13 +238,22 @@ fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: 
     );
     try File.writeStreamingAll(stdout, init.io, metrics_line);
     // The payment policy tkpoly holds (set only by policy update events from
-    // the terminal; none until one is created).
+    // the terminal; none until one is created): one limit per currency, 0
+    // where that currency has none.
     const policy_line = try std.fmt.bufPrint(
         &buf,
-        "policy: present={d} limit_cents={d} version={d} updates_applied={d} updates_denied={d}\n",
-        .{ metrics.policy_present, metrics.policy_limit_cents, metrics.policy_version, metrics.policy_updates_applied, metrics.policy_updates_denied },
+        "policy: version={d} updates_applied={d} updates_denied={d}\n",
+        .{ metrics.policy_version, metrics.policy_updates_applied, metrics.policy_updates_denied },
     );
     try File.writeStreamingAll(stdout, init.io, policy_line);
+    for (c_abi.currency.all) |cur| {
+        const limit_line = try std.fmt.bufPrint(
+            &buf,
+            "policy: currency={s} present={d} limit_cents={d}\n",
+            .{ cur.isoCode(), @intFromBool(metrics.policyPresent(cur)), metrics.policyLimitCents(cur) },
+        );
+        try File.writeStreamingAll(stdout, init.io, limit_line);
+    }
 
     try sup.stopProcess(init.io);
     try File.writeStreamingAll(stdout, init.io, "tickoni-supervisor: process-mode pipeline stopped\n");

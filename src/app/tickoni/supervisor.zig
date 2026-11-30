@@ -1088,12 +1088,12 @@ pub const Supervisor = struct {
         allowed: u64 = 0,
         denied: u64 = 0,
         /// tkpoly: policy update events applied and denied, and the payment policy
-        /// it holds (limit_cents is 0 while none is present; present is 0 or 1).
+        /// it holds: a limit per currency (0 while that currency has none).
         policy_updates_applied: u64 = 0,
         policy_updates_denied: u64 = 0,
-        policy_limit_cents: u64 = 0,
+        /// One limit per currency, indexed by Currency.index().
+        policy_limit_cents: [c_abi.currency.count]u64 = @splat(0),
         policy_version: u64 = 0,
-        policy_present: u64 = 0,
         audited: u64 = 0,
         // Observer counters (tkrepl, metric, tkdiag)
         replay_checked: u64 = 0,
@@ -1116,6 +1116,17 @@ pub const Supervisor = struct {
         agent_embeddings: u64 = 0,
         /// tkcase: event fragments forwarded, summed over tkpoly and tkdisp.
         forwarded: u64 = 0,
+
+        /// The limit tkpoly holds for `cur`, 0 while it has none.
+        pub fn policyLimitCents(self: *const @This(), cur: c_abi.currency.Currency) u64 {
+            return self.policy_limit_cents[cur.index()];
+        }
+
+        /// Whether tkpoly holds a policy for `cur` (a created or updated limit
+        /// is > 0, so a nonzero gauge means present).
+        pub fn policyPresent(self: *const @This(), cur: c_abi.currency.Currency) bool {
+            return self.policy_limit_cents[cur.index()] != 0;
+        }
     };
 
     /// v2.14.S1.T14 visibility: the CPU placement layout validated at
@@ -1186,9 +1197,8 @@ pub const Supervisor = struct {
                                         .denied => snap.denied += v,
                                         .policy_updates_applied => snap.policy_updates_applied = v,
                                         .policy_updates_denied => snap.policy_updates_denied = v,
-                                        .policy_limit_cents => snap.policy_limit_cents = v,
+                                        .policy_limit_cents => snap.policy_limit_cents[c.lane] = v,
                                         .policy_version => snap.policy_version = v,
-                                        .policy_present => snap.policy_present = v,
                                         .audited => snap.audited = v,
                                         .replay_checked => snap.replay_checked = v,
                                         .replay_match => snap.replay_match = v,
@@ -1254,9 +1264,8 @@ pub const Supervisor = struct {
                                             .denied => snap.denied += v,
                                             .policy_updates_applied => snap.policy_updates_applied = v,
                                             .policy_updates_denied => snap.policy_updates_denied = v,
-                                            .policy_limit_cents => snap.policy_limit_cents = v,
+                                            .policy_limit_cents => snap.policy_limit_cents[c.lane] = v,
                                             .policy_version => snap.policy_version = v,
-                                            .policy_present => snap.policy_present = v,
                                             .audited => snap.audited = v,
                                             .replay_checked => snap.replay_checked = v,
                                             .replay_match => snap.replay_match = v,
@@ -1312,9 +1321,8 @@ pub const Supervisor = struct {
                     .denied => snap.denied += v,
                     .policy_updates_applied => snap.policy_updates_applied = v,
                     .policy_updates_denied => snap.policy_updates_denied = v,
-                    .policy_limit_cents => snap.policy_limit_cents = v,
+                    .policy_limit_cents => snap.policy_limit_cents[c.lane] = v,
                     .policy_version => snap.policy_version = v,
-                    .policy_present => snap.policy_present = v,
                     .audited => snap.audited = v,
                     .replay_checked => snap.replay_checked = v,
                     .replay_match => snap.replay_match = v,
@@ -1349,12 +1357,12 @@ pub const Supervisor = struct {
         allowed: u64 = 0,
         denied: u64 = 0,
         /// tkpoly: policy update events applied and denied, and the payment policy
-        /// it holds (limit_cents is 0 while none is present; present is 0 or 1).
+        /// it holds: a limit per currency (0 while that currency has none).
         policy_updates_applied: u64 = 0,
         policy_updates_denied: u64 = 0,
-        policy_limit_cents: u64 = 0,
+        /// One limit per currency, indexed by Currency.index().
+        policy_limit_cents: [c_abi.currency.count]u64 = @splat(0),
         policy_version: u64 = 0,
-        policy_present: u64 = 0,
         audited: u64 = 0,
         replay_checked: u64 = 0,
         replay_match: u64 = 0,
@@ -1434,9 +1442,8 @@ pub const Supervisor = struct {
                 .denied => snap.denied += v,
                 .policy_updates_applied => snap.policy_updates_applied = v,
                 .policy_updates_denied => snap.policy_updates_denied = v,
-                .policy_limit_cents => snap.policy_limit_cents = v,
+                .policy_limit_cents => snap.policy_limit_cents[c.lane] = v,
                 .policy_version => snap.policy_version = v,
-                .policy_present => snap.policy_present = v,
                 .audited => snap.audited = v,
                 .replay_checked => snap.replay_checked = v,
                 .replay_match => snap.replay_match = v,

@@ -34,11 +34,12 @@ pub const CounterField = enum {
     /// tkpoly: policy update events applied, and denied (by role or state).
     policy_updates_applied,
     policy_updates_denied,
-    /// tkpoly gauges: the payment policy it holds. limit_cents is 0 while
-    /// none is present; the version increments on each applied change.
+    /// tkpoly gauges: the payment policy it holds. The version increments on
+    /// each applied change, for any currency. policy_limit_cents has one entry
+    /// per currency (its `lane` is the currency index) and is 0 while that
+    /// currency has no policy.
     policy_limit_cents,
     policy_version,
-    policy_present,
     audited,
     // Observer tile counters
     replay_checked,
@@ -66,7 +67,31 @@ pub const CounterField = enum {
     metric_boot_timestamp,
 };
 
-pub const CounterSchemaEntry = struct { idx: u8, field: CounterField };
+pub const CounterSchemaEntry = struct {
+    idx: u8,
+    field: CounterField,
+    /// For a per-currency field (policy_limit_cents): the currency index
+    /// (c_abi.currency.Currency.index). 0 for every other field.
+    lane: u8 = 0,
+};
+
+/// tkpoly's slots (tk_cnc_app.h): its counters, the version, and one limit
+/// gauge per supported currency, so a new currency needs no edit here.
+const tkpoly_counters: []const CounterSchemaEntry = blk: {
+    const slot = c_abi.tkpoly;
+    const n_currency = c_abi.currency.count;
+    var out: [5 + n_currency]CounterSchemaEntry = undefined;
+    out[0] = .{ .idx = slot.cnc_slot_allowed, .field = .allowed };
+    out[1] = .{ .idx = slot.cnc_slot_denied, .field = .denied };
+    out[2] = .{ .idx = slot.cnc_slot_updates_applied, .field = .policy_updates_applied };
+    out[3] = .{ .idx = slot.cnc_slot_updates_denied, .field = .policy_updates_denied };
+    out[4] = .{ .idx = slot.cnc_slot_policy_version, .field = .policy_version };
+    for (c_abi.currency.all, 0..) |cur, i| {
+        out[5 + i] = .{ .idx = slot.cnc_slot_limit0 + cur.index(), .field = .policy_limit_cents, .lane = @intCast(cur.index()) };
+    }
+    const final = out;
+    break :blk &final;
+};
 
 /// A tile's part in the diagnostic fan-in (plans/v2.10-s14-tkdiag-fan-in.md).
 /// A `producer` may have one extra, optional output link to tkdiag, which is
@@ -176,15 +201,7 @@ pub const entries = [_]TileEntry{
     },
     .{
         .id = tile_ids.tkpoly,
-        .counters = &.{
-            .{ .idx = 0, .field = .allowed },
-            .{ .idx = 1, .field = .denied },
-            .{ .idx = 2, .field = .policy_updates_applied },
-            .{ .idx = 3, .field = .policy_updates_denied },
-            .{ .idx = 4, .field = .policy_limit_cents },
-            .{ .idx = 5, .field = .policy_version },
-            .{ .idx = 6, .field = .policy_present },
-        },
+        .counters = tkpoly_counters,
         .in_cnt = 1,
         .out_cnt = 1,
         .cardinality = .spine_fan,
