@@ -163,6 +163,10 @@ fn eqlPayload(a: schema.AuditEvent.Payload, b: schema.AuditEvent.Payload) bool {
                 av.total_allocated_cents == bv.total_allocated_cents,
             else => false,
         },
+        .agent_tier_change => |av| switch (b) {
+            .agent_tier_change => |bv| av.previous_tier == bv.previous_tier and av.tier == bv.tier,
+            else => false,
+        },
     };
 }
 
@@ -292,6 +296,11 @@ pub fn computeWireRecordHash(event: wire.Event) u64 {
             c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.instrument_count));
             c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.rejected_count));
             c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.total_allocated_cents));
+        },
+        15 => {
+            const p = &event.payload.agent_tier_change;
+            c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.previous_tier));
+            c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.tier));
         },
         else => {},
     }

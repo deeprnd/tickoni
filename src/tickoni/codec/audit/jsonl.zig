@@ -1,10 +1,11 @@
 //! Audit event JSONL serialization.
 //!
 //! Converts `schema.AuditEvent` records into one-line JSON for the append-only
-//! audit log. Handles all 14 payload record types (source_event, normalization,
+//! audit log. Handles every payload record type (source_event, normalization,
 //! policy_decision, model_call, financial_adapter_call, proposal,
 //! destination_check, limit_check, approval_required, denial,
-//! telemetry_checkpoint, replay_result, deduplication, case_creation).
+//! telemetry_checkpoint, replay_result, deduplication, case_creation,
+//! case_completion, agent_tier_change).
 //!
 //! Usage: call `formatJsonLine` with an AuditEvent and a `std.io.Writer` to
 //! emit a single JSONL record followed by a newline.
@@ -51,6 +52,7 @@ pub fn formatJsonLine(event: schema.AuditEvent, writer: anytype) !void {
         .deduplication => "deduplication",
         .case_creation => "case_creation",
         .case_completion => "case_completion",
+        .agent_tier_change => "agent_tier_change",
     };
     try writer.print("\"record_type\":\"{s}\",", .{record_type});
     try writer.writeAll("\"payload\":");
@@ -175,6 +177,12 @@ fn writePayloadJson(payload: schema.AuditEvent.Payload, writer: anytype) !void {
             try writer.print("\"instrument_count\":{d},", .{p.instrument_count});
             try writer.print("\"rejected_count\":{d},", .{p.rejected_count});
             try writer.print("\"total_allocated_cents\":{d}", .{p.total_allocated_cents});
+            try writer.writeAll("}");
+        },
+        .agent_tier_change => |p| {
+            try writer.writeAll("{");
+            try writer.print("\"previous_tier\":{d},", .{p.previous_tier});
+            try writer.print("\"tier\":{d}", .{p.tier});
             try writer.writeAll("}");
         },
     }

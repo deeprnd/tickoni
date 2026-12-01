@@ -26,6 +26,7 @@ pub const ScopeKind = enum(u8) {
     model = c.TK_CAPENV_SCOPE_MODEL,
     policy = c.TK_CAPENV_SCOPE_POLICY,
     order = c.TK_CAPENV_SCOPE_ORDER,
+    agent_tier = c.TK_CAPENV_SCOPE_AGENT_TIER,
 };
 
 /// The domain scope of the event's kind.
@@ -33,6 +34,7 @@ pub const Scope = union(ScopeKind) {
     model: struct { account_id: u64, model_id: []const u8 },
     policy: struct { op: u8, currency: u8, max_order_notional_cents: i64, max_ticker_bps: u16, max_sector_bps: u16 },
     order: struct { account_id: u32, currency: u8, side: u8, sector: u8, industry: u8, ticker: []const u8, notional_cents: i64 },
+    agent_tier: struct { tier: u8 },
 };
 
 /// One request envelope. String fields are taken up to their first NUL and
@@ -119,6 +121,7 @@ pub fn encode(e: Envelope, buf: *[encoding_max]u8) []const u8 {
             w.str(o.ticker);
             w.int(i64, o.notional_cents);
         },
+        .agent_tier => |a| w.int(u8, a.tier),
     }
     return buf[0..w.len];
 }
@@ -192,6 +195,20 @@ fn policyEnvelope() Envelope {
     };
 }
 
+fn agentTierEnvelope() Envelope {
+    return .{
+        .capability = "agent_tier.update",
+        .actor_id = 1,
+        .actor_role = "policy_admin",
+        .workflow = "policy_administration",
+        .case_id = 0,
+        .run_id = 0,
+        .environment = .production,
+        .policy_version = "trading_order.v0",
+        .scope = .{ .agent_tier = .{ .tier = 7 } },
+    };
+}
+
 test "known-answer vectors, one per scope kind" {
     // Computed by an independent SipHash-1-3 and encoder (checked against
     // Firedancer's SipHash-1-3 test vectors), not by this code: a change here
@@ -201,10 +218,13 @@ test "known-answer vectors, one per scope kind" {
     try t.expectEqual(@as(u64, 0x5ef54ca6dc2081fa), id(orderEnvelope()));
     try t.expectEqual(@as(u64, 0x0dfb1af0621365df), id(modelEnvelope()));
     try t.expectEqual(@as(u64, 0x11dd20c560ee9b07), id(policyEnvelope()));
+    // Agent tier scope (kind 5), added under encoding version 2.
+    try t.expectEqual(@as(u64, 0x91a8d6a4f510ff45), id(agentTierEnvelope()));
     var buf: [encoding_max]u8 = undefined;
     try t.expectEqual(@as(usize, 134), encode(orderEnvelope(), &buf).len);
     try t.expectEqual(@as(usize, 149), encode(modelEnvelope(), &buf).len);
     try t.expectEqual(@as(usize, 117), encode(policyEnvelope(), &buf).len);
+    try t.expectEqual(@as(usize, 108), encode(agentTierEnvelope(), &buf).len);
 }
 
 test "the same scope gives the same id" {
@@ -380,6 +400,22 @@ test "parity: a policy update's id is the C id" {
         e.environment = env;
         try t.expectEqual(id(e), tkpoly_envelope_id(&ev, env.code(), 0));
     }
+}
+
+test "parity: an agent tier update's id is the C id, and the tier moves it" {
+    var ev = eventBase(c.TK_EVENT_KIND_AGENT_TIER_UPDATE);
+    ev.case_id = 0;
+    ev.actor_id = 1;
+    ev.actor_role = ActorRole.policy_admin.code();
+    ev.workflow = Workflow.policy_administration.code();
+    ev.body.agent_tier_update.tier = 7;
+    try t.expectEqual(@as(u64, 0x91a8d6a4f510ff45), tkpoly_envelope_id(&ev, Environment.production.code(), 0));
+    var other = ev;
+    other.body.agent_tier_update.tier = 8;
+    var e = agentTierEnvelope();
+    e.scope.agent_tier.tier = 8;
+    try t.expectEqual(id(e), tkpoly_envelope_id(&other, Environment.production.code(), 0));
+    try t.expect(id(e) != id(agentTierEnvelope()));
 }
 
 test "parity: an agent request's id is the C id, with the event's case and the run tkdisp gives it" {
