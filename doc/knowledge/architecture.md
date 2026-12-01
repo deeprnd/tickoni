@@ -609,6 +609,77 @@ approval IDs, downstream action IDs, signatures, and evidence references.
 Large payloads should be content-addressed instead of duplicated into every
 audit record.
 
+### Capability Envelope
+
+Two objects are called a capability envelope, and the audit record names
+each one by a different field:
+
+| Object | What it is | Identified by |
+|---|---|---|
+| Request envelope | The concrete action asked for and checked against policy: capability name, actor, role, workflow, case or run id, environment, policy version, budget, and the domain scope (account, amount, currency, ...). | `capability_envelope_id`: a content hash of the envelope |
+| Permitted envelope | The grant: the scope, limits, frequency and approval rules a capability allows ([capabilities.md](../strategy/capabilities.md), Capability Shape). | The policy version: `header.policy_version` and the decision's `rule_id` |
+
+`capability_envelope_id` answers "what exactly was asked, by whom, under which
+capability"; the policy version answers "which rules judged it". The envelope
+id never folds in limits or any other part of the grant.
+
+Fields, in hash order:
+
+| Field | Payment event | Agent request event | Policy update event |
+|---|---|---|---|
+| `capability` | `payment_retry.propose` | `scope.capability` | `policy.modify` |
+| `actor_id` | the event's (`TkEvent.actor_id`) | `scope.actor_id` | the event's |
+| `actor_role` | the event's role code, by name | `scope.actor_role` | the event's role code, by name |
+| `workflow` | the event's workflow code, by name | `scope.workflow` | the event's workflow code, by name |
+| `case_id` | `TkEvent.case_id` | `TkEvent.case_id` (tkdisp copies it into `scope.case_id`) | `TkEvent.case_id` |
+| `run_id` | 0 | the run tkdisp gives the request (`source_offset + 1`, `scope.run_id`) | 0 |
+| `environment` | the deployment manifest's (`tk_environment.h`) | the same | the same |
+| `policy_version` | `payment.v<N>`, the payment policy it is decided under | `scope.policy_version` | `payment.v<N>`, the policy before the update |
+| `budget_id` | empty | `scope.budget_id` | empty |
+| domain scope | payment: `account_id`, `currency`, `amount_cents` | model: `account_id`, `model_id` | policy: `op`, `currency`, `limit_cents` |
+
+Not in the envelope: the idempotency key, trace id, source offset, event hash,
+prompt hash, request id, token limits and timeouts. They identify the event or
+its content, not the scope that was checked, and the record already carries
+them.
+
+The producer sets the actor id, role and workflow of a payment or policy
+update on the event; tkgate and tkings refuse one whose role or workflow is
+not a known code (`TK_ACTOR_ROLE_*`, `TK_WORKFLOW_*` in `tk_event_wire.h`). An
+agent request names its actor only in its scope, and its event-level actor
+fields must be zero. Once the terminal tile authenticates sessions, it sets
+these fields from the session.
+
+<!-- cspell:ignore capenv -->
+**Encoding.** `capability_envelope_id = SipHash1-3(AUDIT_HASH_K0,
+AUDIT_HASH_K1, encoding)`. The encoding is the tag `tk.capenv` and an encoding
+version byte (1), then every field in the order above: integers as fixed-width
+little-endian (`u64` ids, `u8` environment), strings as a `u8` length and the
+bytes up to the first NUL, then the scope kind (`u8`: payment 1, model 2,
+policy 3) and that kind's fields (`account_id` `u32` for a payment and `u64`
+for a model scope, `currency` and `op` `u8`, amounts `i64`). A change to the
+encoding is a new encoding version, never a silent collision. There is one C
+implementation, `tk_capability_envelope_hash()` (`tk_capability_envelope.h`),
+and one Zig mirror (`src/tickoni/schema/capability/envelope.zig`) for the
+fixtures, kept equal by a parity test.
+
+**Per-record rule.** The header's `capability_envelope_id` is the id of the
+request envelope whose capability decision the record records, or 0 when the
+record records no capability decision:
+
+| Record | `capability_envelope_id` |
+|---|---|
+| Payment, agent-request and policy-update decisions (tkpoly) | the event's envelope id, stamped on `TkEvent.capability_envelope_id` by tkpoly and copied by tkaudt |
+| An upstream verdict tkpoly preserves | 0: tkpoly reached no decision of its own |
+| tknorm and tkdedu drops (malformed, duplicate) | 0: the event never reached a capability decision |
+| Model call and model denial (tkmodl) | the envelope id of the agent request it serves |
+| Agent proposal and denial (tkagnt) | the same id; 0 for a request whose scope is malformed |
+| Case creation and completion, replay result | 0 |
+
+tkpoly's decision on an agent request, its model record and its agent record
+hash the same fields, so all three carry the same id. That links them in the
+chain without another field.
+
 ### Why Binary And JSONL Both Exist
 
 Tickoni needs two audit encodings because one format is optimized for runtime

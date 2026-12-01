@@ -97,6 +97,12 @@ crypto_transfer.initiate
 ```
 
 The name is never enough. The policy scope defines the permitted envelope.
+The concrete action a request asks for is its request envelope, and every
+audit record that records a capability decision carries the request
+envelope's content hash, `capability_envelope_id`. The fields, the canonical
+encoding and the rule for which record carries which id are defined in
+[architecture.md](../knowledge/architecture.md), Audit Journal, Capability
+Envelope.
 
 ```toml
 capability = "trading_order.place"
@@ -155,6 +161,22 @@ dimensions.
 - customer, merchant, account, portfolio, or legal entity
 - policy version
 - environment: development, demo, staging, production
+
+The runtime knows these roles and workflows by one-byte code
+(`TK_ACTOR_ROLE_*` and `TK_WORKFLOW_*` in `tk_event_wire.h`; codes are append
+only, and 0 is none). A payment or policy update must name one of each:
+
+| Role | Workflow |
+|---|---|
+| `payment_exception_investigator` | `payment_exception` |
+| `reconciliation_investigator` | `reconciliation_break` |
+| `trading_ops_reviewer` | `trading_control` |
+| `policy_admin` | `policy_administration` |
+
+`policy_admin` is the only role that may change the payment policy, through
+the `policy.modify` capability in the `policy_administration` workflow. The
+gate checks only that a role and a workflow are known values, not that they
+belong together: that pairing is policy.
 
 ### Payment And Banking Scope
 

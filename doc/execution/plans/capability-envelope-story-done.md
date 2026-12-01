@@ -1,8 +1,8 @@
 # Capability envelope story — plan
 
-**Status:** ready to implement. Every owner decision is made (D1–D8, below),
-and the prerequisite has landed: since the release-identity story
-(`release-identity-and-manifest-story.md`), every tile carries the deployment
+**Status:** implemented and verified on Linux (2026-12-01). The macOS and
+Windows lanes remain to run in CI. Every owner decision is recorded (D1–D9,
+below), and the release-identity prerequisite supplies the deployment
 environment in `tile->tickoni.environment`.
 **Resolves:** the `capability_envelope_id` part of MNT-02
 (`doc/execution/audits/stories/V2.10.S14-maintainability-audit.md`), tracked as
@@ -84,7 +84,7 @@ defined; a domain scope is added in the story that adds its event kind.
 | `environment` | `tile->tickoni.environment`, from the manifest (D5) | the same | the same |
 | `policy_version` | `"payment.v<N>"` (tkpoly, as in MNT-02) | `scope.policy_version` | `"payment.v<N>"` before the update |
 | `budget_id` | none (empty) | `scope.budget_id` | none (empty) |
-| domain scope | payment: `account_id`, `currency`, `amount_cents` | model: `model_id` | policy: `op`, `currency`, `limit_cents` |
+| domain scope | payment: `account_id`, `currency`, `amount_cents` | model: `scope.account_id`, `model_id` (D9) | policy: `op`, `currency`, `limit_cents` |
 
 Not in the envelope: idempotency key, trace id, source offset, event hash,
 prompt hash, request id, token limits and timeouts. They identify the event or
@@ -168,6 +168,7 @@ Each one is on `AGENTS.md`'s "Ask Before You Change" list.
 | D6 | A policy update would carry the role twice: in its body (`actor_role`, which tkpoly authorizes on today) and on the event (D2). | The event-level role is the only one. tkpoly authorizes policy updates on it, and the body's `actor_role` byte becomes padding. This changes the wire format and tkpoly's authorization input. |
 | D7 | An agent request would carry identity twice: in its scope (actor id, role and workflow, as strings) and on the event (D2). | The scope stays the only source for agent requests. tkgate refuses an agent request whose event-level actor id, role or workflow is nonzero, so one event cannot claim two actors. |
 | D8 | The known roles and workflows (the enums of D2). | Only names the docs already define, as append-only codes with 0 = none. Roles: `policy_admin`, `payment_exception_investigator`, `reconciliation_investigator`, `trading_ops_reviewer`. Workflows: `payment_exception`, `reconciliation_break`, `trading_control`, `policy_administration` (D4). tkgate checks only that a value is one of these, not whether a role fits the event kind: that pairing is policy, and tkpoly has no such rule today, so none is invented. |
+| D9 | An agent request's scope carries `account_id` beside `model_id`; AGENTS.md requires the account in sensitive scope. | The model scope hashes `account_id` (`u64`) then `model_id`. Decided 2026-12-01, while implementing. |
 
 ## Implementation steps
 
@@ -247,9 +248,14 @@ what".
 
 ### Step 7: Fixtures and codecs → verify: both lanes
 
-- Move `test/fixtures/investment/mod.zig` to the Zig mirror, then regenerate
-  the replay fixture on purpose with `just gen-audit-fixtures` (the replay test
-  only compares since the release-identity story) and review its diff.
+- Move the synthetic investment audit trace in
+  `test/fixtures/investment/audit_trace.zig` to the Zig mirror for its modeled
+  model and agent records. The other synthetic records have no modeled
+  request envelope and carry 0 (owner clarification, 2026-12-01). Then
+  regenerate the replay fixture on purpose with `just gen-audit-fixtures`
+  (the replay test only compares since the release-identity story) and review
+  its diff. The model request's string label in `mod.zig` remains outside the
+  content hash, as D3 specifies.
 - Check that the JSONL tests still pass. The header field is unchanged, so the
   codecs need no change. The binary (protobuf) codec does not compile and
   nothing calls it (release-identity story, "Found while implementing"), so it
@@ -276,16 +282,16 @@ what".
 | `src/tickoni/c_abi/shim/tk_model_stem.c`, `tk_agent_stem.c`, `tk_model_request.h` | Content hash in place of `tk_model_envelope_hash()` (D3) |
 | `src/tickoni/c_abi/shim/audit_schema.h` | Field comment states the per-record rule |
 | `src/tickoni/test/integration/{ingest_harness,test_tile_tkgate,test_tile_tkpoly,test_tile_tkaudt,test_tile_tkagnt,test_tile_tkmodl}.zig` | Tests above |
-| `src/tickoni/test/fixtures/investment/mod.zig` | Use the Zig mirror |
+| `src/tickoni/test/fixtures/investment/audit_trace.zig` | Use the Zig mirror for modeled model and agent records; use 0 for unmodeled records |
 | `doc/execution/plans/audit-debt-tracking.md`, the V2.10.S14 audit | Close the debt |
 
 ## Verification
 
-- [x] D1–D8 decided and recorded
-- [ ] `just build-tk`, `zig build lint-check-tk`
-- [ ] `just test-unit-tk`: hash determinism, field sensitivity, known-answer vectors, C/Zig parity
-- [ ] `just test-integration-tk`: the tkgate, tkpoly, tkaudt, tkagnt and tkmodl tests above; replay stability (the same inputs give the same ids and chain)
-- [ ] `just quality-check-all`
-- [ ] Every `TkEvent` size and offset assertion updated deliberately, with the wire version bumped
+- [x] D1–D9 decided and recorded
+- [x] `just build-tk`, `zig build lint-check-tk`
+- [x] `just test-unit-tk`: hash determinism, field sensitivity, known-answer vectors, C/Zig parity
+- [x] `just test-integration-tk`: the tkgate, tkpoly, tkaudt, tkagnt and tkmodl tests above; replay stability (the same inputs give the same ids and chain)
+- [x] `just quality-check-all`
+- [x] Every `TkEvent` size and offset assertion updated deliberately, with the wire version bumped
 - [ ] macOS and Windows lanes (the id must not depend on the host)
-- [ ] Debt closed in `audit-debt-tracking.md` and the V2.10.S14 audit
+- [x] Debt closed in `audit-debt-tracking.md` and the V2.10.S14 audit
