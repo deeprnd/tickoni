@@ -1,4 +1,10 @@
-# Completed Plan: Retire Obsolete Stage Language And Reassess Deferred Controls
+# Plan: Retire Obsolete Stage Language And Reassess Deferred Controls
+
+**Status (2026-12-01): Complete for this cleanup and reassessment plan.** The
+Tickoni-owned terminology inventory is closed, and each former stage-based
+exception has a current requirement, verification boundary, and disposition
+below. This status does not close the separately owned capability, telemetry,
+replay, security-tooling, or terminal stories, or certify a release gate.
 
 ## Goal
 
@@ -120,7 +126,7 @@ The age of a stub is not a disposition.
    proposals and all 19 matching audit files in this pass.
 6. **Close the label inventory** -> verify: a case-insensitive search of
    tracked Tickoni-owned files finds no obsolete label in contents or paths.
-   Rename this plan to a stage-neutral completed-plan filename and remove its
+   Rename this plan to a stage-neutral filename and remove its
    literal search examples as part of closure. The sole permitted repository
    match is the unrelated upstream iterator comment identified above.
 
@@ -137,7 +143,7 @@ The age of a stub is not a disposition.
   behavior change has its own approved requirements and failing-then-passing
   test.
 
-## Implementation Record (2026-12-01)
+## Closeout And Remaining Delivery Work (2026-12-01)
 
 The terminology inventory was closed in Tickoni-owned source, configuration,
 and documentation. The code changes rename comments, test names, and one
@@ -146,22 +152,26 @@ story audits retain their dates and evidence, with a terminology note and a
 specific superseding disposition for the telemetry finding that had relied on
 the retired stage. The previous wording remains in Git history.
 
-| Requirement and owner | Observed supported path | Disposition and evidence |
-| --- | --- | --- |
-| Finance-native outcomes — [capability contract](../../strategy/capabilities.md), `tkpoly` | The policy outcome schema defines `allow`, `deny`, `require_approval`, `require_more_evidence`, and `escalate`. The synthetic payment limit path exercises its applicable decisions; it does not demonstrate every capability. | Schema and payment-path assertions remain in `just test-unit-tk`. Full capability coverage remains open under the owning capability stories and cannot be inferred from the example in `architecture.md`. No policy semantics changed. |
-| Credential rotation — [auth tiles](../../knowledge/auth-tiles.md), model/adapter/execution owners | The current topology has no Solana validator keyswitch objects. It does not provide a credential-rotation mechanism for future credential-bearing tiles. | Validator keyswitches are not a current Tickoni requirement. Any provider or adapter rotation needs its own approved scope, audit, and restart design before such tiles receive credentials. No key material or rotation authority was added. |
-| Portable isolation — [platform tiers](../../knowledge/platform-tiers.md), supervisor owner | The supported payment topology uses OS tile processes and Tango links. Retail parity excludes Linux-only seccomp and Landlock on every supported OS. | Seccomp is not a retail Tickoni release claim. The Tickoni seccomp recipe remains a no-op; process isolation must be verified by process integration tests, not by that recipe. |
-| Telemetry parity — [telemetry](../telemetry.md) and [observability](../observability.md), telemetry owner | Zig and C loggers remain separate; `TK_LOG_LEVEL` synchronizes Firedancer log levels. Current contracts require bounded signals, not one backend or Windows-only tags. | The old audit acceptance is superseded in `V2.22.S4-telemetry-audit.md`. Equivalent tile signals across supported OSes remain unverified here and cannot be claimed from that audit; verify in the platform process integration lane. |
-| Tooling gates — [security](../security.md) and [testing](../testing-tickoni.md), security/test owners | CodeQL, Tickoni seccomp/proof, local E2E, and Firedancer local coverage recipes still contain `@true`. Their aggregates can exit successfully without running those checks. | Recipes were left unchanged. The docs now say their exit status and E2E/security badges do not prove these checks ran. CodeQL and Tickoni security gaps remain in [audit debt](audit-debt-tracking.md) (#99–#102); local E2E and Firedancer coverage remain open test-infrastructure gaps. Do not claim those gates are satisfied. |
-| Process replay — [architecture](../../knowledge/architecture.md), replay owner | The payment process topology has an unlinked `tkrepl`; replay comparison is exercised in a separately wired case workflow. | The architecture now distinguishes these paths. A payment process run is not evidence of an end-to-end replay verdict. |
-| Terminal workflow — [V3.19 plan](v3.19.md), V3.19.S2 | The QML entry point is a placeholder. S2 requires case count and `/case N`; a multi-case sidebar is outside that story's scope. | The plan identifies this as proposed work and makes no implemented UX claim. Acceptance remains with the V3.19 stories. |
+| Requirement, owner, supported path | Observed versus required behavior | Severity for an unsupported claim | Verification and disposition |
+| --- | --- | --- | --- |
+| Finance-native outcomes — [capability contract](../../strategy/capabilities.md), `tkpoly` and owning capability stories; synthetic payment path | The schema has `allow`, `deny`, `require_approval`, `require_more_evidence`, and `escalate`. The payment limit path uses applicable decisions and denies unknown event kinds. It does not enforce every future financial capability. | High if full capability enforcement is claimed. | `test_tkpoly_during_frag.c` covers restrictive-verdict preservation and unknown-kind denial; `just test-unit-tk` passed. Current path is verified; broader capability delivery stays with its own stories, with no full-coverage claim here. |
+| Credential rotation — [auth tiles](../../knowledge/auth-tiles.md), `tkmodl`/`tkadpt`/`tkexec` owners; current topology | `topob.c` passes zero for validator keyswitch flags. No approved runtime credential-rotation path is provided by that mechanism. A credential-bearing integration needs a scoped, audited design before activation. | High if live credentials are introduced without such a design. | Source review confirms zero flags; no credential-rotation test or claim is made. Validator keyswitches are out of scope for the current topology; the governed model, adapter, and execution boundaries remain the required paths. |
+| Portable isolation — [platform support](../../knowledge/platform-tiers.md), supervisor owner; retail process topology | Tile processes and Tango links are used. Retail support excludes seccomp and Landlock on all six OS/architecture combinations. | No retail seccomp gap; high if process isolation is claimed without a process test. | `just test-integration-tk-infra-process` passed with loopback access. The Tickoni seccomp recipe is unchanged and supplies no isolation evidence. Issue #101 is reclassified in [audit debt](audit-debt-tracking.md) as inapplicable to retail. |
+| Telemetry — [telemetry](../telemetry.md), [observability](../observability.md), telemetry owner; runtime tile signals | Zig and C use separate loggers, with `TK_LOG_LEVEL` synchronizing Firedancer log levels. Current contracts require bounded signals and platform parity, not a single backend or Windows-only tags. | Medium for a claim that every OS emits equivalent tile signals. | The stage-based acceptance is superseded in `V2.22.S4-telemetry-audit.md`. Linux process tests passed, but all-platform signal equivalence is not established by this audit; that claim remains blocked until the telemetry owner verifies it in the platform integration matrix. |
+| Tooling evidence — [security](../security.md), [testing](../testing-tickoni.md), security/test owners; local aggregates | CodeQL, Tickoni proof, local E2E, and Firedancer local coverage still have `@true` recipes. The Tickoni seccomp recipe is also a no-op but does not represent a retail requirement. Successful aggregates cannot prove those checks ran. | High for an unqualified release-gate claim. | The recipes remain unchanged. The E2E badge now stays neutral after a successful no-op aggregate; `just test-e2e-all` and `just test-unit-infra-tooling` verified that behavior. Security docs explicitly limit the aggregate badge's meaning. Open tooling items remain in [audit debt](audit-debt-tracking.md) (#99–#102); local E2E and FD coverage remain unverified. |
+| Process replay — [architecture](../../knowledge/architecture.md), replay owner; payment process topology | `tkrepl` is unlinked in this topology. A separately wired case workflow exercises replay comparison; the payment process run cannot prove a replay verdict. | High if payment process replay is claimed. | Process integration tests verify the supported process path, not an end-to-end replay verdict. The architecture excludes that claim until the replay owner wires and tests it in its own story. |
+| Terminal workflow — [V3.19 plan](v3.19.md), V3.19.S2; QML entry point | QML is a placeholder. S2 requires case count and `/case N`; a multi-case sidebar is outside S2. | Blocking for V3.19 acceptance, not for this terminology cleanup. | Source review and [S2 acceptance criteria](../../strategy/roadmap/stories/v3.19-s2.md) establish the boundary. The plan describes proposed work; the terminal implementation and its tests remain with V3.19. |
 
 The no-op recipes remain visible in aggregate command paths. A successful
-aggregate exit is therefore only evidence for the checks that actually ran;
-the open items above block any broader release-gate claim.
+aggregate exit is only evidence for checks that actually ran. The open items
+above block broader release-gate and feature-completion claims; they are not
+accepted on the basis of an earlier stage.
 
 Verification for the terminology-only code edits: `just test-unit-tk` passed;
 `XDG_RUNTIME_DIR=/tmp just test-integration-tk-infra-process` passed with
 loopback socket access for the metric tile; `git diff --check` passed. The
 Tickoni-owned content and working-tree path search for the retired label
 returned no matches. The unrelated upstream voting-iterator comment remains.
+For the badge correction, `just test-unit-infra-tooling` passed (27 tests), and
+`XDG_RUNTIME_DIR=/tmp just test-e2e-all` left the E2E badge neutral while its
+component recipes remained unchanged.
