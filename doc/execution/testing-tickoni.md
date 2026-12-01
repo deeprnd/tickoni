@@ -9,7 +9,7 @@ Tickoni repository.
   <!-- badge:build:end -->
 
   <!-- badge:quality:start -->
-  <img alt="Quality" src="https://img.shields.io/badge/quality-passing-brightgreen?style=flat-square" />
+  <img alt="Quality" src="https://img.shields.io/badge/quality-unknown-lightgrey?style=flat-square" />
   <!-- badge:quality:end -->
 
   <!-- badge:security:start -->
@@ -31,7 +31,7 @@ Tickoni repository.
   <!-- badge:system:end -->
 
   <!-- badge:e2e:start -->
-  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-passing-brightgreen?style=flat-square" />
+  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-not%20wired-lightgrey?style=flat-square" />
   <!-- badge:e2e:end -->
 </p>
 
@@ -49,10 +49,10 @@ The [Testing Firedancer](../testing.md) page is the Firedancer-style test
 guide. This file is intentionally separate for now so the current `justfile`
 command matrix can be documented without merging those two views.
 
-The E2E badge reflects the aggregate recipe's exit status. Both component E2E
-recipes currently return `@true`, so a green badge is not evidence that an E2E
-scenario ran. Use the named integration, system, or CI lane results for the
-coverage they actually provide.
+Both component E2E recipes currently return `@true`, so the E2E badge must
+remain neutral when their aggregate exits successfully. A failing aggregate
+may still show a failure. Use the named integration, system, or CI lane results
+for the coverage they actually provide.
 
 ## Test-Driven Development
 
@@ -146,8 +146,8 @@ Current placeholder test recipes:
   E2E-tk is waiting for third-party system integrations to be available locally.
 - `just test-system-fd` — no-op (`@true`). Firedancer system testing uses
   `test-e2e-fd` (also a no-op locally; CI exercises Firedancer integration-test directly).
-- `just test-e2e-fd` — no-op (`@true`). E2E-fd is stubbed for good cause:
-  CI exercises Firedancer's `integration-test` target directly through the
+- `just test-e2e-fd` — no-op (`@true`). CI exercises Firedancer's
+  `integration-test` target directly through the
   build stage rather than this local recipe. The local recipe provides no test
   evidence.
 
