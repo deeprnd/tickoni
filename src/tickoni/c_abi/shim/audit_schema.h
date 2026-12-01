@@ -94,6 +94,7 @@ enum {
     RECORD_DUPLICATION            = 12,
     RECORD_CASE_CREATION          = 13,
     RECORD_CASE_COMPLETION        = 14,
+    RECORD_AGENT_TIER_CHANGE      = 15,
 };
 
 /* ─── Header (matches Zig audit.Header struct) ─── */
@@ -236,6 +237,14 @@ typedef struct {
     uint8_t   rejected_count;
     int64_t   total_allocated_cents;
 } WireCaseCreationPayload;
+
+/* tkagnt applied an allowed agent tier update: the tier it served chat
+   requests at before, and the tier it serves them at from this record on
+   (TK_AGENT_TIER_* ordinals).  A refused update is a RECORD_DENIAL instead. */
+typedef struct {
+    uint8_t   previous_tier;
+    uint8_t   tier;
+} WireAgentTierChangePayload;
 
 /* ─── tkmodl wire contract (fixture/replay-only tkmodl, wire version 1) ───
 
@@ -472,6 +481,7 @@ typedef struct {
         WireDenialPayload     denial;
         WireCaseCreationPayload case_creation;   /* RECORD_CASE_CREATION and RECORD_CASE_COMPLETION */
         WireReplayResultPayload replay_result;   /* RECORD_REPLAY_RESULT */
+        WireAgentTierChangePayload agent_tier_change; /* RECORD_AGENT_TIER_CHANGE */
     };
 } AuditEvent;                   /* 488 */
 

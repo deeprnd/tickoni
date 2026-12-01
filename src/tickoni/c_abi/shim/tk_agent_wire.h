@@ -93,8 +93,9 @@ typedef struct {
     _Alignas(16) uint8_t trace_id[TK_TRACE_ID_SZ]; /* 96 - request trace */
 } TkAgentResultMsg;              /* 112 */
 
-/* tkagnt -> tkaudt.  record_type is RECORD_PROPOSAL for a completed run and
-   RECORD_DENIAL for a denied or failed one.  `has_model_record` says whether a
+/* tkagnt -> tkaudt.  record_type is RECORD_PROPOSAL for a completed run,
+   RECORD_DENIAL for a denied or failed one, and RECORD_AGENT_TIER_CHANGE for
+   an applied tier update.  `has_model_record` says whether a
    tkmodl record with request_id == agent_seq precedes this one (a run denied at
    routing, or one whose model never answered, has none): tkaudt waits for that
    record before committing this one, and for nothing else. */
@@ -111,6 +112,7 @@ typedef struct {
     union {
         WireProposalPayload proposal;
         WireDenialPayload   denial;
+        WireAgentTierChangePayload agent_tier_change;
     } payload;                         /* 80 */
     uint64_t  case_id;                 /* 224 - the run's case (its request's); becomes header.case_id */
 } TkAgentAuditMsg;                  /* 240 */

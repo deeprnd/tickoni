@@ -4,7 +4,7 @@
    link and travels the spine unchanged in shape:
 
      producer -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
-                                                tkpoly -> tkdisp
+                                                tkpoly -> tkdisp -> tkagnt
 
    One C definition, included at the end of audit_schema.h, so Zig sees it
    through the same translate-c step as audit_mod.TkEvent*; nothing mirrors it
@@ -17,8 +17,8 @@
                requests, tkrepl for replay; the integration test harness
                stands in for tkgate).  The producer owns trace_id: one inbound
                request keeps one nonzero trace_id until its reply.  An order
-               intent or policy update names its actor, a known role and a known
-               workflow (TK_ACTOR_ROLE_*, TK_WORKFLOW_*); an agent request
+               intent, policy update or agent tier update names its actor, a known
+               role and a known workflow (TK_ACTOR_ROLE_*, TK_WORKFLOW_*); an agent request
                names its actor only in its scope, and leaves the three
                event-level fields zero, so one event cannot claim two actors.
                The terminal tile owns authentication; until it exists the
@@ -44,9 +44,9 @@
                capability_envelope_id, the content hash of the event's
                request envelope (tk_capability_envelope.h); a drop, a
                preserved upstream verdict and an unknown kind keep 0.
-               It authorizes a policy update on the event-level actor_role:
-               the policy update body's former actor_role byte (wire
-               version 2) is padding.
+               It authorizes a policy update and an agent tier update on
+               the event-level actor_role: the policy update body's former
+               actor_role byte (wire version 2) is padding.
      every     spine tile increments pipeline_hops.
 
    An event carries no prompt bytes: an agent request names its prompt by
@@ -64,10 +64,11 @@
    versions 1 to 3) and is retired: no kind may take it again, so an old
    artifact can never be read as another kind. */
 enum {
-    TK_EVENT_KIND_AGENT_REQUEST = 2,
-    TK_EVENT_KIND_POLICY_UPDATE = 3,
-    TK_EVENT_KIND_RUN_END       = 4, /* tkings only; never accepted at ingress */
-    TK_EVENT_KIND_ORDER_INTENT  = 5
+    TK_EVENT_KIND_AGENT_REQUEST     = 2,
+    TK_EVENT_KIND_POLICY_UPDATE     = 3,
+    TK_EVENT_KIND_RUN_END           = 4, /* tkings only; never accepted at ingress */
+    TK_EVENT_KIND_ORDER_INTENT      = 5,
+    TK_EVENT_KIND_AGENT_TIER_UPDATE = 6
 };
 
 /* An order intent's side.  0 is none, so a zeroed field fails closed. */
@@ -120,6 +121,7 @@ enum {
    agent request names its own, scope.capability). */
 #define TK_CAPABILITY_TRADING_ORDER_PROPOSE "trading_order.propose"
 #define TK_CAPABILITY_POLICY_MODIFY         "policy.modify"
+#define TK_CAPABILITY_AGENT_TIER_UPDATE     "agent_tier.update"
 
 /* The capability envelope's encoding constants (tk_capability_envelope.h
    encodes and hashes; these are here so the Zig mirror reads the same values
@@ -131,7 +133,8 @@ enum {
     /* 1 was the payment scope (encoding version 1 with wire version 3); retired. */
     TK_CAPENV_SCOPE_MODEL   = 2,
     TK_CAPENV_SCOPE_POLICY  = 3,
-    TK_CAPENV_SCOPE_ORDER   = 4
+    TK_CAPENV_SCOPE_ORDER   = 4,
+    TK_CAPENV_SCOPE_AGENT_TIER = 5  /* added without a new encoding version: no existing encoding changes */
 };
 
 /* tkpoly's trading order policy at version N is named
@@ -230,6 +233,17 @@ typedef struct {
     uint8_t   _pad[4];                 /* 20 - zero */
 } TkEventPolicyUpdate;                 /* 24 */
 
+/* An agent tier update: the model tier tkagnt serves every chat request at
+   from this event on (plan v2.NN-investment-full-workflow-stubs, Task 15).
+   `tier` is a chat tier ordinal (TK_AGENT_TIER_*, not the embedding tier);
+   tknorm checks it and the zero padding.  tkpoly allows only POLICY_ADMIN,
+   tkdisp forwards an allowed one to tkagnt, and tkagnt applies it if one of
+   its tkmodl instances serves the tier.  The actor is the event's. */
+typedef struct {
+    uint8_t   tier;                    /* 0  - TK_AGENT_TIER_* ordinal */
+    uint8_t   _pad[7];                 /* 1  - zero */
+} TkEventAgentTierUpdate;              /* 8  */
+
 /* Counts of offsets assigned by tkings, indexed by TK_EVENT_SOURCE_*.
    The zero slot is unused, since source 0 is reserved for this control event. */
 typedef struct {
@@ -269,6 +283,7 @@ typedef struct {
         TkEventOrderIntent order_intent;
         TkAgentRequestMsg  agent_request;
         TkEventPolicyUpdate policy_update;
+        TkEventAgentTierUpdate agent_tier_update;
         TkEventRunEnd    run_end;
     } body;                            /* 96 */
 } TkEvent;                             /* 432 */
@@ -320,6 +335,7 @@ _Static_assert( offsetof(TkEventOrderIntent, account_value_cents)==40UL, "TkEven
 _Static_assert( offsetof(TkEventOrderIntent, policy_version)==16UL, "TkEventOrderIntent.policy_version ABI drift" );
 _Static_assert( offsetof(TkEventOrderIntent, ticker)==24UL, "TkEventOrderIntent.ticker ABI drift" );
 _Static_assert( sizeof(TkEventPolicyUpdate)==24UL,       "TkEventPolicyUpdate wire size drift" );
+_Static_assert( sizeof(TkEventAgentTierUpdate)==8UL,     "TkEventAgentTierUpdate wire size drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, result)==14UL, "TkEventPolicyUpdate.result ABI drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, currency)==13UL, "TkEventPolicyUpdate.currency ABI drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, max_sector_bps)==18UL, "TkEventPolicyUpdate.max_sector_bps ABI drift" );

@@ -73,6 +73,9 @@ extern uint8_t tkpoly_policy_update_helper( uint8_t decision,
 /* An agent request's outcome: malformed > duplicate > allow (decision O1).
    Unknown event kinds are denied by default (SEC-17). */
 extern uint8_t tkpoly_agent_request_helper( uint8_t decision, int is_duplicate );
+/* An agent tier update's outcome: malformed > duplicate > deny unless
+   POLICY_ADMIN > allow (plan v2.NN-investment-full-workflow-stubs, Task 15). */
+extern uint8_t tkpoly_agent_tier_update_helper( uint8_t decision, int is_duplicate, uint8_t actor_role );
 
 extern ulong tkpoly_ctx_processed( void * scratch );
 extern ulong tkpoly_ctx_allowed( void * scratch );

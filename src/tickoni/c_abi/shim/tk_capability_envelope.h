@@ -22,10 +22,12 @@
                   max_ticker_bps u16, max_sector_bps u16
        order      account_id u32, currency u8, side u8, sector u8,
                   industry u8, ticker str, notional_cents i64
+       agent_tier tier u8
 
    Encoding version 2 (wire version 4): the order scope replaced the payment
    scope (kind 1, retired) and the policy scope gained the two concentration
-   limits.
+   limits.  The agent_tier scope (kind 5) was added under version 2: a new
+   scope kind changes no existing encoding and cannot collide with one.
 
    Integers are fixed-width little-endian, whatever the host.  A str is a u8
    length followed by the bytes up to the field's first NUL (or the whole
@@ -76,6 +78,7 @@ typedef struct {
                  uint16_t max_ticker_bps; uint16_t max_sector_bps; }             policy;
         struct { uint32_t account_id; uint8_t currency; uint8_t side; uint8_t sector;
                  uint8_t industry; TkCapEnvStr ticker; int64_t notional_cents; } order;
+        struct { uint8_t tier; }                                                agent_tier;
     } scope;
 } TkCapabilityEnvelope;
 
@@ -145,7 +148,7 @@ tk_workflow_name( uint8_t workflow ) {
 
 /* ─── Builders: one per event kind ─── */
 
-/* The fields an order intent and a policy update share: the event's actor, by code
+/* The fields an order intent, a policy update and an agent tier update share: the event's actor, by code
    and name, its case, no run and no budget.  `policy_version` must outlive
    the envelope. */
 static inline void
@@ -192,6 +195,17 @@ tk_capenv_from_policy_update( TkCapabilityEnvelope * e, TkEvent const * ev, uint
     e->scope.policy.max_order_notional_cents = u->max_order_notional_cents;
     e->scope.policy.max_ticker_bps           = u->max_ticker_bps;
     e->scope.policy.max_sector_bps           = u->max_sector_bps;
+}
+
+/* An agent tier update, decided under the trading order policy version
+   string `policy_version` (the policy in force; the update does not change
+   it). */
+static inline void
+tk_capenv_from_agent_tier_update( TkCapabilityEnvelope * e, TkEvent const * ev, uint8_t environment,
+                                  uint8_t const policy_version[ TK_ORDER_POLICY_VERSION_SZ ] ) {
+    tk_capenv_event_common( e, ev, TK_CAPABILITY_AGENT_TIER_UPDATE, environment, policy_version );
+    e->scope_kind            = (uint8_t)TK_CAPENV_SCOPE_AGENT_TIER;
+    e->scope.agent_tier.tier = ev->body.agent_tier_update.tier;
 }
 
 /* An agent request's scope.  The case and run are passed in: tkpoly hashes the
@@ -268,6 +282,9 @@ tk_capability_envelope_encode( TkCapabilityEnvelope const * e, uint8_t out[ TK_C
         off = tk_capenv_put_u64( out, off, e->scope.order.industry, 1UL );
         off = tk_capenv_put_str( out, off, e->scope.order.ticker );
         off = tk_capenv_put_u64( out, off, (uint64_t)e->scope.order.notional_cents, 8UL );
+        break;
+    case TK_CAPENV_SCOPE_AGENT_TIER:
+        off = tk_capenv_put_u64( out, off, e->scope.agent_tier.tier, 1UL );
         break;
     default:
         break;   /* no scope fields */
