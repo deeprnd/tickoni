@@ -1,139 +1,75 @@
-/// Version identity for Tickoni.
+/// The release identity of this binary (doc/knowledge/version-identity.md).
 ///
-/// Provides build-time version metadata injected via build.zig compile options.
-/// On dev builds, defaults are -1/-2 for version components and "0.0.0-dev".
+/// Every value comes from build_options, which build-lib/lib/release.zig fills
+/// once at configure time from git (or from validated -Dversion/-Dcommit for a
+/// source archive). Nothing here defaults: a build that cannot establish its
+/// identity does not exist.
 ///
 /// Import as @import("version") in files that use the build module system.
 const std = @import("std");
 const build_opts = @import("build_options");
 
-// Build-time injected constants (set by build.zig via options)
-pub const build_version: []const u8 = build_opts.BUILD_VERSION;
-pub const build_version_major: u16 = build_opts.BUILD_VERSION_MAJOR;
-pub const build_version_minor: u16 = build_opts.BUILD_VERSION_MINOR;
-pub const build_version_patch: u16 = build_opts.BUILD_VERSION_PATCH;
-pub const build_version_pre: []const u8 = build_opts.BUILD_VERSION_PRE;
-pub const build_git_sha: []const u8 = build_opts.BUILD_GIT_SHA;
+/// SemVer 2.0.0. A dev build carries a `-dev.<n>` pre-release and the commit as
+/// build metadata.
+pub const release_version: []const u8 = build_opts.BUILD_VERSION;
+/// The full source commit id.
+pub const commit: []const u8 = build_opts.BUILD_COMMIT;
+/// Tracked files differed from the commit when this binary was built.
+pub const dirty: bool = build_opts.BUILD_DIRTY;
+/// Built with -Drelease=true: a clean tree exactly at a release tag.
+pub const is_release: bool = build_opts.BUILD_RELEASE;
+/// Target, optimize mode and short commit; the same for two builds of one
+/// commit for one target.
 pub const build_id: []const u8 = build_opts.BUILD_ID;
-pub const build_zig_version: []const u8 = build_opts.BUILD_ZIG_VERSION;
+pub const zig_version: []const u8 = build_opts.BUILD_ZIG_VERSION;
+pub const audit_schema_version: u16 = build_opts.AUDIT_SCHEMA_VERSION;
 
-/// Format the semver release string into the caller-provided `buf`.
-/// The returned slice points into `buf` — the caller owns `buf` and
-/// must keep it alive for as long as the returned slice is used.
-pub fn semver(buf: []u8) ![]const u8 {
-    if (buf.len < 16) return error.NoSpace;
-    if (build_version_major == 0 and build_version_minor == 0 and build_version_patch == 0) {
-        const s = "0.0.0-dev";
-        @memcpy(buf[0..s.len], s);
-        return buf[0..s.len];
-    }
-    const pre = build_version_pre;
-    if (std.mem.eql(u8, pre, "")) {
-        return std.fmt.bufPrint(buf, "{d}.{d}.{d}", .{
-            build_version_major, build_version_minor, build_version_patch,
-        });
-    }
-    return std.fmt.bufPrint(buf, "{d}.{d}.{d}-{s}", .{
-        build_version_major,
-        build_version_minor,
-        build_version_patch,
-        pre,
-    });
+/// `release`, `dev`, or `dev (dirty)`.
+pub fn buildKind(release: bool, is_dirty: bool) []const u8 {
+    if (release) return "release";
+    return if (is_dirty) "dev (dirty)" else "dev";
 }
 
-/// Full human-readable version line (for --version output).
-pub fn versionLine(buf: []u8) ![]const u8 {
-    return semver(buf);
-}
-
-/// Git revision (full SHA).
-pub fn gitRevision() []const u8 {
-    return build_git_sha;
-}
-
-/// Build identifier (unique per build).
-pub fn buildId() []const u8 {
-    return build_id;
-}
-
-/// VersionInfo struct — aggregates all version fields for serialization.
-///
-/// All fields are derived from build_options or runtime detection; no heap
-/// allocation is needed.  `formatVersionInfo` reads semver from build_opts
-/// directly (the same way `semver()` does), so this struct is zero-allocation
-/// and can be declared as `const`.
+/// Everything `--version` prints. Host fields are detected at run time; the
+/// rest is the binary's release identity.
 pub const VersionInfo = struct {
-    semver: []const u8 = "0.0.0-dev",
-    build_id: []const u8 = "dev-0",
-    git_sha: []const u8 = "unknown",
-    os: []const u8 = "unknown",
-    arch: []const u8 = "unknown",
-    policy_schema_version: u16 = 0,
-    replay_schema_version: u16 = 0,
-    manifest_version: u16 = 0,
-    manifest_version_str: []const u8 = "",
-    zig_compiler: []const u8 = "unknown",
-    c_compiler: []const u8 = "unknown",
+    version: []const u8,
+    build_kind: []const u8,
+    build_id: []const u8,
+    commit: []const u8,
+    os: []const u8,
+    arch: []const u8,
+    policy_schema_version: u16,
+    replay_schema_version: u16,
+    zig_compiler: []const u8,
+    c_compiler: []const u8,
 
-    /// Initialize VersionInfo from build_options and runtime detection.
-    /// Returns a const-stable struct — no heap allocation.
     pub fn init() VersionInfo {
         const host = @import("host");
-        var buf: [64]u8 = undefined;
-        const sv = semver(&buf) catch "0.0.0-dev";
-        return VersionInfo{
-            .semver = sv,
-            .build_id = buildId(),
-            .git_sha = gitRevision(),
+        return .{
+            .version = release_version,
+            .build_kind = buildKind(is_release, dirty),
+            .build_id = build_id,
+            .commit = commit,
             .os = host.detectOsString(),
             .arch = host.detectArchString(),
-            .policy_schema_version = @as(u16, build_opts.AUDIT_SCHEMA_VERSION),
-            .replay_schema_version = @as(u16, build_opts.AUDIT_SCHEMA_VERSION),
-            .manifest_version = 0,
-            .manifest_version_str = "",
-            .zig_compiler = build_zig_version,
+            .policy_schema_version = audit_schema_version,
+            .replay_schema_version = audit_schema_version,
+            .zig_compiler = zig_version,
             .c_compiler = host.detectCompilerVersion(),
         };
     }
-
-    /// Set the manifest version string. Since VersionInfo is now
-    /// zero-allocation, this copies the string into the struct's field
-    /// — the caller must keep the source string alive.
-    pub fn setManifestVersion(self: *VersionInfo, version: ?[]const u8) void {
-        self.manifest_version_str = if (version) |v| v else "";
-        if (version) |v| {
-            var it = std.mem.splitScalar(u8, v, '.');
-            self.manifest_version = std.fmt.parseInt(u16, it.next() orelse "0", 10) catch 0;
-        } else {
-            self.manifest_version = 0;
-        }
-    }
 };
 
-/// Format version info as multi-line text output for `--version`.
-/// Formats semver directly from build_options to avoid stack-buffer staleness
-/// that would occur if we used info.semver (which points to a local stack buf).
+/// `--version` output: a `Tickoni <version>` header, then `Key: Value` lines.
 pub fn formatVersionInfo(info: VersionInfo, writer: anytype) !void {
-    var sv_buf: [64]u8 = undefined;
-    const sv = if (std.mem.eql(u8, build_version_pre, ""))
-        std.fmt.bufPrint(&sv_buf, "{d}.{d}.{d}", .{
-            build_version_major, build_version_minor, build_version_patch,
-        }) catch "0.0.0"
-    else
-        std.fmt.bufPrint(&sv_buf, "{d}.{d}.{d}-{s}", .{
-            build_version_major, build_version_minor, build_version_patch, build_version_pre,
-        }) catch "0.0.0";
-    try writer.print("Tickoni {s}\n", .{sv});
+    try writer.print("Tickoni {s}\n", .{info.version});
+    try writer.print("Build: {s}\n", .{info.build_kind});
     try writer.print("Build ID: {s}\n", .{info.build_id});
-    try writer.print("Git: {s}\n", .{info.git_sha[0..@min(info.git_sha.len, 12)]});
+    try writer.print("Commit: {s}\n", .{info.commit});
     try writer.print("OS: {s} {s}\n", .{ info.os, info.arch });
     try writer.print("Policy Schema: {d}\n", .{info.policy_schema_version});
     try writer.print("Replay Schema: {d}\n", .{info.replay_schema_version});
-    if (info.manifest_version_str.len > 0) {
-        try writer.print("Manifest: {s}\n", .{info.manifest_version_str});
-    } else {
-        try writer.print("Manifest: none\n", .{});
-    }
     try writer.print("Zig Compiler: {s}\n", .{info.zig_compiler});
     try writer.print("C Compiler: {s}\n", .{info.c_compiler});
 }
@@ -142,74 +78,40 @@ pub fn formatVersionInfo(info: VersionInfo, writer: anytype) !void {
 // Tests
 // ---------------------------------------------------------------------------
 
-test "build_version defaults are dev values" {
-    // On a fresh build without overrides, these should be the defaults.
-    // Tests run against the compiled binary, so actual values depend on
-    // whether build.zig injected overrides. We just verify the struct
-    // can be initialized.
-    const info = VersionInfo{};
-    try std.testing.expect(info.semver.len > 0);
+test "the compiled identity is a valid SemVer version and a full commit" {
+    try std.testing.expect(release_version.len > 0 and release_version.len <= 63);
+    try std.testing.expect(std.ascii.isDigit(release_version[0]));
+    try std.testing.expect(commit.len == 40 or commit.len == 64);
+    for (commit) |c| try std.testing.expect(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'));
+    try std.testing.expect(std.mem.endsWith(u8, build_id, commit[0..12]));
+    // A dev build that is not exactly a tag names its commit in the version.
+    if (!is_release and std.mem.indexOfScalar(u8, release_version, '+') != null)
+        try std.testing.expect(std.mem.indexOf(u8, release_version, commit[0..9]) != null);
 }
 
-test "VersionInfo fields are non-empty" {
+test "the printed schema version is the C header's AUDIT_SCHEMA_VERSION" {
+    // audit_schema.audit_schema_version is AUDIT_SCHEMA_VERSION from
+    // audit_schema.h, through translate-c.
+    const audit_schema = @import("audit_schema");
+    try std.testing.expectEqual(audit_schema.audit_schema_version, audit_schema_version);
+}
+
+test "buildKind names release, dev and a dirty dev build" {
+    try std.testing.expectEqualStrings("release", buildKind(true, false));
+    try std.testing.expectEqualStrings("dev", buildKind(false, false));
+    try std.testing.expectEqualStrings("dev (dirty)", buildKind(false, true));
+}
+
+test "formatVersionInfo prints every field, the full commit, and no tier or manifest" {
     const info = VersionInfo{
-        .semver = "1.2.3",
-        .build_id = "test-1",
-        .git_sha = "abcdef1234567890",
+        .version = "0.1.4-dev.2801+g09775eaf6",
+        .build_kind = "dev",
+        .build_id = "x86_64-linux-gnu-Debug-09775eaf6a1b",
+        .commit = "09775eaf6a1b2c3d4e5f60718293a4b5c6d7e8f9",
         .os = "Linux",
         .arch = "x86_64",
-        .policy_schema_version = 2,
-        .replay_schema_version = 2,
-        .manifest_version = 1,
-        .zig_compiler = "zig 0.18.0",
-        .c_compiler = "clang 15.0",
-    };
-    try std.testing.expect(info.semver.len > 0);
-    try std.testing.expect(info.build_id.len > 0);
-    try std.testing.expect(info.git_sha.len > 0);
-    try std.testing.expect(info.os.len > 0);
-    try std.testing.expect(info.arch.len > 0);
-    try std.testing.expect(info.zig_compiler.len > 0);
-    try std.testing.expect(info.c_compiler.len > 0);
-}
-
-test "semver format validates major.minor.patch" {
-    var buf: [64]u8 = undefined;
-    const sv = try semver(&buf);
-    try std.testing.expect(sv.len >= 5); // "0.0.0"
-    // Should contain exactly 2 dots for base semver
-    var dot_count: usize = 0;
-    for (sv) |c| {
-        if (c == '.') dot_count += 1;
-    }
-    try std.testing.expect(dot_count >= 2);
-}
-
-test "git_sha truncation for short SHA" {
-    const short_sha = "abc";
-    const truncated = short_sha[0..@min(short_sha.len, 12)];
-    try std.testing.expectEqualStrings("abc", truncated);
-}
-
-test "git_sha truncation for long SHA" {
-    const long_sha = "abcdef1234567890abcdef";
-    const truncated = long_sha[0..@min(long_sha.len, 12)];
-    try std.testing.expectEqualStrings("abcdef123456", truncated);
-}
-
-test "formatVersionInfo contains all required fields" {
-    // formatVersionInfo formats semver from build_options, not info.semver
-    // so we check for the expected output pattern using Tickoni prefix
-    const info = VersionInfo{
-        .semver = "1.2.3",
-        .build_id = "test-build-1",
-        .git_sha = "abcdef1234567890",
-        .os = "Linux",
-        .arch = "x86_64",
-        .policy_schema_version = 2,
-        .replay_schema_version = 2,
-        .manifest_version = 1,
-        .manifest_version_str = "1.0.0",
+        .policy_schema_version = 3,
+        .replay_schema_version = 3,
         .zig_compiler = "zig 0.18.0",
         .c_compiler = "clang 15.0",
     };
@@ -218,67 +120,20 @@ test "formatVersionInfo contains all required fields" {
     try formatVersionInfo(info, &w);
     const output = w.buffered();
 
-    try std.testing.expect(std.mem.startsWith(u8, output, "Tickoni "));
-    try std.testing.expect(std.mem.indexOf(u8, output, "Build ID: test-build-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "Git: abcdef123456") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "OS: Linux x86_64") != null);
-    // No capability tier: every platform runs the same runtime contract.
+    try std.testing.expect(std.mem.startsWith(u8, output, "Tickoni 0.1.4-dev.2801+g09775eaf6\n"));
+    for ([_][]const u8{
+        "Build: dev\n",
+        "Build ID: x86_64-linux-gnu-Debug-09775eaf6a1b\n",
+        "Commit: 09775eaf6a1b2c3d4e5f60718293a4b5c6d7e8f9\n",
+        "OS: Linux x86_64\n",
+        "Policy Schema: 3\n",
+        "Replay Schema: 3\n",
+        "Zig Compiler: zig 0.18.0\n",
+        "C Compiler: clang 15.0\n",
+    }) |line| try std.testing.expect(std.mem.indexOf(u8, output, line) != null);
+    // No capability tier (platform parity), and no manifest: the manifest is
+    // a runtime input of start-process, not a property of the binary.
     try std.testing.expect(std.mem.indexOf(u8, output, "Tier") == null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "Policy Schema: 2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "Replay Schema: 2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "Manifest: 1.0.0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "Zig Compiler: zig 0.18.0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, output, "C Compiler: clang 15.0") != null);
-}
-
-test "formatVersionInfo shows 'none' when manifest version is unset" {
-    const info = VersionInfo{
-        .semver = "1.0.0",
-        .build_id = "test",
-        .git_sha = "abc",
-        .os = "Linux",
-        .arch = "x86_64",
-        .policy_schema_version = 1,
-        .replay_schema_version = 1,
-        .manifest_version = 0,
-        .manifest_version_str = "",
-        .zig_compiler = "zig 0.18.0",
-        .c_compiler = "clang 15.0",
-    };
-    var buf: [1024]u8 = undefined;
-    var w = std.Io.Writer.fixed(&buf);
-    try formatVersionInfo(info, &w);
-    const output = w.buffered();
-
-    try std.testing.expect(std.mem.indexOf(u8, output, "Manifest: none") != null);
-}
-
-test "setManifestVersion parses and stores version" {
-    var info = VersionInfo.init();
-    info.setManifestVersion("3.2.1");
-    try std.testing.expectEqual(@as(u16, 3), info.manifest_version);
-    try std.testing.expectEqualStrings("3.2.1", info.manifest_version_str);
-    info.setManifestVersion(null);
-    try std.testing.expectEqual(@as(u16, 0), info.manifest_version);
-    try std.testing.expectEqualStrings("", info.manifest_version_str);
-}
-
-test "formatVersionInfo ends with newline" {
-    const info = VersionInfo{
-        .semver = "1.0.0",
-        .build_id = "test",
-        .git_sha = "abc",
-        .os = "Linux",
-        .arch = "x86_64",
-        .policy_schema_version = 1,
-        .replay_schema_version = 1,
-        .manifest_version = 1,
-        .zig_compiler = "zig 0.18.0",
-        .c_compiler = "clang 15.0",
-    };
-    var buf: [1024]u8 = undefined;
-    var w = std.Io.Writer.fixed(&buf);
-    try formatVersionInfo(info, &w);
-    const output = w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, output, "Manifest") == null);
     try std.testing.expect(std.mem.endsWith(u8, output, "\n"));
 }

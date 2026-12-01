@@ -26,12 +26,23 @@ const Topology = rt.topology.Topology;
 const TileHandle = rt.tile.TileHandle;
 const TileState = rt.tile.TileState;
 
+/// The run's identity: this binary's release under the configured manifest.
+fn runIdentity(config: ProcessConfig) !rt.run_identity.RunIdentity {
+    return rt.run_identity.RunIdentity.init(rt.release.version, rt.release.commit, config.manifest);
+}
+
 /// Configuration of one process-mode run.
 pub const ProcessConfig = struct {
     /// Directory used for per-tile launch-spec files and as FD_SHMEM_PATH
     /// for the shared Tango workspace. Caller-owned and required — no
     /// silent default, per the fail-closed environment-configuration rule.
     run_dir: []const u8,
+    /// The deployment manifest (rt.manifest), loaded and checked by the
+    /// caller: `start-process --manifest <path>` in production, and
+    /// `rt.manifest.testing` in tests. Required — no default, so no run starts
+    /// without an approved environment. Its environment and id travel to every
+    /// tile, and tkaudt records the id on every audit record.
+    manifest: rt.manifest.Manifest,
     heartbeat_interval_ns: u64 = 20_000_000, // 20ms
     /// Supervisor classifies a tile as stale when its cnc heartbeat has
     /// not advanced for longer than this. 0 means derive a conservative
@@ -413,10 +424,15 @@ pub const Supervisor = struct {
 
         // Every self-exec'd child rebuilds this same topology with the same
         // inputs and gets byte-identical object offsets (topo_build.zig).
+        const identity = try runIdentity(config);
+        log.kvFmt("supervisor", "startProcess", "release={s} commit={s} environment={t} manifest={s}", .{
+            identity.versionSlice(), identity.commitSlice(), config.manifest.environment, &identity.manifest_id,
+        });
         var built = try rt.topo_build.build(self.allocator, run_topo, workspace_name, .{
             .metric_port = config.metric_port,
             .event_count = config.event_count,
             .case_seed = config.case_rng_seed,
+            .identity = identity,
         });
         var built_owned_by_state = false;
         errdefer if (!built_owned_by_state) built.deinit(self.allocator);
@@ -548,7 +564,7 @@ pub const Supervisor = struct {
 
         const topology_spec_path = try std.fmt.allocPrint(self.allocator, "{s}/topology.spec", .{config.run_dir});
         defer self.allocator.free(topology_spec_path);
-        var topology_spec = try rt.topology_spec.TopologySpec.fromTopology(self.topo, config.metric_port, config.event_count);
+        var topology_spec = try rt.topology_spec.TopologySpec.fromTopology(self.topo, config.metric_port, config.event_count, try runIdentity(config));
         topology_spec.case_rng_seed = config.case_rng_seed;
         // The run's workspace name, so each child joins this run's region.
         topology_spec.workspace_name = try rt.link.WorkspaceName.parse(workspace_name);
@@ -1235,10 +1251,12 @@ test "Supervisor monitor returns correct tile count" {
 test "heartbeat stale threshold rounds up to milliseconds" {
     try std.testing.expectEqual(@as(u32, 1), try resolvedHeartbeatStaleAfterMs(.{
         .run_dir = "unused",
+        .manifest = rt.manifest.testing,
         .heartbeat_stale_after_ns = 1,
     }));
     try std.testing.expectEqual(@as(u32, 2), try resolvedHeartbeatStaleAfterMs(.{
         .run_dir = "unused",
+        .manifest = rt.manifest.testing,
         .heartbeat_stale_after_ns = std.time.ns_per_ms + 1,
     }));
 }
@@ -1247,6 +1265,7 @@ test "heartbeat stale threshold rejects ambiguous modular ages" {
     const ambiguous_ms = @as(u64, std.math.maxInt(i32)) + 1;
     try std.testing.expectError(error.HeartbeatStaleThresholdTooLarge, resolvedHeartbeatStaleAfterMs(.{
         .run_dir = "unused",
+        .manifest = rt.manifest.testing,
         .heartbeat_stale_after_ns = ambiguous_ms * std.time.ns_per_ms,
     }));
 }
@@ -1334,6 +1353,7 @@ test "a fault for a tile the topology does not have is refused" {
 test "a fault reaches only the tile it names" {
     const config = ProcessConfig{
         .run_dir = "unused",
+        .manifest = rt.manifest.testing,
         .faults = &.{.{ .tile = .{ .name = rt.tile_ids.tkrepl }, .crash_after_heartbeats = 3, .stuck_after_heartbeats = 0 }},
     };
     const hit = config.faultFor(.{ .name = rt.tile_ids.tkrepl });

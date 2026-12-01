@@ -98,10 +98,22 @@ pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []cons
     // Zig's page_allocator; topology build only touches in-memory structures.
     var rebuilt: Rebuilt = undefined;
     if (!readTopology(io, &spec, &rebuilt)) return 1;
+    // A child runs only the release its supervisor runs: a spec from another
+    // build would make its audit records name a release that did not write
+    // them (version-identity.md, section 3).
+    rebuilt.topo_spec.identity.checkRelease(rt.release.version, rt.release.commit) catch |err| {
+        const spec_commit = rebuilt.topo_spec.identity.commitSlice();
+        logFailure("tile {d}: spec release {s} ({s}) is not this binary's {s} ({s}): {t}", .{
+            spec.tile_idx,      rebuilt.topo_spec.identity.versionSlice(), spec_commit[0..@min(spec_commit.len, 12)],
+            rt.release.version, rt.release.commit[0..12],                  err,
+        });
+        return 1;
+    };
     const built = rt.topo_build.build(allocator, rebuilt.topo_desc, spec.workspace_name.slice(), .{
         .metric_port = rebuilt.topo_spec.metric_port,
         .event_count = rebuilt.topo_spec.event_count,
         .case_seed = rebuilt.topo_spec.case_rng_seed,
+        .identity = rebuilt.topo_spec.identity,
     }) catch |err| {
         logFailure("failed to rebuild topology for tile {d}: {t}", .{ spec.tile_idx, err });
         return 1;

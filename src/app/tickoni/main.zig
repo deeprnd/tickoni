@@ -16,8 +16,10 @@ const usage =
     \\Usage: tickoni-supervisor <command>
     \\
     \\Commands:
-    \\  start-process <run-dir>  Run the payment pipeline, one OS process per
-    \\                           tile over Tango shared memory
+    \\  start-process <run-dir> --manifest <path>
+    \\                           Run the payment pipeline, one OS process per
+    \\                           tile over Tango shared memory, under the
+    \\                           deployment manifest at <path> (required)
     \\  status                   Print the payment pipeline's tiles and links
     \\  doctor [--json]          Run environment checks
     \\  --version                Print version information
@@ -75,7 +77,8 @@ pub fn main(init: std.process.Init) !void {
             try File.writeStreamingAll(File.stderr(), init.io, "start-process requires <run-dir>\n");
             std.process.exit(1);
         };
-        try cmdStartProcess(init, paymentTopology(), run_dir, verbose);
+        const manifest = try loadManifest(init, cmd_args[1..]);
+        try cmdStartProcess(init, paymentTopology(), run_dir, manifest, verbose);
     } else if (std.mem.eql(u8, cmd, "status")) {
         try cmdStatus(init.io, paymentTopology());
     } else if (std.mem.eql(u8, cmd, "doctor")) {
@@ -119,12 +122,37 @@ fn cmdDoctor(init: std.process.Init, format: doctor_output.Format) !void {
 const sample_interval_ns: u64 = 1 * std.time.ns_per_s;
 const max_samples: u32 = 600;
 
-fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: []const u8, verbose: bool) !void {
+/// The value of `--manifest <path>` in `args`, or null when it is absent or
+/// has no value.
+fn manifestPath(args: []const []const u8) ?[]const u8 {
+    for (args, 0..) |a, i| {
+        if (std.mem.eql(u8, a, "--manifest")) return if (i + 1 < args.len) args[i + 1] else null;
+    }
+    return null;
+}
+
+/// Loads and checks the deployment manifest `start-process` must have, or
+/// exits 1 naming why (version-identity.md, section 2). Nothing has started
+/// yet, so there is nothing to undo.
+fn loadManifest(init: std.process.Init, args: []const []const u8) !rt.manifest.Manifest {
+    var buf: [512]u8 = undefined;
+    const path = manifestPath(args) orelse {
+        try File.writeStreamingAll(File.stderr(), init.io, "start-process requires --manifest <path>\n");
+        std.process.exit(1);
+    };
+    return rt.manifest.load(init.io, init.gpa, path, rt.release.commit) catch |err| {
+        const msg = std.fmt.bufPrint(&buf, "start-process: manifest {s} refused: {t}\n", .{ path, err }) catch "start-process: manifest refused\n";
+        try File.writeStreamingAll(File.stderr(), init.io, msg);
+        std.process.exit(1);
+    };
+}
+
+fn cmdStartProcess(init: std.process.Init, topo: rt.topology.Topology, run_dir: []const u8, manifest: rt.manifest.Manifest, verbose: bool) !void {
     const stdout = File.stdout();
     var sup = try Supervisor.init(init.gpa, topo);
     defer sup.deinit();
 
-    const process_config = ProcessConfig{ .run_dir = run_dir, .verbose = verbose };
+    const process_config = ProcessConfig{ .run_dir = run_dir, .manifest = manifest, .verbose = verbose };
     try sup.startProcess(init.io, process_config);
 
     var buf: [256]u8 = undefined;
@@ -302,4 +330,11 @@ test "a counter delta line names only the counters that moved" {
     after.values[0] = 8;
     try writeCounterDeltas(&w, "tkings", &before, &after);
     try std.testing.expectEqualStrings("  tile=tkings  produced+=3\n", w.buffered());
+}
+
+test "start-process finds --manifest and its value, and nothing when the value is missing" {
+    try std.testing.expectEqualStrings("m.json", manifestPath(&.{ "run", "--manifest", "m.json" }).?);
+    try std.testing.expectEqualStrings("m.json", manifestPath(&.{ "--manifest", "m.json", "run" }).?);
+    try std.testing.expect(manifestPath(&.{"run"}) == null);
+    try std.testing.expect(manifestPath(&.{ "run", "--manifest" }) == null);
 }
