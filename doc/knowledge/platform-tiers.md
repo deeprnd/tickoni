@@ -170,8 +170,10 @@ story adds the dashboard host metadata surface.
 ### Audit
 
 Each audit event records the host platform that generated it, in the audit
-header's existing platform field. The field is provenance only. It never gates
-behavior. Replay output reports the original host platform and treats a
+header's existing platform field, as `<os>-<arch>` (for example
+`linux-x86_64` or `windows-arm64`). The field is provenance only. It never gates
+behavior, and the record hash does not cover it, so the same inputs produce the
+same audit chain on every platform. Replay output reports the original host platform and treats a
 difference from the replay host as informational, not as a divergence. Changing
 the audit header schema is a separate, approved change.
 

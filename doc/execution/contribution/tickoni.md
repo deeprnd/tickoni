@@ -237,9 +237,11 @@ never mirrors a C struct to reach them.
 1. **Field accessors in the tile's `.c` file, declared in its
    `topo_run/tk_*_stem.h`.** The `fd_topo_run_tile_t` set is identical across
    tiles: `tk_get_<tile>_run_{name,run,scratch_align,scratch_footprint,
-   privileged_init,unprivileged_init}`, plus the tile's scratch-footprint,
-   scratch-align, and `set_event_count` entry points. Tile state a test needs to inspect gets its
-   own accessors in the same file.
+   privileged_init,unprivileged_init}`, plus the tile's scratch-footprint
+   (taking the run's event count) and scratch-align entry points. The run's
+   parameters reach the tile through `tile->tickoni` (set by the tile table,
+   `shim/tk_tiles.c`), never a per-tile setter or global. Tile state a test
+   needs to inspect gets its own accessors in the same file.
 2. **A `c_abi/<tile>.zig` FFI module** holding the `extern fn` declarations and
    thin Zig wrappers, registered as a unit-test root in
    `build-lib/lanes/unit.zig` so its identity tests actually run.
@@ -279,19 +281,19 @@ tile defines its own `<tile>_scratch_align_tile()` returning the same
 
 `TK*_CTX_ALIGN` has exactly one definition, in the tile's `.c` file, derived
 from the context struct itself (`alignof(<tile>_ctx_t)`). The topology builder
-does not restate it: `tk_topob_tickoni_tile_scratch_requirements()` reads it
-back through `<tile>_tile_scratch_align()` — a thin accessor that calls through
-the wired `.scratch_align` field, so a mis-wired field cannot hide behind a
-correct-looking constant — and publishes it as the `tickoni.scratch_align`
-property. `tile_align()` in `topob.c` returns that property so
-`fd_topob_finish` places the object on that boundary. Do not restate the
+does not restate it: `tile_align()` and `tile_footprint()` in `topob.c`, the
+"tile" object callbacks, read it through the tile's own run descriptor, found
+in the tile table (`shim/tk_tiles.c`) as Firedancer's `fd_obj_callbacks.c`
+finds it through `fdctl_tile_run()`, so `fd_topob_finish` places the object on
+that boundary. The footprint callback receives the real, configured tile. Do not restate the
 alignment as a literal in the tile's header: a hardcoded `8` there
 under-aligns the object silently the day the context grows a wider member.
 
-The same rule holds for the footprint:
-`tk_topob_tickoni_tile_scratch_footprint()` is a footprint-only *view* of the
-requirements call and delegates to it, so no caller can read a reservation
-the workspace did not actually make.
+The same rule holds for callers that size a tile without a topology:
+`tk_topob_tickoni_tile_scratch_requirements()` configures a tile through the
+same table entry and reads the same descriptor, and
+`tk_topob_tickoni_tile_scratch_footprint()` is a footprint-only *view* of it,
+so no caller can read a reservation the workspace did not actually make.
 
 Alignment is not optional just because a layout happens to satisfy it today.
 Object offsets shift whenever a footprint, a link, or a tile is added, and
@@ -313,21 +315,26 @@ evidence to identify:
 
 - the supervisor PID;
 - one child PID or equivalent thread-group/process id per configured tile;
-- tile id, kind/index, configured CPU placement mode, and assigned CPU when
-  pinned;
+- tile id, kind/index, configured CPU placement mode, and declared CPU when
+  the placement names one;
 - the parent/child launch record that ties tile processes to the supervisor;
 - whether the tile is `exclusive`, `shared`, or `floating`.
 
 Tickoni owns CPU placement policy. Do not change Firedancer validator
 auto-layout semantics or add Tickoni product fields to `fd_topo_t` to support
-shared-core placement. Valid placement modes are:
+shared-core placement. The supervisor declares and validates placement but
+never pins: it calls no affinity API, and every tile process runs where the OS
+scheduler puts it (doc/knowledge/platform-tiers.md, "CPU Placement"). Valid
+placement modes are:
 
-- `exclusive`: one tile process pinned to one CPU;
-- `shared`: multiple explicitly declared tile processes may reuse one CPU;
-- `floating`: no fixed CPU pinning.
+- `exclusive`: one tile process declared on one CPU that no other tile
+  declares;
+- `shared`: multiple explicitly declared tile processes may declare one CPU;
+- `floating`: no CPU declared.
 
-Undeclared oversubscription, malformed CPU ids, and unavailable CPU ids must
-fail closed. Shared-core placement is a lower-throughput mode and must be
+Undeclared oversubscription, malformed CPU ids, and CPU ids this process
+cannot use (its affinity mask on Linux and Windows, the active CPUs on macOS)
+must fail closed, the same way on every OS. Shared-core placement is a lower-throughput mode and must be
 visible in supervisor output, metrics, diagnostics, or test evidence.
 
 ## Separation Rules

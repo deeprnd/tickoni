@@ -168,7 +168,7 @@ financial meaning.
 | `metric` | Mostly generic, but assumes Firedancer metric layout and C topology | Useful model for `metric` Prometheus export and `fd_http_server` integration. | Keep metric workspace/rendering patterns; expose Tickoni metric names instead of validator metric schema. |
 | `diag` | Mixed: generic process diagnostics plus validator health checks | Useful model for `tkdiag` process, queue, crash, CPU, and interrupt diagnostics. | Minimal adaptation: remove validator-specific replay/tower/bundle checks and keep process/topology sampling. |
 | `fd_http_server` used by `metric`, `rpc`, and `gui` | Generic HTTP/WebSocket infrastructure, not itself a tile | Useful for `tkgate`, `metric`, and `tkdiag` HTTP surfaces. | Reuse the HTTP/WebSocket substrate, not Solana RPC or GUI schemas. |
-| `src/disco/topo` and `src/disco/stem` | Generic tile lifecycle/polling substrate | Useful for process lifecycle, workspace construction, link validation, bounded polling, and backpressure. | Reuse `fd_topo_run_tile` inside each Tickoni tile child process. Reuse `fd_stem.c` only through a tile-specific compile-time specialization; never share one generated stem runner across unrelated tile contexts. Avoid adding Tickoni fields to upstream-hot `fd_topo.h`. |
+| `src/disco/topo` and `src/disco/stem` | Generic tile lifecycle/polling substrate | Useful for process lifecycle, workspace construction, link validation, bounded polling, and backpressure. | Follow `fd_topo_run_tile` step for step inside each Tickoni tile child process (`tk_topo_run_tile`, the same launcher on every OS, without the sandbox branch). Reuse `fd_stem.c` only through a tile-specific compile-time specialization; never share one generated stem runner across unrelated tile contexts. Avoid adding Tickoni fields to upstream-hot `fd_topo.h`; the one exception is the `tickoni` member of the tile's per-kind configuration union (see architecture.md). |
 | `src/tango` | Generic queue substrate | Core Tickoni shared-memory queue and flow-control substrate. | Reuse with Tickoni-owned link schemas. |
 | `src/util/sandbox` and generated seccomp pattern | Generic sandbox infrastructure with per-tile policies, but Linux-only (namespaces, Landlock, seccomp) | Postponed to the server-only version: retail Tickoni must stay on par on Windows, macOS and Linux, so it does not use Linux-only sandboxing (see [platform-tiers.md](platform-tiers.md)). | Not used in retail; revisit only for a server-only Linux profile. |
 | `backtest`, `forkt`, benchmark tiles | Solana payloads, generic offline-run idea | Useful only as examples for replay/backtest command structure and test topologies. | Do not drop in; copy patterns for `tkrepl` and harness load tests. |
@@ -206,7 +206,7 @@ Tickoni should reuse stable systems substrate, not validator semantics.
 | `src/tango/fseq` or `src/tango/fctl` | Reliable consumer progress and producer backpressure |
 | `src/tango/cnc` | Tile boot, heartbeat, halt, and fail state |
 | `src/util/sandbox` | Not used in retail Tickoni. Its namespaces, Landlock and seccomp are Linux-only, so they are postponed to the server-only version (see [platform-tiers.md](platform-tiers.md)) |
-| `src/disco/topo` | Reuse `fd_topo_run_tile` for lifecycle execution inside each supervisor-spawned tile child process |
+| `src/disco/topo` | Reuse the `fd_topo_run_tile` lifecycle, through `tk_topo_run_tile`, inside each supervisor-spawned tile child process |
 | `src/disco/stem` | Reuse only through tile-specific compile-time specializations for tiles such as `tkaudt` and `metric`; a generated runner is not a generic loop |
 | `src/disco/metrics` | Reference for low-overhead per-tile metrics; do not copy validator metric names as financial facts |
 | `src/waltz/http` | HTTP/WebSocket substrate for `tkgate`, `metric`, and diagnostics surfaces |
@@ -240,10 +240,10 @@ there is no thread-mode compatibility lane. The supervisor uses lightweight
 Firedancer boot for logging and shared-memory setup, then starts one child with
 `std.process.spawn` for each configured tile.
 
-Each child uses full `fd_boot()` before calling `fd_topo_run_tile()`. Tickoni does
+Each child uses full `fd_boot()` before calling `tk_topo_run_tile()`. Tickoni does
 not pass `--tile-cpus`, so Firedancer initializes a one-tile group: the child's
 calling thread becomes tile 0 and `fd_tile_private_boot()` creates no additional
-pthread. `fd_topo_run_tile()` then executes the selected tile lifecycle on that
+pthread. `tk_topo_run_tile()` then executes the selected tile lifecycle on that
 same child execution thread; it does not launch another tile process or thread.
 
 `FD_HAS_THREADS` is a Firedancer compile-time capability switch that changes

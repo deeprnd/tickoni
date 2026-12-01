@@ -227,15 +227,17 @@ degradation.
 ### `tickoni --version`
 
 `tickoni --version` prints the version and provenance fields plus the host OS,
-architecture and compiler. The `Runtime Tier` and `Isolation Tier` lines from
-the V2.21/V2.22 output are host-platform provenance only (see the note in
-[`version-identity.md`](../knowledge/version-identity.md)); renaming or removing
-them is a separate, approved CLI contract change.
+architecture and compiler. The `Runtime Tier` and `Isolation Tier` lines of
+the V2.21/V2.22 output are removed (owner decision on the V2.10.S14
+maintainability audit, MNT-08): they named capability tiers that no longer
+exist.
 
 ### `tickoni doctor`
 
 `tickoni doctor` prints the host OS, architecture and preflight results. It
-prints no degradations and no excluded tiles, because no platform has any.
+prints no tier, no degradations and no excluded tiles, because no platform has
+any. `doctor --json` carries `os` and `arch` in place of the former
+`platform_tier`.
 
 ### Audit Events
 
@@ -247,8 +249,11 @@ field, serialized identically on every platform:
 - Wire: 64-byte `platform_tier` field
 - Protobuf: field 91 `platform_tier`
 
-The field is provenance only. Changing its name or values is an audit schema
-change that needs approval.
+The value is `<os>-<arch>` in lower case (`linux-x86_64`, `macos-arm64`,
+`windows-x86_64`). The field is provenance only: the record hash covers neither
+it nor the always-empty `isolation_tier`, so the same inputs chain identically
+on every platform. Changing its name or values is an audit schema change that
+needs approval.
 
 ### Replay Capsules
 

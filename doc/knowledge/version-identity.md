@@ -14,7 +14,11 @@
 > `required_isolation_tier`, audit header `platform_tier` / `isolation_tier`),
 > read them as host-platform provenance only: they must not gate behavior or
 > imply degradation. Renaming or removing those fields changes public CLI,
-> manifest and audit schemas, and needs its own approved change.
+> manifest and audit schemas, and needs its own approved change. The CLI part
+> is done (V2.10.S14 maintainability audit, MNT-08): `--version` prints no tier
+> lines, and `doctor` prints, and `doctor --json` carries, the host OS and
+> architecture in place of `platform_tier`. The manifest and audit fields are
+> unchanged.
 
 ## 1. Version Source of Truth
 

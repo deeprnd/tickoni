@@ -291,8 +291,12 @@ guards, and Tickoni defines those macros in the shim that includes it
 useful infrastructure reuse — it gives Tickoni battle-tested bounded polling,
 multi-input fan-in, and credit-based backpressure without reimplementing it.
 What Tickoni does NOT reuse is Firedancer's `fd_topo_t`-coupled validator
-housekeeping model: no Tickoni fields on `fd_topo.h`, no `fd_topo_run_tile`
-validator lifecycle dependency. The `fd_stem` code is a Firedancer infrastructure
+housekeeping model, and it adds no Tickoni fields to `fd_topo.h` with one
+exception: the `tickoni` member of `fd_topo_tile_t`'s per-kind configuration
+union, the extension point every Firedancer tile kind uses, which carries the
+run's event count and case seed to a Tickoni tile's `scratch_footprint` and
+init callbacks (set through the tile table, `shim/tk_tiles.c`). It adds a
+union member only: the struct's size and every field offset stay the same. The `fd_stem` code is a Firedancer infrastructure
 primitive that Tickoni includes directly in its shim layer, not a design
 reference.
 
@@ -454,9 +458,11 @@ The Firedancer harness at `src/disco/topo/fd_topo_run.c` is a single function
 
 The harness takes a `fd_topo_run_tile_t` descriptor, calls its callbacks in
 order, and enforces lifecycle ordering. Tickoni's supervisor starts one child
-per tile; `tile_main.zig` rebuilds the topology and dispatches its stem run
-descriptor through `c_abi.topo_run.runTileSimple` to `fd_topo_run_tile` on
-Linux or the Tickoni shim on other platforms.
+per tile; `tile_main.zig` rebuilds the topology and runs the tile through
+`c_abi.topo_run.runTileSimple`: `shim/tile_run.c` finds its run descriptor in
+the tile table (`shim/tk_tiles.c`) and runs it through `tk_topo_run_tile`
+(`shim/topo_run.c`), one launcher on every OS that follows `fd_topo_run_tile`
+step for step without the sandbox branch.
 
 See [tile-orchestration.md](tile-orchestration.md) for the full reuse boundary
 and what Tickoni reuses versus rebuilds.

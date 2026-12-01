@@ -332,10 +332,10 @@ This replaces the `wksp` pointer in `topo->workspaces[wksp_idx]` so that
 Each tile process joins only the workspaces it needs:
 
 ```c
-// topo_run.c — fd_topo_run_tile()
+// shim/topo_run.c — tk_topo_run_tile(), following fd_topo_run_tile()
 fd_topo_join_tile_workspaces(topo, tile, core_dump_level);  // join needed wksp
 tile_run->privileged_init(topo, tile);
-fd_sandbox_enter(...);                                      // when enabled
+tk_sandbox_keep_own_uid_gid();                              // no sandbox in retail
 fd_topo_fill_tile(topo, tile);                              // fill mcache/dcache/fseq
 fd_metrics_register(tile->metrics);
 tile_run->unprivileged_init(topo, tile);
