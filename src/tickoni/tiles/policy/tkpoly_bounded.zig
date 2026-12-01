@@ -167,13 +167,10 @@ pub fn initBoundedTileContext(
     const cnc_laddr = topob.topoObjLaddr(topo, tile_obj_id);
     if (cnc_laddr == null) return Error.CncNotFound;
 
-    // Step 7: Resolve scratch (tile object).
-    const scratch_footprint = topob.tickoniTileScratchFootprint(name_z);
-    if (scratch_footprint == 0) return Error.ScratchNotFound;
-
-    var scratch_align: usize = 0;
-    var scratch_footprint_out: usize = 0;
-    topob.tickoniTileScratchRequirements(name_z, &scratch_align, &scratch_footprint_out);
+    // Step 7: Resolve scratch (tile object), as this topology sized it.
+    const scratch_footprint_out = topob.topoObjFootprint(topo, tile_idx);
+    if (scratch_footprint_out == 0) return Error.ScratchNotFound;
+    const scratch_align = topob.topoObjScratchAlign(topo, tile_idx);
 
     // Step 8: Precompute output chunk bounds.
     // Chunks are [0..depth), starting at 0.
@@ -216,8 +213,8 @@ pub fn initBoundedTileContext(
 
 test "tkpoly_bounded: scratch footprint and alignment are deterministic" {
     const name_z: [*:0]const u8 = "tkpoly";
-    const footprint = topob.tickoniTileScratchFootprint(name_z);
-    const reqs = topob.tickoniTileScratchRequirements(name_z);
+    const footprint = topob.tickoniTileScratchFootprint(name_z, 0);
+    const reqs = try topob.tickoniTileScratchRequirements(name_z, 0);
 
     try std.testing.expect(footprint > 0);
     try std.testing.expect(reqs.alignment > 0);
@@ -230,13 +227,13 @@ test "tkpoly_bounded: scratch footprint and alignment are deterministic" {
 
 test "tkpoly_bounded: scratch footprint is stable across calls" {
     const name_z: [*:0]const u8 = "tkpoly";
-    const f1 = topob.tickoniTileScratchFootprint(name_z);
-    const f2 = topob.tickoniTileScratchFootprint(name_z);
+    const f1 = topob.tickoniTileScratchFootprint(name_z, 0);
+    const f2 = topob.tickoniTileScratchFootprint(name_z, 0);
     try std.testing.expectEqual(f1, f2);
 }
 
 test "tkpoly_bounded: scratch alignment is 16" {
     const name_z: [*:0]const u8 = "tkpoly";
-    const reqs = topob.tickoniTileScratchRequirements(name_z);
+    const reqs = try topob.tickoniTileScratchRequirements(name_z, 0);
     try std.testing.expectEqual(@as(usize, 16), reqs.alignment);
 }

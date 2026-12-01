@@ -180,8 +180,8 @@ pub fn computeWireRecordHash(event: wire.Event) u64 {
     c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&h.capability_envelope_id));
     c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&h.prev_hash));
     c_abi.ballet.siphashAppend(&sip, &h.version);
-    c_abi.ballet.siphashAppend(&sip, &h.platform_tier);
-    c_abi.ballet.siphashAppend(&sip, &h.isolation_tier);
+    // platform_tier and isolation_tier are provenance, not covered: the same
+    // inputs chain identically on every OS (doc/knowledge/platform-tiers.md).
     c_abi.ballet.siphashAppend(&sip, &h.release_digest);
     c_abi.ballet.siphashAppend(&sip, &h.manifest_id);
     c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&event.record_type));

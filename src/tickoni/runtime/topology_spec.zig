@@ -9,8 +9,7 @@
 /// description as the deterministic *input* to the rebuild, since a child
 /// has no other way to know which topology variant (e.g. which CPU
 /// placement a given test configured) the parent actually used. Same
-/// magic/version/fail-closed round-trip idiom as LaunchSpec and
-/// ProcessConfig.
+/// magic/version/fail-closed round-trip idiom as LaunchSpec.
 const std = @import("std");
 const tile = @import("tile.zig");
 const tile_ids_mod = @import("tile_ids.zig");
@@ -34,6 +33,16 @@ pub const version: u16 = 6;
 
 pub const max_tiles: usize = 32;
 pub const max_channels: usize = 64;
+/// Upper bound on a run's event count (SEC-18). tkdedu and tkcase size their
+/// scratch from it, so an unbounded count would size the workspace from
+/// configuration alone.
+pub const max_event_count: u64 = 1_000_000;
+
+/// Fails closed on an event count above `max_event_count`. The supervisor calls
+/// it before it builds a topology or creates a workspace.
+pub fn checkEventCount(event_count: u64) error{EventCountTooLarge}!void {
+    if (event_count > max_event_count) return error.EventCountTooLarge;
+}
 
 pub const TopologySpec = struct {
     magic_field: u32 = magic,
@@ -74,12 +83,13 @@ pub const TopologySpec = struct {
     /// reads its run parameters from this spec.
     case_rng_seed: u64 = 0,
 
-    pub fn fromTopology(topo: topology.Topology, metric_port: u16, event_count: u64) error{ TooManyTiles, TooManyChannels, MissingWorkspaceName }!TopologySpec {
+    pub fn fromTopology(topo: topology.Topology, metric_port: u16, event_count: u64) error{ TooManyTiles, TooManyChannels, MissingWorkspaceName, EventCountTooLarge }!TopologySpec {
         const log = logger.get();
         log.enter("topology_spec", "TopologySpec.fromTopology");
         defer log.exit("topology_spec", "TopologySpec.fromTopology");
         if (topo.tiles.len > max_tiles) return error.TooManyTiles;
         if (topo.channels.len > max_channels) return error.TooManyChannels;
+        try checkEventCount(event_count);
 
         var spec = TopologySpec{
             .tile_cnt = @intCast(topo.tiles.len),
@@ -128,7 +138,6 @@ pub const TopologySpec = struct {
                 .dst_idx = self.channel_dst_idx[i],
                 .depth = self.channel_depth[i],
                 .mtu = self.channel_mtu[i],
-                .backing = .tango_shm,
                 // validate() rejects any code that is not a LinkReliability.
                 .reliability = @fromBackingInt(@intCast(self.channel_reliability[i])),
                 .workspace_name = self.workspace_name,
@@ -143,6 +152,7 @@ pub const TopologySpec = struct {
     /// range, depth, workspace and CPU placement).
     pub fn validate(self: *const TopologySpec) !void {
         if (self.tile_cnt > max_tiles or self.channel_cnt > max_channels) return error.TopologySpecMalformed;
+        if (self.event_count > max_event_count) return error.TopologySpecMalformed;
         for (self.channel_reliability[0..self.channel_cnt]) |code| {
             if (std.enums.fromInt(link.LinkReliability, code) == null) return error.TopologySpecMalformed;
         }
@@ -190,8 +200,8 @@ test "TopologySpec round-trips through a file for the linear Phase 0 chain" {
         .{ .id = 2, .name = tile_ids.tkdedu },
     };
     const channels = [_]link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
-        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
     };
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
@@ -233,9 +243,9 @@ test "TopologySpec round-trips each channel's reliability, so a child rebuilds t
         .{ .id = 2, .name = tile_ids.tkdiag },
     };
     const channels = [_]link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .reliability = .reliable, .workspace_name = wksp },
-        .{ .src_idx = 0, .dst_idx = 2, .depth = 64, .mtu = 128, .backing = .tango_shm, .reliability = .lossy, .workspace_name = wksp },
-        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .backing = .tango_shm, .reliability = .lossy, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .reliability = .reliable, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 2, .depth = 64, .mtu = 128, .reliability = .lossy, .workspace_name = wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .reliability = .lossy, .workspace_name = wksp },
     };
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
@@ -258,12 +268,36 @@ test "TopologySpec validate rejects an unknown channel reliability code" {
         .{ .id = 1, .name = tile_ids.tknorm },
     };
     const channels = [_]link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
     var spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0);
     try spec.validate();
     spec.channel_reliability[0] = 2;
     try std.testing.expectError(error.TopologySpecMalformed, spec.validate());
+}
+
+test "TopologySpec bounds the event count on write and on read" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+
+    const wksp = try link.WorkspaceName.parse("tkpay0");
+    const tiles = [_]tile.TileDescriptor{
+        .{ .id = 0, .name = tile_ids.tkings },
+        .{ .id = 1, .name = tile_ids.tknorm },
+    };
+    const channels = [_]link.Channel{
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+    };
+    const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
+    try checkEventCount(max_event_count);
+    try std.testing.expectError(error.EventCountTooLarge, checkEventCount(max_event_count + 1));
+    var spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count);
+    try std.testing.expectError(error.EventCountTooLarge, TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count + 1));
+
+    // A file that carries a larger count than any writer would accept.
+    spec.event_count = max_event_count + 1;
+    try spec.writeToFile(std.testing.io, tmp.dir, "too_many_events.spec");
+    try std.testing.expectError(error.TopologySpecMalformed, TopologySpec.readFromFile(std.testing.io, tmp.dir, "too_many_events.spec"));
 }
 
 test "TopologySpec readFromFile rejects a truncated file" {
@@ -321,12 +355,12 @@ fn agentGraph(
     }
     tiles[agent_graph_tile_cnt - 1] = .{ .id = agent_graph_tile_cnt - 1, .name = tile_ids.metric };
 
-    channels[0] = .{ .src_idx = 0, .dst_idx = 1, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
+    channels[0] = .{ .src_idx = 0, .dst_idx = 1, .depth = 32, .mtu = 8192, .workspace_name = wksp };
     for (0..11) |m| {
         const model_idx: u32 = @intCast(agent_graph_first_model_idx + m);
-        channels[1 + 3 * m + 0] = .{ .src_idx = 1, .dst_idx = model_idx, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
-        channels[1 + 3 * m + 1] = .{ .src_idx = model_idx, .dst_idx = 2, .depth = 32, .mtu = 256, .backing = .tango_shm, .workspace_name = wksp };
-        channels[1 + 3 * m + 2] = .{ .src_idx = model_idx, .dst_idx = 1, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
+        channels[1 + 3 * m + 0] = .{ .src_idx = 1, .dst_idx = model_idx, .depth = 32, .mtu = 8192, .workspace_name = wksp };
+        channels[1 + 3 * m + 1] = .{ .src_idx = model_idx, .dst_idx = 2, .depth = 32, .mtu = 256, .workspace_name = wksp };
+        channels[1 + 3 * m + 2] = .{ .src_idx = model_idx, .dst_idx = 1, .depth = 32, .mtu = 8192, .workspace_name = wksp };
     }
     return .{ .tiles = tiles, .channels = channels };
 }
@@ -376,7 +410,6 @@ test "TopologySpec holds the approved capacity of 32 tiles and 64 channels" {
             .dst_idx = @intCast(1 + i % (max_tiles - 1)),
             .depth = 32,
             .mtu = 256,
-            .backing = .tango_shm,
             .workspace_name = try link.WorkspaceName.parse("tkpay0"),
         };
     }

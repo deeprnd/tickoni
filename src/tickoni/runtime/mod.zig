@@ -9,7 +9,6 @@ pub const launch_spec = @import("launch_spec.zig");
 pub const cpu_placement = @import("cpu_placement.zig");
 pub const boot = @import("boot.zig");
 pub const cnc_counters = @import("cnc_counters.zig");
-pub const sandbox = @import("sandbox.zig");
 pub const topo_build = @import("topo_build.zig");
 pub const topology_spec = @import("topology_spec.zig");
 pub const file_io = @import("file_io.zig");

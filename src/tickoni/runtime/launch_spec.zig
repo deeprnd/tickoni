@@ -16,12 +16,12 @@
 /// table read from shmem at tile boot (the real Firedancer
 /// `fd_topo_tile_t` shape). That indirection does not exist yet; these
 /// arrays instead carry already-resolved `LinkHandles` (mcache/dcache/fseq
-/// gaddrs), same as the single-link fields they replace. Payment-pipeline
-/// test config (event_count/policy_limit_cents/duplicate/inject_malformed)
-/// is intentionally not a field here — this record stays
-/// generic bootstrap data (identity, CPU placement, workspace, cnc address,
-/// links, heartbeat); see tiles/payment_pipeline/process.zig's
-/// writeProcessConfig/readProcessConfig for where that lives instead.
+/// gaddrs), same as the single-link fields they replace. Run parameters
+/// (the event count, tkcase's seed) and per-tile configuration are
+/// intentionally not fields here — this record stays generic bootstrap data
+/// (identity, CPU placement, workspace, cnc address, links, heartbeat, and
+/// the test-build faults); the run parameters travel in TopologySpec and the
+/// per-tile configuration in src/app/tickoni/tile_handoff.zig's files.
 const std = @import("std");
 const tile = @import("tile.zig");
 const tile_ids = @import("tile_ids.zig");

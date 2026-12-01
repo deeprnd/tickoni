@@ -59,10 +59,6 @@ pub fn getAffinity(pid: c_int, cpu_set: []u8) !void {
     try c.getAffinity(pid, cpu_set);
 }
 
-pub fn setAffinity(pid: c_int, cpu_set: []const u8) !void {
-    try c.setAffinity(pid, cpu_set);
-}
-
 pub fn processToken(id: std.process.Child.Id) usize {
     return c.processToken(id);
 }

@@ -1,6 +1,5 @@
-/// Generic CPU affinity bindings and cpu-set bit manipulation. Zero Tickoni
-/// domain knowledge (no tiles, no topology) — a plain Linux syscall wrapper
-/// usable outside this codebase unchanged. CPU placement policy (validating
+/// The CPUs this process may run on, and cpu-set bit manipulation. Zero
+/// Tickoni domain knowledge (no tiles, no topology). CPU placement policy (validating
 /// a Topology's declared placements against a live CpuSet) lives in
 /// src/tickoni/runtime/cpu_placement.zig, layered on top of this file.
 ///
@@ -10,14 +9,12 @@
 /// bitset (`fd_set.c` with `SET_MAX FD_TILE_MAX`) that has no stable,
 /// independently-linkable layout outside fd_tile's own translation unit.
 /// Per the "drop to a more explicit lower-level path" guidance in
-/// doc/execution/contribution/tickoni.md, this wraps the POSIX
-/// sched_getaffinity/sched_setaffinity syscalls via the C shim.
-/// On macOS these are stubs (no-op) because macOS does not provide
-/// sched_*affinity — the stub lets the same topo/run pipeline compile
-/// without platform-specific code paths.
+/// doc/execution/contribution/tickoni.md, this reads the available CPUs
+/// through the C shim (tk_get_affinity in shim/os.c): the affinity mask on
+/// Linux and Windows, the active CPUs on macOS. Tickoni never sets an
+/// affinity (doc/knowledge/platform-tiers.md, "CPU Placement").
 ///
-/// Link requirements: none beyond libc (glibc exposes sched_*affinity
-/// directly). On macOS no extra linking needed.
+/// Link requirements: libc.
 const std = @import("std");
 const os_api = @import("os_api.zig");
 
@@ -53,22 +50,10 @@ pub fn count(cpu_set: *const CpuSet) usize {
     return n;
 }
 
-// ---------------------------------------------------------------------------
-// Platform-specific affinity syscalls — moved to C shim (os.c).
-// See os_api.getAffinity/os_api.setAffinity for the uniform interface.
-// ---------------------------------------------------------------------------
-
-/// Reads the current CPU affinity mask for `pid` into `cpu_set`. pid==0
-/// means the calling thread. On non-Linux this returns an all-bits-set mask
-/// so placement validation treats every logical CPU id as available.
+/// Reads the CPUs `pid` (0: this process) may run on into `cpu_set`: the
+/// same answer for the same host shape on every OS.
 pub fn getAffinity(pid: c_int, cpu_set: *CpuSet) !void {
     try os_api.getAffinity(pid, cpu_set);
-}
-
-/// Pins `pid` (0 == calling thread) to the CPUs set in `cpu_set`.
-/// On non-Linux this is a no-op that returns successfully.
-pub fn setAffinity(pid: c_int, cpu_set: *const CpuSet) !void {
-    try os_api.setAffinity(pid, cpu_set);
 }
 
 // ---------------------------------------------------------------------------

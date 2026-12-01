@@ -84,15 +84,6 @@ pub const BuiltTopo = struct {
     buf: []align(128) u8,
     topo: *Topo,
     wksp_idx: usize,
-    /// Index of the metric workspace in the topology's workspace list.
-    metric_wksp_idx: usize,
-    /// Index of the metric_in workspace in the topology's workspace list.
-    metric_in_wksp_idx: usize,
-    /// Tile index of metric (if present), otherwise not_found.
-    metric_tile_idx: usize,
-    /// Object id for the metric tile's scratch space (fd_metric_ctx_t +
-    /// fd_http_server).  Only populated when metric_tile_idx != not_found.
-    metric_tile_obj_id: usize,
     /// Per-tile cnc object id, indexed by Firedancer tile idx.
     cnc_obj_id: []usize,
     /// The committed-audit watermark fseq (tkaudt writes, tkagnt reads), or
@@ -106,8 +97,8 @@ pub const BuiltTopo = struct {
     /// The source of truth for tile metadata is Topology.tiles (the descriptor
     /// array). BuiltTopo.tile_infos re-indexes tile_id and cpu_placement so
     /// that code iterating by Firedancer tile idx gets the correct values
-    /// without guessing from descriptor position (which breaks when
-    /// metric/tkdiag swap reorders indices 6/7).
+    /// without guessing from descriptor position (the link observer is
+    /// registered last, so the two orders differ).
     tile_infos: []BuiltTopoTileInfo,
 
     pub fn deinit(self: *BuiltTopo, allocator: std.mem.Allocator) void {
@@ -166,12 +157,25 @@ fn tileCpuIdx(tile_idx: usize, placement: cpu_placement.CpuPlacement) usize {
     };
 }
 
+/// The run parameters every tile is configured with, through its tile-table
+/// entry (shim/tk_tiles.c). The supervisor and every child pass the same
+/// values (the child reads them back from TopologySpec), which is what keeps
+/// the two layouts byte-identical: a tile's scratch footprint may depend on
+/// them (tkdedu's and tkcase's grow with `event_count`).
+pub const RunParams = struct {
+    /// The metric tile's Prometheus port.
+    metric_port: u16 = 0,
+    /// Events the run admits; 0 means no event-count gate.
+    event_count: u64 = 0,
+    /// tkcase's case-id seed; 0 seeds it from the tick counter.
+    case_seed: u64 = 0,
+};
+
 pub fn build(
     allocator: std.mem.Allocator,
     topo_desc: topology.Topology,
     workspace_name: []const u8,
-    metric_port: u16,
-    event_count: u64,
+    params: RunParams,
 ) !BuiltTopo {
     const log = logger.get();
     log.enter("topo_build", "build");
@@ -182,38 +186,10 @@ pub fn build(
     // descriptor order. A descriptor whose declared kind_id disagrees would be
     // wired to, and launched as, a different instance than the one it names.
     try topo_desc.validateIdentities();
+    const observer_desc = try linkObserver(topo_desc);
 
-    // tkdedu's scratch footprint is a function of event_count, so it has to be
-    // pushed into the tile before any footprint query below. Both the
-    // supervisor and every self-exec'd child reach this with the same value
-    // (the supervisor from its run config, children from TopologySpec), which
-    // is what keeps the two layouts byte-identical. Previously the tile read
-    // this from the TKDEDU_EVENT_COUNT environment variable, so a child with a
-    // different environment reserved a different footprint and every object
-    // offset after tkdedu's shifted.
-    c_abi.tkdedu.setEventCount(event_count);
-    log.kvFmt("topo_build", "build", "tkdedu event_count={d}", .{event_count});
-    // tkcase's capsule holds every event of the run, so its footprint is a
-    // function of event_count too: same rule as tkdedu.
-    c_abi.tkcase.setEventCount(event_count);
-
-    // tkaudt, tknorm and tkpoly event_count for shutdown gating.
-    // Unlike tkdedu (where event_count affects scratch footprint), these tiles
-    // have fixed footprints. But we set event_count via the same C-param pattern
-    // to avoid the env var anti-pattern: getenv() in privileged_init reads each
-    // child's own environment, which can differ from the supervisor's.
-    c_abi.tkgate.setEventCount(event_count);
-    c_abi.tkings.setEventCount(event_count);
-    c_abi.tkaudit.setEventCount(event_count);
-    c_abi.tknorm.setEventCount(event_count);
-    c_abi.tkpoly.setEventCount(event_count);
-    c_abi.tkmodl.setEventCount(event_count);
-    c_abi.tkagnt.setEventCount(event_count);
-    c_abi.tkdisp.setEventCount(event_count);
-
-    const align_check = c_abi.topob.topoAlignof();
     const size = c_abi.topob.topoSizeof();
-    log.kvFmt("topo_build", "build", "topo alignof={d} align={d} size={d}", .{ align_check, topo_alloc_align.toByteUnits(), size });
+    log.kvFmt("topo_build", "build", "topo alignof={d} align={d} size={d}", .{ c_abi.topob.topoAlignof(), topo_alloc_align.toByteUnits(), size });
     const buf = allocator.alignedAlloc(u8, topo_alloc_align, size) catch |err| {
         var msg_buf: [128]u8 = undefined;
         log.err("topo_build", "build", std.fmt.bufPrint(&msg_buf, "topology allocation of {d} bytes failed: {t}", .{ size, err }) catch "topology allocation failed");
@@ -221,327 +197,247 @@ pub fn build(
     };
     errdefer allocator.free(buf);
 
-    log.kvFmt("topo_build", "build", "allocated buf ptr={x} len={d}", .{ @intFromPtr(buf.ptr), buf.len });
-
     var app_name_buf: [64]u8 = undefined;
-    log.kvFmt("topo_build", "build", "passing to topobNew ptr={x}", .{@intFromPtr(buf.ptr)});
     const topo = c_abi.topob.topobNew(buf.ptr, util.toZ(&app_name_buf, app_name)) orelse return error.TopobNewFailed;
 
-    var wksp_name_buf: [64]u8 = undefined;
-    const wksp_idx = c_abi.topob.topobWksp(topo, util.toZ(&wksp_name_buf, workspace_name));
-    log.kvFmt("topo_build", "build", "topobWksp(name={s}) idx={d}", .{ workspace_name, wksp_idx });
+    // A fixed construction order keeps object ids, and so every offset,
+    // identical across the parent and every child rebuild: workspaces, links,
+    // tiles, observer inputs, layout, CNCs, observer uses, the audit
+    // watermark, then the channel wiring.
     var wksp_name_z_buf: [64]u8 = undefined;
     const wksp_name_z = util.toZ(&wksp_name_z_buf, workspace_name);
-
-    // v2.22.S4 Task 0: Scan tiles to detect if metric tile is present BEFORE
-    // creating workspaces, so we only create metric/metric_in when needed.
-    var has_metric_tile = false;
-    for (topo_desc.tiles) |t| {
-        if (tile_ids.metric.eql(t.name)) {
-            has_metric_tile = true;
-            break;
-        }
+    const wksp_idx = c_abi.topob.topobWksp(topo, wksp_name_z);
+    if (observer_desc) |_| {
+        _ = c_abi.topob.topobWksp(topo, c_abi.wksp.wksp_name_metric);
+        if (topo_desc.channels.len > 0) _ = c_abi.topob.topobWksp(topo, c_abi.wksp.wksp_name_metric_in);
     }
 
-    // v2.22.S4 Task 0: Create metric and metric_in workspaces only when
-    // metric is present, so links and tiles route correctly for all topologies.
-    if (has_metric_tile) log.kvFmt("topo_build", "build", "calling topobWksp(metric)", .{});
-    const metric_wksp_idx: usize = if (has_metric_tile) c_abi.topob.topobWksp(topo, c_abi.wksp.wksp_name_metric) else c_abi.topob.not_found;
-    if (has_metric_tile and topo_desc.channels.len > 0) log.kvFmt("topo_build", "build", "calling topobWksp(metric_in)", .{});
-    const metric_in_wksp_idx: usize = if (has_metric_tile and topo_desc.channels.len > 0) c_abi.topob.topobWksp(topo, c_abi.wksp.wksp_name_metric_in) else c_abi.topob.not_found;
-    var metric_tile_idx: usize = c_abi.topob.not_found;
-
-    // Links first, then tiles, then metric tile wiring (so in_cnt is
-    // known), then autoLayout, then CNC objects, then channel wiring — a
-    // fixed construction order so object ids stay deterministic across
-    // parent/child rebuilds.
     const link_ids = try allocator.alloc(usize, topo_desc.channels.len);
     defer allocator.free(link_ids);
-    for (topo_desc.channels, 0..) |ch, i| {
-        var link_name_buf: [8]u8 = undefined;
-        // Main pipeline links always stay in the app workspace so tiles can
-        // communicate.  The metric tile's observer links (created later via
-        // topobTileIn) read from metric_in workspace without moving the main
-        // pipeline links.
-        log.kvFmt("topo_build", "build", "calling topobLink(name=ch{d}, wksp={s}, depth={d}, mtu={d})", .{ i, wksp_name_z, ch.depth, ch.mtu });
-        link_ids[i] = c_abi.topob.topobLink(topo, linkNameZ(&link_name_buf, i), wksp_name_z, ch.depth, ch.mtu, 1);
-        if (!ch.hasProducerTile()) c_abi.topob.topobLinkPermitNoProducers(topo, link_ids[i]);
-        // Verify link was registered with expected name (catches link name typos).
-        log.kvFmt("topo_build", "build", "topoValidateLinkExists(name=ch{d})", .{i});
-        std.debug.assert(c_abi.topob.topoValidateLinkExists(topo, linkNameZ(&link_name_buf, i)));
-    }
+    registerLinks(topo, topo_desc, wksp_name_z, link_ids);
 
-    // Register tiles. All non-metric tiles go into the app workspace; the
-    // metric tile goes into the dedicated "metric" workspace. Resolve the
-    // descriptor-to-Firedancer index map after registration so later wiring
-    // does not depend on the order in which tiles were registered.
-    const tile_placements = try allocator.alloc(cpu_placement.CpuPlacement, topo_desc.tiles.len);
-    defer allocator.free(tile_placements);
+    const fd_idx_by_desc = try allocator.alloc(usize, topo_desc.tiles.len);
+    defer allocator.free(fd_idx_by_desc);
+    try registerTiles(topo, topo_desc, wksp_name_z, observer_desc, params, fd_idx_by_desc);
+
+    if (observer_desc) |o| wireLinkObserver(topo, topo_desc, fd_idx_by_desc, o);
+
     const cpu_idx_arr = try allocator.alloc(usize, topo_desc.tiles.len);
     defer allocator.free(cpu_idx_arr);
-    const fd_tile_idx_by_desc = try allocator.alloc(usize, topo_desc.tiles.len);
-    defer allocator.free(fd_tile_idx_by_desc);
-    for (topo_desc.tiles, 0..) |t, i| {
-        tile_placements[i] = t.cpu_placement;
-        if (tile_ids.metric.eql(t.name)) continue;
-
-        var tile_name_buf: [16]u8 = undefined;
-        log.kvFmt("topo_build", "build", "calling topobTile(id={s}, wksp={s})", .{ t.name.slice(), wksp_name_z });
-        _ = c_abi.topob.topobTile(topo, util.toZ(&tile_name_buf, t.name.slice()), wksp_name_z, wksp_name_z, 0);
-        // Verify tile was registered with expected name (catches tile name typos).
-        log.kvFmt("topo_build", "build", "topoValidateTileExists(id={s})", .{t.name.slice()});
-        std.debug.assert(c_abi.topob.topoValidateTileExists(topo, util.toZ(&tile_name_buf, t.name.slice())));
-    }
-    if (has_metric_tile) {
-        var tile_name_buf: [16]u8 = undefined;
-        log.kvFmt("topo_build", "build", "calling topobTile(metric, metric, metric)", .{});
-        _ = c_abi.topob.topobTile(topo, util.toZ(&tile_name_buf, tile_ids.metric.slice()), c_abi.wksp.wksp_name_metric, c_abi.wksp.wksp_name_metric, 0);
-        // Verify metric tile was registered.
-        log.kvFmt("topo_build", "build", "topoValidateTileExists(metric)", .{});
-        std.debug.assert(c_abi.topob.topoValidateTileExists(topo, util.toZ(&tile_name_buf, tile_ids.metric.slice())));
-    }
-
-    for (topo_desc.tiles, 0..) |t, desc_idx| {
-        var tile_name_buf: [16]u8 = undefined;
-        const fd_idx = c_abi.topob.topoFindTile(topo, util.toZ(&tile_name_buf, t.name.slice()), t.kind_id);
-        if (fd_idx == c_abi.topob.not_found) return error.TileKindIdMismatch;
-        if (c_abi.topob.topoTileKindId(topo, fd_idx) != t.kind_id) return error.TileKindIdMismatch;
-        fd_tile_idx_by_desc[desc_idx] = fd_idx;
-        cpu_idx_arr[fd_idx] = tileCpuIdx(desc_idx, t.cpu_placement);
-        if (tile_ids.metric.eql(t.name)) metric_tile_idx = fd_idx;
-    }
-
-    if (metric_tile_idx != c_abi.topob.not_found) {
-        log.kvFmt("topo_build", "build", "detected metric tile at idx={d}, metric_wksp={d}, metric_in_wksp={d}", .{ metric_tile_idx, metric_wksp_idx, metric_in_wksp_idx });
-    } else {
-        log.kvFmt("topo_build", "build", "no metric tile in topology", .{});
-    }
-
-    // v2.22.S4 Task 0: Wire each tile's output links into the metric tile
-    // via the metric_in workspace BEFORE topobAutoLayout so that the
-    // metric tile's in_cnt is set correctly by the layout engine.
-    // Only wire observer inputs for channels where metric is NOT already
-    // the explicit destination (line 354-390 handles the explicit dst).
-    if (metric_tile_idx != c_abi.topob.not_found) {
-        log.kvFmt("topo_build", "build", "wiring {d} candidate metric inputs", .{topo_desc.channels.len});
-        for (topo_desc.channels, 0..) |ch, i| {
-            // Channel endpoints use descriptor indices, while metric_tile_idx
-            // is the Firedancer index after metric is moved to the end.
-            // Map the destination before comparing indices from the same space.
-            if (fd_tile_idx_by_desc[ch.dst_idx] == metric_tile_idx) continue;
-            var tile_name_buf: [16]u8 = undefined;
-            var link_name_buf: [8]u8 = undefined;
-            const link_name_z = linkNameZ(&link_name_buf, i);
-            // The metric tile observes pipeline links but must not apply
-            // flow control to their producers.
-            _ = c_abi.topob.topobTileIn(topo, util.toZ(&tile_name_buf, tile_ids.metric.slice()), 0, c_abi.wksp.wksp_name_metric_in, link_name_z, 0, false, true);
-        }
-        log.kvFmt("topo_build", "build", "done topobTileIn for metric tile", .{});
-    }
-
-    log.kvFmt("topo_build", "build", "calling topobAutoLayout(tile_cnt={d})", .{topo_desc.tiles.len});
+    for (topo_desc.tiles, 0..) |t, desc_idx| cpu_idx_arr[fd_idx_by_desc[desc_idx]] = tileCpuIdx(desc_idx, t.cpu_placement);
     c_abi.topob.topobAutoLayout(topo, @as([*]const usize, cpu_idx_arr.ptr));
-    log.kvFmt("topo_build", "build", "topobAutoLayout completed", .{});
-
-    // Set per-tile scratch footprint and alignment properties so
-    // tile_footprint() / tile_align() in topob.c can query them. Both come
-    // from the tile's own fd_topo_run_tile_t, so the object fd_topob_finish
-    // reserves is the one the tile's init actually carves up.
-    // tknorm, tkdedu, tkaudt and metric report a real footprint; a tile with
-    // no tile-local scratch reports 1UL and is skipped here, leaving it at
-    // the 1UL default both callbacks fall back to.
-    const scratch_footprint_key: [*:0]const u8 = "tickoni.scratch_footprint";
-    const scratch_align_key: [*:0]const u8 = "tickoni.scratch_align";
-    for (topo_desc.tiles) |t| {
-        var tile_name_buf: [8]u8 = undefined;
-        const reqs = c_abi.topob.tickoniTileScratchRequirements(util.toZ(&tile_name_buf, t.name.slice()));
-        if (reqs.footprint > 1) {
-            log.kvFmt("topo_build", "build", "calling topobSetTileObjPropertyUlong({s}, footprint={d}, align={d})", .{ t.name.slice(), reqs.footprint, reqs.alignment });
-            c_abi.topob.topobSetTileObjPropertyUlong(topo, util.toZ(&tile_name_buf, t.name.slice()), t.kind_id, scratch_footprint_key, reqs.footprint);
-            c_abi.topob.topobSetTileObjPropertyUlong(topo, util.toZ(&tile_name_buf, t.name.slice()), t.kind_id, scratch_align_key, reqs.alignment);
-        }
-    }
 
     const cnc_obj_id = try allocator.alloc(usize, topo_desc.tiles.len);
     errdefer allocator.free(cnc_obj_id);
-    // v2.14.S8.T6: create one CNC per tile so the supervisor can detect
-    // per-tile heartbeat staleness independently.  Each tile writes to
-    // its own CNC; the supervisor sends BOOT/HALT to each tile's CNC.
-    // Call topobObj separately per tile — fd_topob_obj creates a distinct
-    // object each time — so each tile gets its own CNC sharing the "cnc"
-    // type string (needed by tk_topo_find_tile_obj in topob.c, which
-    // matches the metric tile's shutdown CNC lookup).
-    //
-    // CRITICAL: `topobTileUses` expects Firedancer tile index, not descriptor
-    // array index.  Use `fd_tile_idx_by_desc` to map descriptor idx →
-    // Firedancer idx before calling topobTileUses.  Without this mapping,
-    // tiles registered out-of-order (metric at desc 6 → Firedancer 7) get
-    // their CNC registered under the wrong Firedancer tile, so
-    // tk_topo_find_tile_obj(topo, "metric", "cnc") returns ULONG_MAX and
-    // boot_ts never gets written.
-    for (topo_desc.tiles, 0..) |_, desc_idx| {
-        const fd_idx = fd_tile_idx_by_desc[desc_idx];
-        log.kvFmt("topo_build", "build", "calling topobObj(tile_desc={d}, fd_idx={d}, type=cnc)", .{ desc_idx, fd_idx });
-        const cnc_obj = c_abi.topob.topobObj(topo, "cnc", wksp_name_z);
-        log.kvFmt("topo_build", "build", "calling topobTileUses(fd_idx={d}, cnc_obj={d})", .{ fd_idx, cnc_obj });
-        c_abi.topob.topobTileUses(topo, fd_idx, cnc_obj, true);
-        cnc_obj_id[fd_idx] = cnc_obj;
-    }
-    log.kvFmt("topo_build", "build", "done CNC loop (tile_cnt={d})", .{topo_desc.tiles.len});
-
-    // The diagnostics tile observes the whole topology, as Firedancer's diag tile
-    // does: it reads every other tile's metrics region (the tile's status and pid,
-    // and where it writes the tile's OS-level metrics) and, to learn the replay
-    // result, tkrepl's CNC. Declaring the use is what makes its process join the
-    // workspaces holding them. These add no objects, so parent and child still
-    // lay the topology out identically.
-    {
-        var diag_name_buf: [8]u8 = undefined;
-        const diag_fd = c_abi.topob.topoFindTile(topo, util.toZ(&diag_name_buf, tile_ids.tkdiag.slice()), 0);
-        if (diag_fd != c_abi.topob.not_found) {
-            for (topo_desc.tiles, 0..) |t, desc_idx| {
-                const fd_idx = fd_tile_idx_by_desc[desc_idx];
-                if (fd_idx == diag_fd) continue;
-                c_abi.topob.topobTileUses(topo, diag_fd, c_abi.topob.topoTileMetricsObjId(topo, fd_idx), true);
-                if (tile_ids.tkrepl.eql(t.name)) c_abi.topob.topobTileUses(topo, diag_fd, cnc_obj_id[fd_idx], false);
-            }
-        }
-    }
-
-    // Committed-audit watermark: tkaudt stays a pure sink, so the barrier that
-    // tells tkagnt an audit record is committed is one single-writer fseq,
-    // not a return link. Created at a fixed position (after the CNCs, before
-    // the channel wiring) so parent and child lay it out identically.
-    var audit_watermark_obj_id: usize = c_abi.topob.not_found;
-    {
-        var audit_name_buf: [8]u8 = undefined;
-        var agent_name_buf: [8]u8 = undefined;
-        const audit_fd = c_abi.topob.topoFindTile(topo, util.toZ(&audit_name_buf, tile_ids.tkaudt.slice()), 0);
-        const agent_fd = c_abi.topob.topoFindTile(topo, util.toZ(&agent_name_buf, tile_ids.tkagnt.slice()), 0);
-        if (audit_fd != c_abi.topob.not_found and agent_fd != c_abi.topob.not_found) {
-            audit_watermark_obj_id = c_abi.topob.topobObj(topo, "fseq", wksp_name_z);
-            c_abi.topob.topobTileUses(topo, audit_fd, audit_watermark_obj_id, true);
-            c_abi.topob.topobTileUses(topo, agent_fd, audit_watermark_obj_id, false);
-            c_abi.topob.topobSetAuditWatermark(topo, audit_watermark_obj_id);
-        }
-    }
+    createCncs(topo, topo_desc, wksp_name_z, fd_idx_by_desc, cnc_obj_id);
+    declareMetricsObserverUses(topo, topo_desc, fd_idx_by_desc, cnc_obj_id);
+    const audit_watermark_obj_id = createAuditWatermark(topo, topo_desc, wksp_name_z);
 
     const link_obj_id = try allocator.alloc(LinkObjIds, topo_desc.channels.len);
     errdefer allocator.free(link_obj_id);
-    for (topo_desc.channels, 0..) |ch, i| {
-        var src_name_buf: [8]u8 = undefined;
-        var dst_name_buf: [8]u8 = undefined;
-        var link_name_buf: [8]u8 = undefined;
-        const dst_desc = topo_desc.tiles[ch.dst_idx];
-        const dst_name_z = util.toZ(&dst_name_buf, dst_desc.name.slice());
-        const link_name_z = linkNameZ(&link_name_buf, i);
-        log.kvFmt("topo_build", "build", "calling topobTileIn(dst={s}#{d}, wksp={s}, link=ch{d})", .{ dst_name_z, dst_desc.kind_id, wksp_name_z, i });
-        // A lossy channel is an unreliable consumer: its producer never waits on
-        // it. Only telemetry links are lossy (link/types.zig, LinkReliability).
-        const reliable = ch.reliability == .reliable;
-        const fseq_obj_id = c_abi.topob.topobTileIn(topo, dst_name_z, dst_desc.kind_id, wksp_name_z, link_name_z, 0, reliable, true);
-        // Verify channel wiring: src tile has out_cnt >= 1, dst tile has in_cnt >= 1.
-        // Catches stale src_idx/dst_idx that reference deleted tiles. A link fed
-        // from outside the tile graph has no src tile (permit_no_producers).
-        log.kvFmt("topo_build", "build", "calling topoFindTile(dst={s})", .{dst_name_z});
-        const dst_tile_id = c_abi.topob.topoFindTile(topo, dst_name_z, dst_desc.kind_id);
-        std.debug.assert(dst_tile_id != c_abi.topob.not_found);
-        log.kvFmt("topo_build", "build", "calling topoTileInputCount(tile={d})", .{dst_tile_id});
-        const dst_in_cnt = c_abi.topob.topoTileInputCount(topo, dst_tile_id);
-        std.debug.assert(dst_in_cnt > 0);
-        var src_name_z: [*:0]const u8 = "external";
-        if (ch.hasProducerTile()) {
-            const src_desc = topo_desc.tiles[ch.src_idx];
-            src_name_z = util.toZ(&src_name_buf, src_desc.name.slice());
-            log.kvFmt("topo_build", "build", "calling topobTileOut(src={s}, link=ch{d})", .{ src_name_z, i });
-            c_abi.topob.topobTileOut(topo, src_name_z, src_desc.kind_id, link_name_z, 0);
-            log.kvFmt("topo_build", "build", "calling topoFindTile(src={s})", .{src_name_z});
-            const src_tile_id = c_abi.topob.topoFindTile(topo, src_name_z, src_desc.kind_id);
-            std.debug.assert(src_tile_id != c_abi.topob.not_found);
-            log.kvFmt("topo_build", "build", "calling topoTileOutputCount(tile={d})", .{src_tile_id});
-            const src_out_cnt = c_abi.topob.topoTileOutputCount(topo, src_tile_id);
-            std.debug.assert(src_out_cnt > 0);
-        }
-        log.kvFmt("topo_build", "build", "calling topoLinkMcacheObjId(link={d})", .{link_ids[i]});
-        const mcache_obj = c_abi.topob.topoLinkMcacheObjId(topo, link_ids[i]);
-        log.kvFmt("topo_build", "build", "calling topoLinkDcacheObjId(link={d})", .{link_ids[i]});
-        const dcache_obj = c_abi.topob.topoLinkDcacheObjId(topo, link_ids[i]);
-        log.kvFmt("topo_build", "build", "calling topoLinkFseqObjId(link={d})", .{link_ids[i]});
-        link_obj_id[i] = .{
-            .mcache_obj_id = mcache_obj,
-            .dcache_obj_id = dcache_obj,
-            .fseq_obj_id = fseq_obj_id,
-        };
-        log.kvFmt("topo_build", "build", "done channel ch{d} (src={s}->dst={s})", .{ i, src_name_z, dst_name_z });
-    }
-    log.kvFmt("topo_build", "build", "done channel wiring (channel_cnt={d})", .{topo_desc.channels.len});
+    wireChannels(topo, topo_desc, wksp_name_z, link_ids, link_obj_id);
 
     // The workspace -> object mapping, before finish, at debug level only. A
     // tile child builds its topology before fd_boot, when fd_log gates no level,
     // so the gate is this logger's, not FD_LOG_DEBUG's.
     if (log.shouldLogModule("topo_build", .debug)) c_abi.topob.topobDebugWkspObjIds(topo);
-
-    const metric_tile_obj_id = if (metric_tile_idx != c_abi.topob.not_found)
-        c_abi.topob.topoTileObjId(topo, metric_tile_idx)
-    else
-        0;
-
-    if (metric_tile_idx != c_abi.topob.not_found)
-        log.kvFmt("topo_build", "build", "calling topoTileObjId(metric_tile_idx={d})", .{metric_tile_idx});
-    log.kvFmt("topo_build", "build", "calling topobFinish()", .{});
     c_abi.topob.topobFinish(topo);
-    log.kvFmt("topo_build", "build", "topobFinish returned OK", .{});
-
-    // Verify all object offsets are valid after topobFinish (catches
-    // layout/offset computation bugs before any tile crashes).
+    // Catch layout/offset computation bugs before any tile crashes on them.
     std.debug.assert(c_abi.topob.topoValidateTileObjectOffsets(topo));
-
-    if (metric_tile_idx != c_abi.topob.not_found) {
-        c_abi.topob.topoTileSetMetricPort(topo, metric_tile_idx, metric_port);
-    }
-
-    // Build tile_infos indexed by Firedancer tile idx, using the pre-captured
-    // fd_tile_idx_by_desc mapping. No lookup into topo_desc after the build
-    // — topo_desc was a one-time input.
-    const tile_infos_cnt = topo_desc.tiles.len;
-    const tile_infos = try allocator.alloc(BuiltTopoTileInfo, tile_infos_cnt);
-    for (tile_infos, 0..) |*info, firedancer_idx| {
-        const name_z = c_abi.topob.topoTileName(topo, @as(c_uint, @intCast(firedancer_idx)));
-        // Cast to opaque pointer slice to index into the NUL-terminated string.
-        const name_raw: [*]const u8 = @ptrCast(name_z);
-        var len: usize = 0;
-        while (len < 16) : (len += 1) {
-            if (name_raw[len] == 0) break;
-        }
-        var name_buf: [16]u8 = undefined;
-        @memcpy(name_buf[0..len], name_raw);
-        const tile_id = tile.TileId.parse(name_buf[0..len]) catch unreachable;
-        // Find the descriptor whose Firedancer index matches this one.
-        for (fd_tile_idx_by_desc, 0..) |fd_idx, d_idx| {
-            if (fd_idx == firedancer_idx) {
-                info.* = .{
-                    .tile_id = tile_id,
-                    .kind_id = @intCast(c_abi.topob.topoTileKindId(topo, firedancer_idx)),
-                    .cpu_placement = tile_placements[d_idx],
-                };
-                break;
-            }
-        }
-    }
 
     return .{
         .buf = buf,
         .topo = topo,
         .wksp_idx = wksp_idx,
-        .metric_wksp_idx = metric_wksp_idx,
-        .metric_in_wksp_idx = metric_in_wksp_idx,
-        .metric_tile_idx = metric_tile_idx,
-        .metric_tile_obj_id = metric_tile_obj_id,
         .cnc_obj_id = cnc_obj_id,
         .audit_watermark_obj_id = audit_watermark_obj_id,
         .link_obj_id = link_obj_id,
-        .tile_infos = tile_infos,
+        .tile_infos = try tileInfos(allocator, topo, topo_desc, fd_idx_by_desc),
     };
+}
+
+/// The descriptor index of the topology's link observer (tile_ids.Roles), or
+/// null when it has none. A topology may have at most one.
+fn linkObserver(topo_desc: topology.Topology) error{MultipleLinkObservers}!?usize {
+    var found: ?usize = null;
+    for (topo_desc.tiles, 0..) |t, i| {
+        if (!tile_ids.roles(t.name).link_observer) continue;
+        if (found != null) return error.MultipleLinkObservers;
+        found = i;
+    }
+    return found;
+}
+
+/// One link per channel, all in the application workspace, so tiles can
+/// communicate; a link fed from outside the tile graph permits no producer.
+fn registerLinks(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const u8, link_ids: []usize) void {
+    for (topo_desc.channels, 0..) |ch, i| {
+        var link_name_buf: [8]u8 = undefined;
+        link_ids[i] = c_abi.topob.topobLink(topo, linkNameZ(&link_name_buf, i), wksp_name_z, ch.depth, ch.mtu, 1);
+        if (!ch.hasProducerTile()) c_abi.topob.topobLinkPermitNoProducers(topo, link_ids[i]);
+        // Catches link name typos.
+        std.debug.assert(c_abi.topob.topoValidateLinkExists(topo, linkNameZ(&link_name_buf, i)));
+    }
+}
+
+/// Registers every tile, the link observer last and in its own workspace, then
+/// maps each descriptor to its Firedancer index and configures the tile through
+/// its tile-table entry before topobFinish sizes its object.
+fn registerTiles(
+    topo: *Topo,
+    topo_desc: topology.Topology,
+    wksp_name_z: [*:0]const u8,
+    observer_desc: ?usize,
+    params: RunParams,
+    fd_idx_by_desc: []usize,
+) !void {
+    for (topo_desc.tiles, 0..) |t, i| {
+        if (observer_desc == i) continue;
+        var tile_name_buf: [16]u8 = undefined;
+        _ = c_abi.topob.topobTile(topo, util.toZ(&tile_name_buf, t.name.slice()), wksp_name_z, wksp_name_z, 0);
+        std.debug.assert(c_abi.topob.topoValidateTileExists(topo, util.toZ(&tile_name_buf, t.name.slice())));
+    }
+    if (observer_desc) |o| {
+        var tile_name_buf: [16]u8 = undefined;
+        const name_z = util.toZ(&tile_name_buf, topo_desc.tiles[o].name.slice());
+        _ = c_abi.topob.topobTile(topo, name_z, c_abi.wksp.wksp_name_metric, c_abi.wksp.wksp_name_metric, 0);
+        std.debug.assert(c_abi.topob.topoValidateTileExists(topo, name_z));
+    }
+    for (topo_desc.tiles, 0..) |t, desc_idx| {
+        var tile_name_buf: [16]u8 = undefined;
+        const fd_idx = c_abi.topob.topoFindTile(topo, util.toZ(&tile_name_buf, t.name.slice()), t.kind_id);
+        if (fd_idx == c_abi.topob.not_found) return error.TileKindIdMismatch;
+        if (c_abi.topob.topoTileKindId(topo, fd_idx) != t.kind_id) return error.TileKindIdMismatch;
+        fd_idx_by_desc[desc_idx] = fd_idx;
+        try c_abi.topob.topoTileConfigure(topo, fd_idx, .{
+            .event_count = params.event_count,
+            .case_seed = params.case_seed,
+            .metric_port = params.metric_port,
+        });
+    }
+}
+
+/// The link observer reads every channel it is not already the destination
+/// of, through the observer-input workspace and without flow control. Wired
+/// before topobAutoLayout so the layout sees its input count.
+fn wireLinkObserver(topo: *Topo, topo_desc: topology.Topology, fd_idx_by_desc: []const usize, observer_desc: usize) void {
+    const observer = topo_desc.tiles[observer_desc];
+    var tile_name_buf: [16]u8 = undefined;
+    const name_z = util.toZ(&tile_name_buf, observer.name.slice());
+    for (topo_desc.channels, 0..) |ch, i| {
+        if (fd_idx_by_desc[ch.dst_idx] == fd_idx_by_desc[observer_desc]) continue;
+        var link_name_buf: [8]u8 = undefined;
+        _ = c_abi.topob.topobTileIn(topo, name_z, observer.kind_id, c_abi.wksp.wksp_name_metric_in, linkNameZ(&link_name_buf, i), 0, false, true);
+    }
+}
+
+/// One CNC per tile, so the supervisor detects each tile's heartbeat
+/// staleness independently. topobObj makes a distinct object per call, all of
+/// type "cnc" (tk_topo_find_tile_obj finds a tile's by that type), and
+/// topobTileUses takes the Firedancer index, not the descriptor index.
+fn createCncs(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const u8, fd_idx_by_desc: []const usize, cnc_obj_id: []usize) void {
+    for (topo_desc.tiles, 0..) |_, desc_idx| {
+        const fd_idx = fd_idx_by_desc[desc_idx];
+        const cnc_obj = c_abi.topob.topobObj(topo, "cnc", wksp_name_z);
+        c_abi.topob.topobTileUses(topo, fd_idx, cnc_obj, true);
+        cnc_obj_id[fd_idx] = cnc_obj;
+    }
+}
+
+/// A metrics observer observes the whole topology, as Firedancer's diag tile
+/// does: it reads every other tile's metrics region (status, pid, and where
+/// the tile's OS-level metrics go) and the CNC of each tile whose CNC it reads
+/// (tile_ids.Roles). Declaring the uses makes its process join the workspaces
+/// holding them; they add no objects, so parent and child still lay the
+/// topology out identically.
+fn declareMetricsObserverUses(topo: *Topo, topo_desc: topology.Topology, fd_idx_by_desc: []const usize, cnc_obj_id: []const usize) void {
+    for (topo_desc.tiles, 0..) |observer, observer_desc| {
+        if (!tile_ids.roles(observer.name).metrics_observer) continue;
+        const observer_fd = fd_idx_by_desc[observer_desc];
+        for (topo_desc.tiles, 0..) |t, desc_idx| {
+            const fd_idx = fd_idx_by_desc[desc_idx];
+            if (fd_idx == observer_fd) continue;
+            c_abi.topob.topobTileUses(topo, observer_fd, c_abi.topob.topoTileMetricsObjId(topo, fd_idx), true);
+            if (tile_ids.roles(t.name).cnc_read_by_metrics_observer) c_abi.topob.topobTileUses(topo, observer_fd, cnc_obj_id[fd_idx], false);
+        }
+    }
+}
+
+/// The committed-audit watermark: the audit tile stays a pure sink, so the
+/// barrier that tells a reader a record is committed is one single-writer
+/// fseq, not a return link. Created only when the topology has both ends
+/// (tile_ids.Roles), at a fixed position so parent and child lay it out
+/// identically. Returns its object id, or not_found.
+fn createAuditWatermark(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const u8) usize {
+    var writer: ?tile.TileDescriptor = null;
+    var reader: ?tile.TileDescriptor = null;
+    for (topo_desc.tiles) |t| switch (tile_ids.roles(t.name).audit_watermark) {
+        .writer => if (writer == null) {
+            writer = t;
+        },
+        .reader => if (reader == null) {
+            reader = t;
+        },
+        .none => {},
+    };
+    const w = writer orelse return c_abi.topob.not_found;
+    const r = reader orelse return c_abi.topob.not_found;
+    var w_buf: [8]u8 = undefined;
+    var r_buf: [8]u8 = undefined;
+    const w_fd = c_abi.topob.topoFindTile(topo, util.toZ(&w_buf, w.name.slice()), w.kind_id);
+    const r_fd = c_abi.topob.topoFindTile(topo, util.toZ(&r_buf, r.name.slice()), r.kind_id);
+    const obj_id = c_abi.topob.topobObj(topo, "fseq", wksp_name_z);
+    c_abi.topob.topobTileUses(topo, w_fd, obj_id, true);
+    c_abi.topob.topobTileUses(topo, r_fd, obj_id, false);
+    c_abi.topob.topobSetAuditWatermark(topo, obj_id);
+    return obj_id;
+}
+
+/// Wires each channel's consumer and producer, and records its objects. A
+/// lossy channel is an unreliable consumer: its producer never waits on it.
+/// Only telemetry links are lossy (link/types.zig, LinkReliability).
+fn wireChannels(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const u8, link_ids: []const usize, link_obj_id: []LinkObjIds) void {
+    for (topo_desc.channels, 0..) |ch, i| {
+        var dst_name_buf: [8]u8 = undefined;
+        var link_name_buf: [8]u8 = undefined;
+        const dst_desc = topo_desc.tiles[ch.dst_idx];
+        const dst_name_z = util.toZ(&dst_name_buf, dst_desc.name.slice());
+        const link_name_z = linkNameZ(&link_name_buf, i);
+        const fseq_obj_id = c_abi.topob.topobTileIn(topo, dst_name_z, dst_desc.kind_id, wksp_name_z, link_name_z, 0, ch.reliability == .reliable, true);
+        // Catches stale src_idx/dst_idx that reference deleted tiles.
+        const dst_tile_id = c_abi.topob.topoFindTile(topo, dst_name_z, dst_desc.kind_id);
+        std.debug.assert(dst_tile_id != c_abi.topob.not_found);
+        std.debug.assert(c_abi.topob.topoTileInputCount(topo, dst_tile_id) > 0);
+        if (ch.hasProducerTile()) {
+            var src_name_buf: [8]u8 = undefined;
+            const src_desc = topo_desc.tiles[ch.src_idx];
+            const src_name_z = util.toZ(&src_name_buf, src_desc.name.slice());
+            c_abi.topob.topobTileOut(topo, src_name_z, src_desc.kind_id, link_name_z, 0);
+            const src_tile_id = c_abi.topob.topoFindTile(topo, src_name_z, src_desc.kind_id);
+            std.debug.assert(src_tile_id != c_abi.topob.not_found);
+            std.debug.assert(c_abi.topob.topoTileOutputCount(topo, src_tile_id) > 0);
+        }
+        link_obj_id[i] = .{
+            .mcache_obj_id = c_abi.topob.topoLinkMcacheObjId(topo, link_ids[i]),
+            .dcache_obj_id = c_abi.topob.topoLinkDcacheObjId(topo, link_ids[i]),
+            .fseq_obj_id = fseq_obj_id,
+        };
+    }
+}
+
+/// Per-tile metadata indexed by Firedancer tile index, from the descriptor
+/// each index was mapped from; topo_desc is not consulted after the build.
+fn tileInfos(allocator: std.mem.Allocator, topo: *Topo, topo_desc: topology.Topology, fd_idx_by_desc: []const usize) ![]BuiltTopoTileInfo {
+    const tile_infos = try allocator.alloc(BuiltTopoTileInfo, topo_desc.tiles.len);
+    for (topo_desc.tiles, 0..) |t, desc_idx| {
+        const fd_idx = fd_idx_by_desc[desc_idx];
+        tile_infos[fd_idx] = .{
+            .tile_id = t.name,
+            .kind_id = @intCast(c_abi.topob.topoTileKindId(topo, fd_idx)),
+            .cpu_placement = t.cpu_placement,
+        };
+    }
+    return tile_infos;
 }
 
 // ---------------------------------------------------------------------------
@@ -571,7 +467,7 @@ test "build produces a topology for the linear Phase 0 chain" {
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 0, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{});
     defer built.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 5), built.cnc_obj_id.len);
@@ -587,7 +483,7 @@ test "concreteWorkspaceName matches Firedancer join naming" {
     try std.testing.expectEqualStrings("tickoni_tkpay0.wksp", name);
 }
 
-test "build with metric tile populates metric_wksp_idx and metric_tile_idx" {
+test "a link observer gets its own workspace and an observer-input workspace" {
     const tiles = [_]tile_mod.TileDescriptor{
         testTile(0, tile_ids.tkings.slice()),
         testTile(1, tile_ids.tknorm.slice()),
@@ -604,31 +500,27 @@ test "build with metric tile populates metric_wksp_idx and metric_tile_idx" {
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
-    // Metric workspace indices must be valid (not not_found).
-    try std.testing.expect(built.metric_wksp_idx != c_abi.topob.not_found);
-    try std.testing.expect(built.metric_in_wksp_idx != c_abi.topob.not_found);
+    // The observer's workspace and its observer-input workspace exist.
+    try std.testing.expect(c_abi.topob.topoFindWksp(built.topo, c_abi.wksp.wksp_name_metric) != c_abi.topob.not_found);
+    try std.testing.expect(c_abi.topob.topoFindWksp(built.topo, c_abi.wksp.wksp_name_metric_in) != c_abi.topob.not_found);
 
-    // Metric tile must be found and indexed in tile_infos.
-    try std.testing.expect(built.metric_tile_idx != c_abi.topob.not_found);
-    try std.testing.expect(built.metric_tile_obj_id != 0);
-
-    // The metric tile must be resolvable by TileId.
-    const metric_id = tile_ids.metric;
-    const found_idx = built.tileIdxById(metric_id);
-    try std.testing.expectEqual(built.metric_tile_idx, found_idx);
+    // The metric tile is registered last and reads the four channels.
+    const metric_idx = built.tileIdxById(tile_ids.metric);
+    try std.testing.expectEqual(built.tile_infos.len - 1, metric_idx);
+    try std.testing.expectEqual(@as(usize, 4), c_abi.topob.topoTileInputCount(built.topo, metric_idx));
 }
 
 test "build accepts a metric-only topology without channel arithmetic" {
     const tiles = [_]tile_mod.TileDescriptor{testTile(0, tile_ids.metric.slice())};
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &.{} };
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
-    try std.testing.expect(built.metric_tile_idx != c_abi.topob.not_found);
+    try std.testing.expect(built.tileIdxById(tile_ids.metric) != c_abi.topob.not_found);
     try std.testing.expectEqual(@as(usize, 1), built.tile_infos.len);
-    try std.testing.expectEqual(c_abi.topob.not_found, built.metric_in_wksp_idx);
+    try std.testing.expectEqual(c_abi.topob.not_found, c_abi.topob.topoFindWksp(built.topo, c_abi.wksp.wksp_name_metric_in));
 }
 
 // ---------------------------------------------------------------------------
@@ -674,12 +566,12 @@ fn modelGraph(
         tiles[t] = .{ .id = t, .name = tile_ids.metric };
         t += 1;
     }
-    channels[0] = .{ .src_idx = 0, .dst_idx = 1, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
+    channels[0] = .{ .src_idx = 0, .dst_idx = 1, .depth = 32, .mtu = 8192, .workspace_name = wksp };
     for (0..n) |k| {
         const m: u32 = @intCast(model_base + k);
-        channels[1 + 3 * k + 0] = .{ .src_idx = 1, .dst_idx = m, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
-        channels[1 + 3 * k + 1] = .{ .src_idx = m, .dst_idx = 2, .depth = 32, .mtu = 256, .backing = .tango_shm, .workspace_name = wksp };
-        channels[1 + 3 * k + 2] = .{ .src_idx = m, .dst_idx = 1, .depth = 32, .mtu = 8192, .backing = .tango_shm, .workspace_name = wksp };
+        channels[1 + 3 * k + 0] = .{ .src_idx = 1, .dst_idx = m, .depth = 32, .mtu = 8192, .workspace_name = wksp };
+        channels[1 + 3 * k + 1] = .{ .src_idx = m, .dst_idx = 2, .depth = 32, .mtu = 256, .workspace_name = wksp };
+        channels[1 + 3 * k + 2] = .{ .src_idx = m, .dst_idx = 1, .depth = 32, .mtu = 8192, .workspace_name = wksp };
     }
     return .{ .tiles = tiles[0..t], .channels = channels[0 .. 1 + 3 * n] };
 }
@@ -721,7 +613,7 @@ test "build wires each tkmodl instance by its own (name, kind_id)" {
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, false, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, 3);
@@ -732,14 +624,14 @@ test "build keeps nonzero tkmodl identities when metric precedes the models" {
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, true, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, 3);
     // Metric moved to the end of Firedancer's order: descriptor 3 is not
     // Firedancer tile 3 any more, which is the case that breaks positional
     // lookups.
-    try std.testing.expectEqual(built.tile_infos.len - 1, built.metric_tile_idx);
+    try std.testing.expectEqual(built.tile_infos.len - 1, built.tileIdxById(tile_ids.metric));
 }
 
 test "build accepts the 11-model maximum graph within the metric input ceiling" {
@@ -749,13 +641,13 @@ test "build accepts the 11-model maximum graph within the metric input ceiling" 
     try std.testing.expectEqual(@as(usize, 15), topo_desc.tiles.len);
     try std.testing.expectEqual(@as(usize, 34), topo_desc.channels.len);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, max_model_cnt);
     // The metric observer takes one input per channel it is not already the
     // destination of: all 34, well under Firedancer's 128-input ceiling.
-    const metric_in = c_abi.topob.topoTileInputCount(built.topo, built.metric_tile_idx);
+    const metric_in = c_abi.topob.topoTileInputCount(built.topo, built.tileIdxById(tile_ids.metric));
     try std.testing.expectEqual(@as(usize, 34), metric_in);
     try std.testing.expect(metric_in <= 128);
 }
@@ -767,7 +659,7 @@ test "build gives a sparse tkmodl selection the same layout in parent and child"
     var tiles: [max_model_cnt + 4]tile_mod.TileDescriptor = undefined;
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const parent_desc = try modelGraph(2, true, &tiles, &channels);
-    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", 9091, 4);
+    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
     defer parent.deinit(std.testing.allocator);
 
     var tmp = util.tmpDir();
@@ -778,7 +670,7 @@ test "build gives a sparse tkmodl selection the same layout in parent and child"
     var child_tiles: [topology_spec.max_tiles]tile_mod.TileDescriptor = undefined;
     var child_channels: [topology_spec.max_channels]link_mod.Channel = undefined;
     const child_desc = read_back.toTopology(&child_tiles, &child_channels);
-    var child = try build(std.testing.allocator, child_desc, "tkpay0", read_back.metric_port, read_back.event_count);
+    var child = try build(std.testing.allocator, child_desc, "tkpay0", .{ .metric_port = read_back.metric_port, .event_count = read_back.event_count });
     defer child.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(parent.tile_infos.len, child.tile_infos.len);
@@ -802,13 +694,64 @@ test "build gives a sparse tkmodl selection the same layout in parent and child"
     }
 }
 
+test "each tile is sized from the run's event count, and a child rebuilds the same layout from TopologySpec alone" {
+    const tiles = [_]tile_mod.TileDescriptor{
+        testTile(0, tile_ids.tkings.slice()),
+        testTile(1, tile_ids.tknorm.slice()),
+        testTile(2, tile_ids.tkdedu.slice()),
+        testTile(3, tile_ids.tkpoly.slice()),
+        testTile(4, tile_ids.tkaudt.slice()),
+    };
+    const wksp = try link_mod.WorkspaceName.parse("tkpay0");
+    const channels = [_]link_mod.Channel{
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 128, .workspace_name = wksp },
+    };
+    const parent_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
+
+    // No global stands between the parameter and the tile: tkdedu's object
+    // is the size its own run descriptor gives for this event count.
+    var small = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .event_count = 32 });
+    defer small.deinit(std.testing.allocator);
+    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .event_count = 64, .case_seed = 7 });
+    defer parent.deinit(std.testing.allocator);
+    const dedu_small = small.tileIdxById(tile_ids.tkdedu);
+    const dedu = parent.tileIdxById(tile_ids.tkdedu);
+    try std.testing.expectEqual(c_abi.topob.tickoniTileScratchFootprint("tkdedu", 32), c_abi.topob.topoObjFootprint(small.topo, dedu_small));
+    try std.testing.expectEqual(c_abi.topob.tickoniTileScratchFootprint("tkdedu", 64), c_abi.topob.topoObjFootprint(parent.topo, dedu));
+    try std.testing.expect(c_abi.topob.topoObjFootprint(parent.topo, dedu) > c_abi.topob.topoObjFootprint(small.topo, dedu_small));
+
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var spec = try topology_spec.TopologySpec.fromTopology(parent_desc, 0, 64);
+    spec.case_rng_seed = 7;
+    try spec.writeToFile(std.testing.io, tmp.dir, "topology.spec");
+    const read_back = try topology_spec.TopologySpec.readFromFile(std.testing.io, tmp.dir, "topology.spec");
+    var child_tiles: [topology_spec.max_tiles]tile_mod.TileDescriptor = undefined;
+    var child_channels: [topology_spec.max_channels]link_mod.Channel = undefined;
+    var child = try build(std.testing.allocator, read_back.toTopology(&child_tiles, &child_channels), "tkpay0", .{
+        .metric_port = read_back.metric_port,
+        .event_count = read_back.event_count,
+        .case_seed = read_back.case_rng_seed,
+    });
+    defer child.deinit(std.testing.allocator);
+
+    // topoObjOffset and topoObjFootprint take a tile index: the tile's object.
+    for (0..parent.tile_infos.len) |i| {
+        try std.testing.expectEqual(c_abi.topob.topoObjOffset(parent.topo, i), c_abi.topob.topoObjOffset(child.topo, i));
+        try std.testing.expectEqual(c_abi.topob.topoObjFootprint(parent.topo, i), c_abi.topob.topoObjFootprint(child.topo, i));
+    }
+}
+
 test "build rejects kind ids that disagree with Firedancer registration order" {
     const tiles = [_]tile_mod.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkmodl, .kind_id = 1 },
         .{ .id = 1, .name = tile_ids.tkmodl, .kind_id = 0 },
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &.{} };
-    try std.testing.expectError(error.TileKindIdMismatch, build(std.testing.allocator, topo_desc, "tkpay0", 0, 0));
+    try std.testing.expectError(error.TileKindIdMismatch, build(std.testing.allocator, topo_desc, "tkpay0", .{}));
 }
 
 test "build creates one audit watermark shared by tkaudt (writer) and tkagnt (reader)" {
@@ -816,7 +759,7 @@ test "build creates one audit watermark shared by tkaudt (writer) and tkagnt (re
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(2, false, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     const obj = c_abi.topob.topoAuditWatermarkObj(built.topo);
@@ -834,7 +777,7 @@ test "build creates no audit watermark without a tkagnt" {
     const channels = [_]link_mod.Channel{.{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128 }};
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 0, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{});
     defer built.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(c_abi.topob.not_found, c_abi.topob.topoAuditWatermarkObj(built.topo));
@@ -845,9 +788,9 @@ test "build gives parent and child the same audit watermark layout" {
     var tiles: [max_model_cnt + 4]tile_mod.TileDescriptor = undefined;
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, true, &tiles, &channels);
-    var parent = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 4);
+    var parent = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
     defer parent.deinit(std.testing.allocator);
-    var child = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 4);
+    var child = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
     defer child.deinit(std.testing.allocator);
     try std.testing.expectEqual(
         c_abi.topob.topoObjOffset(parent.topo, parent.audit_watermark_obj_id),
@@ -869,10 +812,10 @@ fn fanInTopology(tiles: *[7]tile_mod.TileDescriptor, channels: *[9]link_mod.Chan
     const names = [_]tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.metric, tile_ids.tkdiag };
     for (names, 0..) |name, i| tiles[i] = .{ .id = i, .name = name };
     for (0..4) |i| {
-        channels[i] = .{ .src_idx = @intCast(i), .dst_idx = @intCast(i + 1), .depth = 64, .mtu = 128, .backing = .tango_shm, .reliability = .reliable, .workspace_name = wksp };
+        channels[i] = .{ .src_idx = @intCast(i), .dst_idx = @intCast(i + 1), .depth = 64, .mtu = 128, .reliability = .reliable, .workspace_name = wksp };
     }
     for (0..5) |i| {
-        channels[4 + i] = .{ .src_idx = @intCast(i), .dst_idx = 6, .depth = 64, .mtu = 128, .backing = .tango_shm, .reliability = .lossy, .workspace_name = wksp };
+        channels[4 + i] = .{ .src_idx = @intCast(i), .dst_idx = 6, .depth = 64, .mtu = 128, .reliability = .lossy, .workspace_name = wksp };
     }
     return .{ .tiles = tiles, .channels = channels };
 }
@@ -887,7 +830,7 @@ test "build wires a lossy channel as an unreliable consumer and a reliable chann
     var channels: [9]link_mod.Channel = undefined;
     const topo_desc = try fanInTopology(&tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     // tkdiag: five inputs, every one unreliable, none of them an output of its own.
@@ -910,7 +853,7 @@ test "build gives each diagnostic producer its diagnostic link as its last outpu
     var channels: [9]link_mod.Channel = undefined;
     const topo_desc = try fanInTopology(&tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     // Pipeline output plus the diagnostic output, except the sink.
@@ -926,7 +869,7 @@ test "build gives each diagnostic producer its diagnostic link as its last outpu
         try std.testing.expectEqual(e.out, c_abi.topob.topoTileOutputCount(built.topo, idx));
     }
     // The metric tile still observes every link, the diagnostic ones included.
-    try std.testing.expectEqual(@as(usize, 9), c_abi.topob.topoTileInputCount(built.topo, built.metric_tile_idx));
+    try std.testing.expectEqual(@as(usize, 9), c_abi.topob.topoTileInputCount(built.topo, built.tileIdxById(tile_ids.metric)));
 }
 
 // ---------------------------------------------------------------------------
@@ -939,10 +882,10 @@ test "build lets tkdiag reach every other tile's metrics region and tkrepl's CNC
     var tiles: [names.len]tile_mod.TileDescriptor = undefined;
     for (names, 0..) |name, i| tiles[i] = .{ .id = i, .name = name };
     const channels = [_]link_mod.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
-        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
-    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     const diag = tileByName(&built, tile_ids.tkdiag);
@@ -967,9 +910,9 @@ test "build without tkdiag adds no cross-tile access" {
     var tiles: [names.len]tile_mod.TileDescriptor = undefined;
     for (names, 0..) |name, i| tiles[i] = .{ .id = i, .name = name };
     const channels = [_]link_mod.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
-    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", 9091, 0);
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
     const ings = tileByName(&built, tile_ids.tkings);
     const audt = tileByName(&built, tile_ids.tkaudt);

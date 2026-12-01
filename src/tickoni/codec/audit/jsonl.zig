@@ -317,3 +317,44 @@ test "jsonl formatJsonLine produces consistent hash for same event" {
     try std.testing.expectEqual(j1.len, j2.len);
     try std.testing.expectEqualSlices(u8, j1[0 .. j1.len - 1], j2[0 .. j2.len - 1]);
 }
+
+test "the host platform fields do not change the record hash" {
+    // platform_tier and isolation_tier are provenance: the same inputs must
+    // chain identically on every OS (doc/knowledge/platform-tiers.md), so the
+    // record hash covers neither. The policy version is covered.
+    var event = schema.AuditEvent{
+        .header = .{
+            .schema_version = schema.audit_schema_version,
+            .run_id = 1,
+            .seq = 1,
+            .source_offset = 1,
+            .tile_id = std.mem.zeroes([6]u8),
+            .logical_actor_id = 0,
+            .policy_version = std.mem.zeroes([32]u8),
+            .capability_envelope_id = 0,
+            .timestamp_ns = 0,
+            .prev_hash = 0,
+            .record_hash = 0,
+            .version = std.mem.zeroes([64]u8),
+            .platform_tier = std.mem.zeroes([64]u8),
+            .isolation_tier = std.mem.zeroes([64]u8),
+            .release_digest = std.mem.zeroes([64]u8),
+            .manifest_id = std.mem.zeroes([64]u8),
+        },
+        .payload = .{ .source_event = .{
+            .source_system = std.mem.zeroes([16]u8),
+            .event_type = std.mem.zeroes([32]u8),
+            .raw_hash = 1,
+        } },
+    };
+    std.mem.copyForwards(u8, &event.header.policy_version, "payment.v1");
+    std.mem.copyForwards(u8, &event.header.platform_tier, "linux-x86_64");
+    const on_linux = hash.computeRecordHash(event);
+    @memset(&event.header.platform_tier, 0);
+    std.mem.copyForwards(u8, &event.header.platform_tier, "windows-arm64");
+    std.mem.copyForwards(u8, &event.header.isolation_tier, "anything");
+    try std.testing.expectEqual(on_linux, hash.computeRecordHash(event));
+    @memset(&event.header.policy_version, 0);
+    std.mem.copyForwards(u8, &event.header.policy_version, "payment.v2");
+    try std.testing.expect(on_linux != hash.computeRecordHash(event));
+}
