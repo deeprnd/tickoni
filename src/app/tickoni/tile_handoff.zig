@@ -9,9 +9,10 @@
 //! until an allowed policy update event creates one).
 //!
 //! The files: `tkmodl.<kind_id>.config` (each tkmodl's limits, allowlist and
-//! fixture table), `tkagnt.prompts` (tkagnt's prompt table) and
-//! `tkdisp.template` (tkdisp's dispatch template), each written only when the
-//! topology has that tile. A child installs before its C harness runs because
+//! fixture table), `tkagnt.prompts` (tkagnt's prompt table), `tkagnt.tier`
+//! (the tier tkagnt starts serving chat requests at) and `tkdisp.template`
+//! (tkdisp's dispatch template), each written only when the topology has that
+//! tile. A child installs before its C harness runs because
 //! neither privileged_init nor a fragment callback may read a file. A missing,
 //! malformed, mismatched or live-enabled file installs nothing and the child
 //! exits nonzero.
@@ -21,6 +22,7 @@ const c_abi = @import("c_abi");
 const tiles = @import("tiles");
 const model_instances = @import("model_instances.zig");
 const agent_prompts = @import("agent_prompts.zig");
+const agent_tier = @import("agent_tier.zig");
 const logger = @import("logger");
 
 /// The run inputs the handoffs carry, as the supervisor's caller supplies them.
@@ -31,6 +33,11 @@ pub const RunInputs = struct {
     dispatch_template: ?tiles.model_request_source.ModelRequestSource = null,
     /// tkagnt's prompt table; empty is allowed where the topology has tkagnt.
     agent_prompts: []const []const u8 = &.{},
+    /// The tier tkagnt starts serving chat requests at; required where the
+    /// topology has tkagnt, refused elsewhere. A chat tier one of
+    /// `model_configs` serves. An allowed agent tier update event changes it
+    /// while the run is live.
+    agent_tier: ?rt.model_tier.TkAgntModelTier = null,
 };
 
 const Handoff = struct {
@@ -109,12 +116,20 @@ fn installPortfolio(_: std.Io, _: *const rt.launch_spec.LaunchSpec, _: rt.topolo
 }
 
 pub fn validateAgent(inputs: RunInputs, topo: rt.topology.Topology) anyerror!void {
-    if (!hasTile(topo, rt.tile_ids.tkagnt) and inputs.agent_prompts.len > 0) return error.UnexpectedAgentPrompts;
+    const has_agent = hasTile(topo, rt.tile_ids.tkagnt);
+    if (!has_agent and inputs.agent_prompts.len > 0) return error.UnexpectedAgentPrompts;
     try agent_prompts.validate(inputs.agent_prompts);
+    if (!has_agent) {
+        if (inputs.agent_tier != null) return error.UnexpectedAgentTier;
+        return;
+    }
+    const tier = inputs.agent_tier orelse return error.MissingAgentTier;
+    try agent_tier.validate(tier, inputs.model_configs);
 }
 
 fn writeAgent(io: std.Io, dir: std.Io.Dir, run_dir: []const u8, inputs: RunInputs, _: rt.topology.Topology) anyerror!void {
     try agent_prompts.write(io, dir, run_dir, inputs.agent_prompts);
+    try agent_tier.write(io, dir, run_dir, inputs.agent_tier.?);
 }
 
 fn installAgent(io: std.Io, spec: *const rt.launch_spec.LaunchSpec, topo: rt.topology.Topology, allocator: std.mem.Allocator) anyerror!void {
@@ -173,9 +188,9 @@ pub fn loadReplaySetup() !void {
 }
 
 /// Prepares this tkagnt child before the C harness runs: registers the Zig-owned
-/// decision hooks, installs the run's prompt table from `tkagnt.prompts`, and
-/// declares which tkmodl instance serves which tier by reading each instance's
-/// identity-bound config header. The tile binds its request and result links
+/// decision hooks, installs the run's prompt table from `tkagnt.prompts` and
+/// its starting tier from `tkagnt.tier`, and declares which tkmodl instance
+/// serves which tier by reading each instance's identity-bound config header. The tile binds its request and result links
 /// from these declarations and the verified channel endpoints, and refuses to
 /// start without hooks.
 ///
@@ -195,6 +210,10 @@ pub fn loadAgentSetup(
     const prompts_path = try agent_prompts.path(&prompts_path_buf, shmem_path);
     const installed = try agent_prompts.install(io, dir orelse std.Io.Dir.cwd(), prompts_path, allocator);
     logger.get().kvFmt("tile_main", "loadAgentSetup", "tkagnt prompt table: {d} prompt(s)", .{installed});
+    var tier_path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
+    const tier_path = try agent_tier.path(&tier_path_buf, shmem_path);
+    const starting_tier = try agent_tier.install(io, dir orelse std.Io.Dir.cwd(), tier_path);
+    logger.get().kvFmt("tile_main", "loadAgentSetup", "tkagnt starting tier={s}", .{starting_tier.name()});
     const instance_cnt = model_instances.instanceCount(topo);
     if (instance_cnt == 0) return error.AgentWithoutModels;
     for (topo.tiles) |t| {
@@ -371,4 +390,5 @@ test "tile_handoff: loadDispatchTemplate fails on a malformed template and on a 
 test {
     _ = model_instances;
     _ = agent_prompts;
+    _ = agent_tier;
 }

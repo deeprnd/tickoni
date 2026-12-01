@@ -75,6 +75,10 @@ pub const ProcessConfig = struct {
     /// tkagnt's prompt table (tile_handoff.zig). Refused where the topology
     /// has no tkagnt.
     agent_prompts: []const []const u8 = &.{},
+    /// The tier tkagnt starts serving chat requests at (tile_handoff.zig).
+    /// Required where the topology has tkagnt, refused elsewhere; a chat tier
+    /// one of `model_configs` serves.
+    agent_tier: ?rt.model_tier.TkAgntModelTier = null,
     /// Path to the tickoni-supervisor binary to self-exec per tile.
     /// Defaults to this process's own executable. Callers that are not that
     /// binary — such as `zig build integration-test`'s test runner — must set
@@ -98,6 +102,7 @@ pub const ProcessConfig = struct {
             .model_configs = self.model_configs,
             .dispatch_template = self.dispatch_template,
             .agent_prompts = self.agent_prompts,
+            .agent_tier = self.agent_tier,
         };
     }
 
@@ -1336,12 +1341,28 @@ test "a dispatch template is required wherever tkdisp runs and refused elsewhere
     try std.testing.expectError(error.UnexpectedDispatchTemplate, tile_handoff.validate(.{ .dispatch_template = .{} }, spine));
 }
 
+fn agentTierConfigs(tier: rt.model_tier.TkAgntModelTier) [1]model_instances.InstanceConfig {
+    return .{.{ .kind_id = 0, .tier = tier, .config = std.mem.zeroes(model_instances.RuntimeConfig) }};
+}
+
 test "agent prompts are refused where no tkagnt reads them, and bounded where one does" {
     const agents = topologies.agentProcess(1);
-    try tile_handoff.validateAgent(.{ .agent_prompts = &.{"a prompt"} }, agents);
-    try tile_handoff.validateAgent(.{}, agents);
+    const configs = agentTierConfigs(.low);
+    try tile_handoff.validateAgent(.{ .agent_prompts = &.{"a prompt"}, .agent_tier = .low, .model_configs = &configs }, agents);
+    try tile_handoff.validateAgent(.{ .agent_tier = .low, .model_configs = &configs }, agents);
     try std.testing.expectError(error.UnexpectedAgentPrompts, tile_handoff.validate(.{ .agent_prompts = &.{"a prompt"} }, topologies.eventSpineProcess()));
     try std.testing.expectError(error.AgentPromptBound, tile_handoff.validateAgent(.{ .agent_prompts = &.{""} }, agents));
+}
+
+test "the agent's starting tier is required where tkagnt runs, refused elsewhere, and a served chat tier" {
+    const agents = topologies.agentProcess(1);
+    const configs = agentTierConfigs(.medium);
+    try tile_handoff.validateAgent(.{ .agent_tier = .medium, .model_configs = &configs }, agents);
+    try std.testing.expectError(error.MissingAgentTier, tile_handoff.validateAgent(.{ .model_configs = &configs }, agents));
+    try std.testing.expectError(error.AgentTierUnserved, tile_handoff.validateAgent(.{ .agent_tier = .high, .model_configs = &configs }, agents));
+    const embedding = agentTierConfigs(.embedding);
+    try std.testing.expectError(error.AgentTierNotChat, tile_handoff.validateAgent(.{ .agent_tier = .embedding, .model_configs = &embedding }, agents));
+    try std.testing.expectError(error.UnexpectedAgentTier, tile_handoff.validate(.{ .agent_tier = .medium }, topologies.eventSpineProcess()));
 }
 
 test "the registry accepts the full investment workflow and the agent topologies" {
