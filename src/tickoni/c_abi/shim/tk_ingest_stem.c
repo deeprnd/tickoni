@@ -110,9 +110,14 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
             ev->body.policy_update.result          = (uint8_t)TK_POLICY_RESULT_NONE;
             ev->body.policy_update.applied_version = 0U;
         }
-        if( ev->kind==TK_EVENT_KIND_PAYMENT ) {
-            ev->body.payment.policy_version = 0U;
-            memset( ev->body.payment._pad1, 0, sizeof(ev->body.payment._pad1) );
+        if( ev->kind==TK_EVENT_KIND_ORDER_INTENT ) {
+            TkEventOrderIntent * o = &ev->body.order_intent;
+            o->policy_version        = 0U;
+            o->failed_scope          = (uint8_t)TK_ORDER_SCOPE_NONE;
+            memset( o->_pad1, 0, sizeof(o->_pad1) );
+            o->account_value_cents   = 0L;
+            o->ticker_exposure_cents = 0L;
+            o->sector_exposure_cents = 0L;
         }
 
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );

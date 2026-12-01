@@ -2,8 +2,9 @@
 
    Follows the fd_stem callback contract in stem_helpers.h:
    - DURING_FRAG: copy the TkEvent out of the input dcache into the staging
-     buffer, validate the kind's fields (payment: a supported currency,
-     amount_cents>0, not malformed; agent request: wire versions, request
+     buffer, validate the kind's fields (order intent: a supported
+     currency, notional_cents>0, a known side, a well-formed ticker, a known
+     sector and an industry of that sector, not malformed; agent request: wire versions, request
      type and prompt reference), compute the canonical event hash, stamp
      decision/decided_by, set stage_valid.  Stages only — no counters, no
      progress, no publish.
@@ -124,9 +125,15 @@ static void tknorm_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
 
 /* ─── Canonical event hash: FNV-1a 64-bit, seed AUDIT_INITIAL_HASH (0) ───
 
-   Payment: matches runtime.zig:stableEventHash exactly.  Field order:
-   idempotency_key(u64), account_id(u32), amount_cents(i64->u64 bitcast),
-   currency(u8 TK_CURRENCY_* code), each little-endian byte by byte.
+   Order intent: matches synthetic_orders.zig:stableEventHash exactly.  Field
+   order: the kind byte, idempotency_key(u64), account_id(u32),
+   notional_cents(i64->u64 bitcast), currency(u8), side(u8), sector(u8),
+   industry(u8), then the 8 ticker bytes; integers little-endian byte by byte.
+   policy_version (tkpoly's), malformed (the producer's verdict) and padding
+   are not hashed.
+
+   Policy update: the kind byte, idempotency_key, max_order_notional_cents,
+   op, currency, max_ticker_bps(u16), max_sector_bps(u16).
 
    Agent request: the kind byte, idempotency_key(u64), then the bytes of the
    request with every field that is not request content zeroed -- the
@@ -188,27 +195,40 @@ tknorm_event_hash( TkEvent const * ev ) {
         uint8_t kind = ev->kind;
         tknorm_fnv_bytes( &h, &kind, 1UL );
         tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
-        tknorm_fnv_u64( &h, (uint64_t)u->limit_cents, 8 );
+        tknorm_fnv_u64( &h, (uint64_t)u->max_order_notional_cents, 8 );
         tknorm_fnv_u64( &h, (uint64_t)u->op, 1 );
         tknorm_fnv_u64( &h, (uint64_t)u->currency, 1 );
+        tknorm_fnv_u64( &h, (uint64_t)u->max_ticker_bps, 2 );
+        tknorm_fnv_u64( &h, (uint64_t)u->max_sector_bps, 2 );
         return h;
     }
-    TkEventPayment const * p = &ev->body.payment;
+    TkEventOrderIntent const * o = &ev->body.order_intent;
+    uint8_t kind = ev->kind;
+    tknorm_fnv_bytes( &h, &kind, 1UL );
     tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
-    tknorm_fnv_u64( &h, (uint64_t)p->account_id, 4 );
-    tknorm_fnv_u64( &h, (uint64_t)p->amount_cents, 8 );
-    tknorm_fnv_u64( &h, (uint64_t)p->currency, 1 );
+    tknorm_fnv_u64( &h, (uint64_t)o->account_id, 4 );
+    tknorm_fnv_u64( &h, (uint64_t)o->notional_cents, 8 );
+    tknorm_fnv_u64( &h, (uint64_t)o->currency, 1 );
+    tknorm_fnv_u64( &h, (uint64_t)o->side, 1 );
+    tknorm_fnv_u64( &h, (uint64_t)o->sector, 1 );
+    tknorm_fnv_u64( &h, (uint64_t)o->industry, 1 );
+    tknorm_fnv_bytes( &h, o->ticker, TK_ORDER_TICKER_SZ );
     return h;
 }
 
 /* The kind's own fields.  tkings has already checked the envelope. */
 static int
 tknorm_event_valid( TkEvent const * ev ) {
-    if( ev->kind==TK_EVENT_KIND_PAYMENT ) {
-        TkEventPayment const * p = &ev->body.payment;
-        if( p->malformed )                                                         return 0;
-        if( !tk_currency_valid( p->currency ) )                                     return 0;
-        if( p->amount_cents<=0 )                                                   return 0;
+    if( ev->kind==TK_EVENT_KIND_ORDER_INTENT ) {
+        TkEventOrderIntent const * o = &ev->body.order_intent;
+        if( o->malformed )                                                         return 0;
+        if( !tk_currency_valid( o->currency ) )                                     return 0;
+        if( o->notional_cents<=0 )                                                 return 0;
+        if( o->side!=TK_ORDER_SIDE_BUY && o->side!=TK_ORDER_SIDE_SELL )            return 0;
+        if( !tk_order_ticker_ok( o->ticker ) )                                     return 0;
+        if( !tk_gics_sector_valid( o->sector ) )                                   return 0;
+        if( !tk_gics_industry_valid( o->industry ) )                               return 0;
+        if( tk_gics_industry_sector( o->industry )!=o->sector )                    return 0;
         return 1;
     }
     if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST ) {
@@ -222,13 +242,17 @@ tknorm_event_valid( TkEvent const * ev ) {
     }
     if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
         /* Shape only.  Whether the actor may do this, and whether the policy is
-           in the state the operation needs, is tkpoly's decision.  The limit has
-           one canonical encoding per operation, so equivalent requests hash
-           alike. */
+           in the state the operation needs, is tkpoly's decision.  The limits
+           have one canonical encoding per operation, so equivalent requests
+           hash alike. */
         TkEventPolicyUpdate const * u = &ev->body.policy_update;
         if( !tk_currency_valid( u->currency ) )                          return 0;
-        if( u->op==TK_POLICY_OP_CREATE || u->op==TK_POLICY_OP_UPDATE )   return u->limit_cents>0;
-        if( u->op==TK_POLICY_OP_DELETE )                                 return u->limit_cents==0;
+        if( u->op==TK_POLICY_OP_CREATE || u->op==TK_POLICY_OP_UPDATE )
+            return u->max_order_notional_cents>0 &&
+                   u->max_ticker_bps>=1U && u->max_ticker_bps<=TK_POLICY_BPS_MAX &&
+                   u->max_sector_bps>=1U && u->max_sector_bps<=TK_POLICY_BPS_MAX;
+        if( u->op==TK_POLICY_OP_DELETE )
+            return u->max_order_notional_cents==0 && u->max_ticker_bps==0U && u->max_sector_bps==0U;
         return 0;
     }
     return 0;

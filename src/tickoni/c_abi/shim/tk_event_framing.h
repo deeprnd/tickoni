@@ -22,7 +22,7 @@ tk_event_trace_id_is_zero( uint8_t const id[ TK_TRACE_ID_SZ ] ) {
 }
 
 /* One source of actor attribution per event kind (tk_event_wire.h, "who
-   stamps what").  A payment or policy update names a known role and workflow
+   stamps what").  An order intent or policy update names a known role and workflow
    on the event; the actor id is the producer's and is not checked here.  An
    agent request names its actor only in its scope, so its event-level actor
    id, role and workflow must all be zero: one event cannot claim two actors. */
@@ -38,7 +38,7 @@ tk_event_attribution_ok( TkEvent const * ev ) {
 static inline int
 tk_event_envelope_ok( TkEvent const * ev ) {
     if( ev->version!=TK_EVENT_WIRE_VERSION )                                       return 0;
-    if( ev->kind!=TK_EVENT_KIND_PAYMENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+    if( ev->kind!=TK_EVENT_KIND_ORDER_INTENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
         ev->kind!=TK_EVENT_KIND_POLICY_UPDATE )                                    return 0;
     if( ev->source!=TK_EVENT_SOURCE_TKGATE && ev->source!=TK_EVENT_SOURCE_TKREPL )  return 0;
     if( ev->flags & (uint8_t)~TK_EVENT_FLAGS_KNOWN )                               return 0;
