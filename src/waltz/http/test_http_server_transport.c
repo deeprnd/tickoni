@@ -38,9 +38,9 @@ test_free( void * mem ) {
 #endif
 }
 
-static tk_http_socket_result_t
+static fd_http_socket_result_t
 fake_ok( void ) {
-  return (tk_http_socket_result_t){ .status = TK_HTTP_SOCKET_STATUS_OK };
+  return (fd_http_socket_result_t){ .status = FD_HTTP_SOCKET_STATUS_OK };
 }
 
 static ulong
@@ -54,23 +54,23 @@ fake_poll_scratch_footprint( ulong entry_cnt ) {
   return sizeof( ulong );
 }
 
-static tk_http_socket_result_t
+static fd_http_socket_result_t
 fake_runtime_init( void ) {
   fake.runtime_init_cnt++;
   return fake_ok();
 }
 
-static tk_http_socket_result_t
+static fd_http_socket_result_t
 fake_runtime_fini( void ) {
   fake.runtime_fini_cnt++;
   return fake_ok();
 }
 
-static tk_http_socket_result_t
+static fd_http_socket_result_t
 fake_listen( uint               address,
              ushort             port,
              ulong              backlog,
-             tk_http_socket_t * out_socket ) {
+             fd_http_socket_t * out_socket ) {
   (void)address;
   (void)port;
   (void)backlog;
@@ -79,16 +79,16 @@ fake_listen( uint               address,
   return fake_ok();
 }
 
-static tk_http_socket_result_t
-fake_accept( tk_http_socket_t   listener,
-             tk_http_socket_t * out_socket ) {
+static fd_http_socket_result_t
+fake_accept( fd_http_socket_t   listener,
+             fd_http_socket_t * out_socket ) {
   (void)listener;
   (void)out_socket;
-  return (tk_http_socket_result_t){ .status = TK_HTTP_SOCKET_STATUS_WOULD_BLOCK };
+  return (fd_http_socket_result_t){ .status = FD_HTTP_SOCKET_STATUS_WOULD_BLOCK };
 }
 
-static tk_http_socket_result_t
-fake_poll( tk_http_socket_poll_entry_t * entries,
+static fd_http_socket_result_t
+fake_poll( fd_http_socket_poll_entry_t * entries,
            ulong                         entry_cnt,
            int                           timeout_ms,
            void *                        scratch,
@@ -97,14 +97,14 @@ fake_poll( tk_http_socket_poll_entry_t * entries,
   (void)scratch;
   FD_TEST( entry_cnt==2UL );
   FD_TEST( entries[ 1 ].socket==42UL );
-  entries[ 1 ].returned_events = TK_HTTP_SOCKET_EVENT_READ;
+  entries[ 1 ].returned_events = FD_HTTP_SOCKET_EVENT_READ;
   *out_ready_cnt = 1UL;
   fake.poll_cnt++;
   return fake_ok();
 }
 
-static tk_http_socket_result_t
-fake_receive( tk_http_socket_t socket,
+static fd_http_socket_result_t
+fake_receive( fd_http_socket_t socket,
               void *           buf,
               ulong            buf_sz,
               ulong *          out_received_sz ) {
@@ -112,11 +112,11 @@ fake_receive( tk_http_socket_t socket,
   (void)buf;
   (void)buf_sz;
   *out_received_sz = 0UL;
-  return (tk_http_socket_result_t){ .status = TK_HTTP_SOCKET_STATUS_WOULD_BLOCK };
+  return (fd_http_socket_result_t){ .status = FD_HTTP_SOCKET_STATUS_WOULD_BLOCK };
 }
 
-static tk_http_socket_result_t
-fake_send( tk_http_socket_t socket,
+static fd_http_socket_result_t
+fake_send( fd_http_socket_t socket,
            void const *     buf,
            ulong            buf_sz,
            ulong *          out_sent_sz ) {
@@ -124,37 +124,37 @@ fake_send( tk_http_socket_t socket,
   (void)buf;
   (void)buf_sz;
   *out_sent_sz = 0UL;
-  return (tk_http_socket_result_t){ .status = TK_HTTP_SOCKET_STATUS_WOULD_BLOCK };
+  return (fd_http_socket_result_t){ .status = FD_HTTP_SOCKET_STATUS_WOULD_BLOCK };
 }
 
-static tk_http_socket_result_t
-fake_sendv( tk_http_socket_t               socket,
-            tk_http_socket_iovec_t const * iov,
+static fd_http_socket_result_t
+fake_sendv( fd_http_socket_t               socket,
+            fd_http_socket_iovec_t const * iov,
             ulong                          iov_cnt,
             ulong *                        out_sent_sz ) {
   (void)socket;
   (void)iov;
   (void)iov_cnt;
   *out_sent_sz = 0UL;
-  return (tk_http_socket_result_t){ .status = TK_HTTP_SOCKET_STATUS_WOULD_BLOCK };
+  return (fd_http_socket_result_t){ .status = FD_HTTP_SOCKET_STATUS_WOULD_BLOCK };
 }
 
-static tk_http_socket_result_t
-fake_close( tk_http_socket_t socket ) {
+static fd_http_socket_result_t
+fake_close( fd_http_socket_t socket ) {
   FD_TEST( socket==42UL );
   fake.close_cnt++;
   return fake_ok();
 }
 
-static tk_http_socket_result_t
-fake_local_port( tk_http_socket_t socket,
+static fd_http_socket_result_t
+fake_local_port( fd_http_socket_t socket,
                  ushort *        out_port ) {
   (void)socket;
   *out_port = 0U;
   return fake_ok();
 }
 
-static tk_http_socket_transport_t const fake_transport = {
+static fd_http_socket_transport_t const fake_transport = {
   .runtime_init = fake_runtime_init,
   .runtime_fini = fake_runtime_fini,
   .poll_scratch_align = fake_poll_scratch_align,

@@ -8,14 +8,14 @@ $(call make-unit-test,test_http,test_http,fd_util)
 $(call run-unit-test,test_http)
 
 ifdef FD_HAS_HOSTED
-$(call add-hdrs,fd_http_server.h)
+$(call add-hdrs,fd_http_server.h fd_http_socket.h)
 $(call add-objs,fd_http_server,fd_waltz)
 ifdef FD_HAS_LINUX
-$(call add-objs,../../tickoni/c_abi/shim/tk_http_socket_linux,fd_waltz)
+$(call add-objs,fd_http_socket_linux,fd_waltz)
 else ifdef FD_HAS_MACOS
-$(call add-objs,../../tickoni/c_abi/shim/tk_http_socket_macos,fd_waltz)
+$(call add-objs,fd_http_socket_macos,fd_waltz)
 else ifdef FD_HAS_WINDOWS
-$(call add-objs,../../tickoni/c_abi/shim/tk_http_socket_windows,fd_waltz)
+$(call add-objs,fd_http_socket_windows,fd_waltz)
 endif
 
 $(call make-unit-test,test_http_server_transport,test_http_server_transport,fd_waltz fd_ballet fd_util)
