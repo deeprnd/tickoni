@@ -350,6 +350,22 @@ tkpoly_agent_request_helper( uint8_t decision, int is_duplicate ) {
     return POLICY_ALLOW;
 }
 
+/* An agent tier update changes which model tier tkagnt serves chat requests
+   at.  The same rule as a policy update (plan v2.NN-investment-full-workflow-
+   stubs, Task 15): only POLICY_ADMIN may change it.  Malformed and duplicate
+   keep their usual precedence.  Whether a tkmodl instance serves the tier is
+   tkagnt's to check.  Pure; exported for the Zig unit test. */
+uint8_t
+tkpoly_agent_tier_update_helper( uint8_t decision, int is_duplicate, uint8_t actor_role ) {
+    if (decision == POLICY_MALFORMED_DROP)
+        return POLICY_MALFORMED_DROP;
+    if (is_duplicate)
+        return POLICY_DUPLICATE_DROP;
+    if (actor_role != TK_ACTOR_ROLE_POLICY_ADMIN)
+        return POLICY_DENY;
+    return POLICY_ALLOW;
+}
+
 /* The id of the request envelope an event of a kind tkpoly decides asks for
    (tk_capability_envelope.h), or 0 for any other kind.  `policy_version` is
    the trading order policy version the event is decided under: for a policy update,
@@ -366,6 +382,8 @@ tkpoly_envelope_id( TkEvent const * ev, uint8_t environment, uint32_t policy_ver
         tk_capenv_from_order_intent( &e, ev, environment, pv );
     else if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE )
         tk_capenv_from_policy_update( &e, ev, environment, pv );
+    else if( ev->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE )
+        tk_capenv_from_agent_tier_update( &e, ev, environment, pv );
     else if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST )
         tk_capenv_from_model_scope( &e, &ev->body.agent_request.scope, ev->case_id,
                                     tk_event_agent_run_id( ev ), environment );
@@ -731,8 +749,9 @@ tkpoly_stamp( tkpoly_ctx_t * ctx, TkEvent * msg, uint8_t outcome ) {
     memcpy(msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by));
 
     /* allowed/denied count order-intent, agent-request and unknown-kind
-       decisions; policy updates have their own counters. */
-    if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE) {
+       decisions; policy updates have their own counters, and agent tier
+       updates are visible in the audit chain only. */
+    if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE && msg->kind != TK_EVENT_KIND_AGENT_TIER_UPDATE) {
         if (outcome == (uint8_t)POLICY_DENY)
             ctx->denied += 1;
         else if (outcome == (uint8_t)POLICY_ALLOW)
@@ -790,6 +809,13 @@ tkpoly_decide( tkpoly_ctx_t * ctx, TkEvent * msg, int preserved, fd_stem_context
         msg->capability_envelope_id = tkpoly_envelope_id( msg, ctx->environment, ctx->policy_version );
         return tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
     }
+    if (msg->kind == TK_EVENT_KIND_AGENT_TIER_UPDATE) {
+        msg->capability_envelope_id = tkpoly_envelope_id( msg, ctx->environment, ctx->policy_version );
+        uint8_t const outcome = tkpoly_agent_tier_update_helper(msg->decision, (int)msg->duplicate, msg->actor_role);
+        FD_LOG_NOTICE(( "tkpoly: agent tier update role=%u tier=%u outcome=%u",
+                        (uint)msg->actor_role, (uint)msg->body.agent_tier_update.tier, (uint)outcome ));
+        return outcome;
+    }
     return tkpoly_decide_unknown(msg);
 }
 
@@ -808,7 +834,8 @@ tkpoly_publish_decided( tkpoly_ctx_t * ctx, TkEvent * msg, uint8_t outcome, int 
         tkpoly_stamp(ctx, msg, outcome);
 
     if( outcome==(uint8_t)POLICY_ALLOW &&
-        (msg->kind==TK_EVENT_KIND_ORDER_INTENT || msg->kind==TK_EVENT_KIND_AGENT_REQUEST) &&
+        (msg->kind==TK_EVENT_KIND_ORDER_INTENT || msg->kind==TK_EVENT_KIND_AGENT_REQUEST ||
+         msg->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE) &&
         ctx->disp_out!=ULONG_MAX ) msg->flags |= TK_EVENT_FLAG_DISPATCHED;
     stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, msg, sizeof(TkEvent));
     if( msg->flags & TK_EVENT_FLAG_DISPATCHED )

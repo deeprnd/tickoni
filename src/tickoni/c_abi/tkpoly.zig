@@ -155,6 +155,8 @@ pub const cnc_slot_limit0: u8 = audit_mod.TK_CNC_TKPOLY_LIMIT0;
 pub const kind_policy_update: u8 = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
 /// The order intent wire values: the kind and its sides.
 pub const kind_order_intent: u8 = audit_mod.TK_EVENT_KIND_ORDER_INTENT;
+/// The agent tier update kind: only `role_admin` may change tkagnt's tier.
+pub const kind_agent_tier_update: u8 = audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE;
 pub const side_buy: u8 = audit_mod.TK_ORDER_SIDE_BUY;
 pub const side_sell: u8 = audit_mod.TK_ORDER_SIDE_SELL;
 pub const op_create: u8 = audit_mod.TK_POLICY_OP_CREATE;
@@ -282,6 +284,20 @@ test "tkpoly agent-request helper — malformed > duplicate > allow, never an am
     try std.testing.expectEqual(malformed, tkpoly_agent_request_helper(malformed, 1));
     try std.testing.expectEqual(duplicate, tkpoly_agent_request_helper(0, 1));
     try std.testing.expectEqual(@as(u8, 0), tkpoly_agent_request_helper(0, 0));
+}
+
+extern fn tkpoly_agent_tier_update_helper(decision: u8, is_duplicate: c_int, actor_role: u8) u8;
+
+test "tkpoly agent tier update helper — malformed > duplicate > policy_admin only" {
+    const admin = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+    try std.testing.expectEqual(@as(u8, POLICY_MALFORMED_DROP), tkpoly_agent_tier_update_helper(POLICY_MALFORMED_DROP, 1, admin));
+    try std.testing.expectEqual(@as(u8, POLICY_DUPLICATE_DROP), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 1, admin));
+    try std.testing.expectEqual(@as(u8, POLICY_ALLOW), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 0, admin));
+    var role: u8 = 0;
+    while (role < audit_mod.TK_ACTOR_ROLE_CNT) : (role += 1) {
+        if (role == admin) continue;
+        try std.testing.expectEqual(@as(u8, POLICY_DENY), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 0, role));
+    }
 }
 
 // ---------------------------------------------------------------------------
