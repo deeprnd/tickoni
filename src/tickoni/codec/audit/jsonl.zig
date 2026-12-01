@@ -358,3 +358,54 @@ test "the host platform fields do not change the record hash" {
     std.mem.copyForwards(u8, &event.header.policy_version, "payment.v2");
     try std.testing.expect(on_linux != hash.computeRecordHash(event));
 }
+
+test "the release identity is hashed, and a full 64-character manifest id survives JSONL" {
+    // version-identity.md, section 3: version, release_digest (the source
+    // commit) and manifest_id (64 hex, no NUL) are on every record, and the
+    // record hash covers all three.
+    var event = schema.AuditEvent{
+        .header = .{
+            .schema_version = schema.audit_schema_version,
+            .run_id = 1,
+            .seq = 0,
+            .source_offset = 1,
+            .tile_id = std.mem.zeroes([6]u8),
+            .logical_actor_id = 0,
+            .policy_version = std.mem.zeroes([32]u8),
+            .capability_envelope_id = 0,
+            .timestamp_ns = 0,
+            .prev_hash = 0,
+            .record_hash = 0,
+            .version = std.mem.zeroes([64]u8),
+            .platform_tier = std.mem.zeroes([64]u8),
+            .isolation_tier = std.mem.zeroes([64]u8),
+            .release_digest = std.mem.zeroes([64]u8),
+            .manifest_id = std.mem.zeroes([64]u8),
+        },
+        .payload = .{ .source_event = .{
+            .source_system = std.mem.zeroes([16]u8),
+            .event_type = std.mem.zeroes([32]u8),
+            .raw_hash = 1,
+        } },
+    };
+    const manifest_id = "db3321833c0d938d79c449ed418cf45338e714d3135f8af221e8edd12946fa31";
+    std.mem.copyForwards(u8, &event.header.version, "0.1.4-dev.2801+g09775eaf6");
+    std.mem.copyForwards(u8, &event.header.release_digest, "09775eaf60eb8431f929d76004c6e1694b05a915");
+    @memcpy(&event.header.manifest_id, manifest_id);
+    std.mem.copyForwards(u8, &event.header.platform_tier, "linux-x86_64");
+    const base = hash.computeRecordHash(event);
+
+    // Each identity field moves the hash.
+    inline for (.{ "version", "release_digest", "manifest_id" }) |field| {
+        var changed = event;
+        @field(changed.header, field)[0] ^= 1;
+        try std.testing.expect(hash.computeRecordHash(changed) != base);
+    }
+
+    event.header.record_hash = base;
+    var line: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer line.deinit();
+    try formatJsonLine(event, &line.writer);
+    try std.testing.expect(std.mem.indexOf(u8, line.written(), "\"manifest_id\":\"" ++ manifest_id ++ "\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line.written(), "\"release_digest\":\"09775eaf60eb8431f929d76004c6e1694b05a915\"") != null);
+}

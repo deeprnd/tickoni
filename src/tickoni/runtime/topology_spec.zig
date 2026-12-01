@@ -18,6 +18,8 @@ const link = @import("link.zig");
 const topology = @import("topology.zig");
 const util = @import("util");
 const logger = @import("logger");
+const run_identity = @import("run_identity.zig");
+const manifest = @import("manifest.zig");
 
 const tile_ids = tile_ids_mod;
 
@@ -29,7 +31,9 @@ pub const magic: u32 = 0x544b5453; // "TKST"
 /// (unreliable consumers), and a child that rebuilt them reliable would wire a
 /// different consumer than the supervisor did.
 /// v6: `case_rng_seed`, the seed of tkcase's case-id generator.
-pub const version: u16 = 6;
+/// v7: `identity`, the run's release, environment and manifest id
+/// (run_identity.zig); a child refuses a spec from another build.
+pub const version: u16 = 7;
 
 pub const max_tiles: usize = 32;
 pub const max_channels: usize = 64;
@@ -82,8 +86,11 @@ pub const TopologySpec = struct {
     /// chain. Not a layout input; it travels here because the tkcase child
     /// reads its run parameters from this spec.
     case_rng_seed: u64 = 0,
+    /// The run's release, environment and manifest id. Every tile's
+    /// configuration carries it, and tkaudt records it on every audit record.
+    identity: run_identity.RunIdentity,
 
-    pub fn fromTopology(topo: topology.Topology, metric_port: u16, event_count: u64) error{ TooManyTiles, TooManyChannels, MissingWorkspaceName, EventCountTooLarge }!TopologySpec {
+    pub fn fromTopology(topo: topology.Topology, metric_port: u16, event_count: u64, identity: run_identity.RunIdentity) error{ TooManyTiles, TooManyChannels, MissingWorkspaceName, EventCountTooLarge }!TopologySpec {
         const log = logger.get();
         log.enter("topology_spec", "TopologySpec.fromTopology");
         defer log.exit("topology_spec", "TopologySpec.fromTopology");
@@ -96,6 +103,7 @@ pub const TopologySpec = struct {
             .channel_cnt = @intCast(topo.channels.len),
             .metric_port = metric_port,
             .event_count = event_count,
+            .identity = identity,
         };
         for (topo.tiles, 0..) |t, i| {
             spec.tile_id[i] = i;
@@ -153,6 +161,7 @@ pub const TopologySpec = struct {
     pub fn validate(self: *const TopologySpec) !void {
         if (self.tile_cnt > max_tiles or self.channel_cnt > max_channels) return error.TopologySpecMalformed;
         if (self.event_count > max_event_count) return error.TopologySpecMalformed;
+        if (self.identity.environmentOf() == null) return error.TopologySpecMalformed;
         for (self.channel_reliability[0..self.channel_cnt]) |code| {
             if (std.enums.fromInt(link.LinkReliability, code) == null) return error.TopologySpecMalformed;
         }
@@ -190,6 +199,33 @@ pub const TopologySpec = struct {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// The identity test specs carry: a fixed release under the test manifest.
+fn testIdentity() run_identity.RunIdentity {
+    return run_identity.RunIdentity.init("0.0.0-test", "0123456789abcdef0123456789abcdef01234567", manifest.testing) catch unreachable;
+}
+
+test "TopologySpec carries the run identity across the file round trip, and refuses a corrupt environment" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    const tiles = [_]tile.TileDescriptor{
+        .{ .id = 0, .name = tile_ids.tkings },
+        .{ .id = 1, .name = tile_ids.tknorm },
+    };
+    const channels = [_]link.Channel{
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
+    };
+    var spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity());
+    try spec.writeToFile(std.testing.io, tmp.dir, "identity.spec");
+    const read_back = try TopologySpec.readFromFile(std.testing.io, tmp.dir, "identity.spec");
+    try std.testing.expectEqualStrings("0.0.0-test", read_back.identity.versionSlice());
+    try std.testing.expectEqualSlices(u8, &manifest.testing.id, &read_back.identity.manifest_id);
+    try read_back.identity.checkRelease("0.0.0-test", "0123456789abcdef0123456789abcdef01234567");
+
+    spec.identity.environment = 0;
+    try spec.writeToFile(std.testing.io, tmp.dir, "no_env.spec");
+    try std.testing.expectError(error.TopologySpecMalformed, TopologySpec.readFromFile(std.testing.io, tmp.dir, "no_env.spec"));
+}
+
 test "TopologySpec round-trips through a file for the linear Phase 0 chain" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
@@ -206,7 +242,7 @@ test "TopologySpec round-trips through a file for the linear Phase 0 chain" {
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
     const port = util.nextMetricPort();
-    const spec = try TopologySpec.fromTopology(topo, port, 32);
+    const spec = try TopologySpec.fromTopology(topo, port, 32, testIdentity());
     try spec.writeToFile(std.testing.io, tmp.dir, "topology.spec");
 
     const read_back = try TopologySpec.readFromFile(std.testing.io, tmp.dir, "topology.spec");
@@ -249,7 +285,7 @@ test "TopologySpec round-trips each channel's reliability, so a child rebuilds t
     };
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    const spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), 0);
+    const spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), 0, testIdentity());
     try spec.writeToFile(std.testing.io, tmp.dir, "reliability.spec");
     const read_back = try TopologySpec.readFromFile(std.testing.io, tmp.dir, "reliability.spec");
     try read_back.validate();
@@ -270,7 +306,7 @@ test "TopologySpec validate rejects an unknown channel reliability code" {
     const channels = [_]link.Channel{
         .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
-    var spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0);
+    var spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity());
     try spec.validate();
     spec.channel_reliability[0] = 2;
     try std.testing.expectError(error.TopologySpecMalformed, spec.validate());
@@ -291,8 +327,8 @@ test "TopologySpec bounds the event count on write and on read" {
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
     try checkEventCount(max_event_count);
     try std.testing.expectError(error.EventCountTooLarge, checkEventCount(max_event_count + 1));
-    var spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count);
-    try std.testing.expectError(error.EventCountTooLarge, TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count + 1));
+    var spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count, testIdentity());
+    try std.testing.expectError(error.EventCountTooLarge, TopologySpec.fromTopology(topo, util.nextMetricPort(), max_event_count + 1, testIdentity()));
 
     // A file that carries a larger count than any writer would accept.
     spec.event_count = max_event_count + 1;
@@ -315,7 +351,7 @@ test "TopologySpec readFromFile rejects a bad magic" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = 0, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = 0, .channel_cnt = 0, .identity = testIdentity() };
     spec.magic_field = 0xdeadbeef;
     try spec.writeToFile(std.testing.io, tmp.dir, "bad_magic.spec");
 
@@ -327,7 +363,7 @@ test "TopologySpec fromTopology fails closed on too many tiles" {
     var tiles: [max_tiles + 1]tile.TileDescriptor = undefined;
     for (&tiles, 0..) |*t, i| t.* = .{ .id = i, .name = tile_ids.tkings, .cpu_placement = .floating };
     const topo = topology.Topology{ .tiles = &tiles, .channels = &.{} };
-    try std.testing.expectError(error.TooManyTiles, TopologySpec.fromTopology(topo, port, 0));
+    try std.testing.expectError(error.TooManyTiles, TopologySpec.fromTopology(topo, port, 0, testIdentity()));
 }
 
 // The illustrative N-model agent graph from the tkagnt migration plan:
@@ -374,7 +410,7 @@ test "TopologySpec round-trips the 11-model agent graph with each tkmodl kind_id
     const topo = try agentGraph(&tiles, &channels);
     try topo.validate();
 
-    const spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), 8);
+    const spec = try TopologySpec.fromTopology(topo, util.nextMetricPort(), 8, testIdentity());
     try spec.writeToFile(std.testing.io, tmp.dir, "agent.spec");
     const read_back = try TopologySpec.readFromFile(std.testing.io, tmp.dir, "agent.spec");
 
@@ -413,7 +449,7 @@ test "TopologySpec holds the approved capacity of 32 tiles and 64 channels" {
             .workspace_name = try link.WorkspaceName.parse("tkpay0"),
         };
     }
-    const spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0);
+    const spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity());
     try std.testing.expectEqual(@as(u8, max_tiles), spec.tile_cnt);
     try std.testing.expectEqual(@as(u8, max_channels), spec.channel_cnt);
 }
@@ -427,7 +463,7 @@ test "TopologySpec fromTopology fails closed on too many channels" {
     for (&channels) |*ch| ch.* = .{ .src_idx = 0, .dst_idx = 1, .depth = 32, .mtu = 64 };
     try std.testing.expectError(
         error.TooManyChannels,
-        TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0),
+        TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity()),
     );
 }
 
@@ -435,7 +471,7 @@ test "TopologySpec toTopology rebuilds each name from its own array index" {
     // tile_id[i] is the descriptor's positional id, not an index into the
     // name table. A spec whose ids are permuted must still keep every name
     // next to its own cpu placement and kind_id.
-    var spec = TopologySpec{ .tile_cnt = 3, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = 3, .channel_cnt = 0, .identity = testIdentity() };
     spec.tile_id[0] = 2;
     spec.tile_id[1] = 0;
     spec.tile_id[2] = 1;
@@ -461,7 +497,7 @@ test "TopologySpec readFromFile rejects a duplicate tile identity" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 0, .identity = testIdentity() };
     spec.tile_dispatch_name[0] = tile_ids.tkmodl;
     spec.tile_dispatch_name[1] = tile_ids.tkmodl;
     spec.tile_kind_id[0] = 0;
@@ -475,7 +511,7 @@ test "TopologySpec readFromFile rejects a kind_id gap" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 0, .identity = testIdentity() };
     spec.tile_dispatch_name[0] = tile_ids.tkmodl;
     spec.tile_dispatch_name[1] = tile_ids.tkmodl;
     spec.tile_kind_id[0] = 0;
@@ -489,7 +525,7 @@ test "TopologySpec readFromFile rejects a channel endpoint beyond tile_cnt" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 1 };
+    var spec = TopologySpec{ .tile_cnt = 2, .channel_cnt = 1, .identity = testIdentity() };
     spec.tile_dispatch_name[0] = tile_ids.tkings;
     spec.tile_dispatch_name[1] = tile_ids.tknorm;
     spec.channel_src_idx[0] = 0;
@@ -504,7 +540,7 @@ test "TopologySpec readFromFile rejects counts above the capacity" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = max_tiles, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = max_tiles, .channel_cnt = 0, .identity = testIdentity() };
     spec.tile_cnt = @intCast(max_tiles);
     // One past capacity cannot be expressed through fromTopology, so write
     // the raw byte the way a corrupt or foreign file would carry it.
@@ -518,7 +554,7 @@ test "TopologySpec readFromFile fails closed on an unsupported version" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    var spec = TopologySpec{ .tile_cnt = 0, .channel_cnt = 0 };
+    var spec = TopologySpec{ .tile_cnt = 0, .channel_cnt = 0, .identity = testIdentity() };
     spec.version_field = version - 1;
     try spec.writeToFile(std.testing.io, tmp.dir, "old_version.spec");
 

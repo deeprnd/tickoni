@@ -22,6 +22,7 @@ const logger = @import("logger");
 const tile = @import("tile.zig");
 const tile_ids = @import("tile_ids.zig");
 const util = @import("util");
+const run_identity = @import("run_identity.zig");
 
 const Topo = c_abi.topob.Topo;
 
@@ -169,6 +170,9 @@ pub const RunParams = struct {
     event_count: u64 = 0,
     /// tkcase's case-id seed; 0 seeds it from the tick counter.
     case_seed: u64 = 0,
+    /// The run's release, environment and manifest id. Required: every tile
+    /// carries it, and tkaudt records it on every audit record.
+    identity: run_identity.RunIdentity,
 };
 
 pub fn build(
@@ -313,6 +317,10 @@ fn registerTiles(
             .event_count = params.event_count,
             .case_seed = params.case_seed,
             .metric_port = params.metric_port,
+            .environment = params.identity.environment,
+            .release_version = params.identity.release_version,
+            .release_commit = params.identity.release_commit,
+            .manifest_id = params.identity.manifest_id,
         });
     }
 }
@@ -451,6 +459,11 @@ fn testTile(idx: usize, id: []const u8) tile_mod.TileDescriptor {
     return .{ .id = idx, .name = tile_ids.lookup(id) orelse unreachable };
 }
 
+/// The identity test builds carry: a fixed release under the test manifest.
+fn testIdentity() run_identity.RunIdentity {
+    return run_identity.RunIdentity.init("0.0.0-test", "0123456789abcdef0123456789abcdef01234567", @import("manifest.zig").testing) catch unreachable;
+}
+
 test "build produces a topology for the linear Phase 0 chain" {
     const tiles = [_]tile_mod.TileDescriptor{
         testTile(0, tile_ids.tkings.slice()),
@@ -467,7 +480,7 @@ test "build produces a topology for the linear Phase 0 chain" {
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{});
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity() });
     defer built.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 5), built.cnc_obj_id.len);
@@ -500,7 +513,7 @@ test "a link observer gets its own workspace and an observer-input workspace" {
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     // The observer's workspace and its observer-input workspace exist.
@@ -516,7 +529,7 @@ test "a link observer gets its own workspace and an observer-input workspace" {
 test "build accepts a metric-only topology without channel arithmetic" {
     const tiles = [_]tile_mod.TileDescriptor{testTile(0, tile_ids.metric.slice())};
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &.{} };
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
     try std.testing.expect(built.tileIdxById(tile_ids.metric) != c_abi.topob.not_found);
     try std.testing.expectEqual(@as(usize, 1), built.tile_infos.len);
@@ -613,7 +626,7 @@ test "build wires each tkmodl instance by its own (name, kind_id)" {
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, false, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, 3);
@@ -624,7 +637,7 @@ test "build keeps nonzero tkmodl identities when metric precedes the models" {
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, true, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, 3);
@@ -641,7 +654,7 @@ test "build accepts the 11-model maximum graph within the metric input ceiling" 
     try std.testing.expectEqual(@as(usize, 15), topo_desc.tiles.len);
     try std.testing.expectEqual(@as(usize, 34), topo_desc.channels.len);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     try expectEveryModelWiredOnce(&built, max_model_cnt);
@@ -659,18 +672,18 @@ test "build gives a sparse tkmodl selection the same layout in parent and child"
     var tiles: [max_model_cnt + 4]tile_mod.TileDescriptor = undefined;
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const parent_desc = try modelGraph(2, true, &tiles, &channels);
-    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
+    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091, .event_count = 4 });
     defer parent.deinit(std.testing.allocator);
 
     var tmp = util.tmpDir();
     defer tmp.cleanup();
-    const spec = try topology_spec.TopologySpec.fromTopology(parent_desc, 9091, 4);
+    const spec = try topology_spec.TopologySpec.fromTopology(parent_desc, 9091, 4, testIdentity());
     try spec.writeToFile(std.testing.io, tmp.dir, "topology.spec");
     const read_back = try topology_spec.TopologySpec.readFromFile(std.testing.io, tmp.dir, "topology.spec");
     var child_tiles: [topology_spec.max_tiles]tile_mod.TileDescriptor = undefined;
     var child_channels: [topology_spec.max_channels]link_mod.Channel = undefined;
     const child_desc = read_back.toTopology(&child_tiles, &child_channels);
-    var child = try build(std.testing.allocator, child_desc, "tkpay0", .{ .metric_port = read_back.metric_port, .event_count = read_back.event_count });
+    var child = try build(std.testing.allocator, child_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = read_back.metric_port, .event_count = read_back.event_count });
     defer child.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(parent.tile_infos.len, child.tile_infos.len);
@@ -713,9 +726,9 @@ test "each tile is sized from the run's event count, and a child rebuilds the sa
 
     // No global stands between the parameter and the tile: tkdedu's object
     // is the size its own run descriptor gives for this event count.
-    var small = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .event_count = 32 });
+    var small = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .identity = testIdentity(), .event_count = 32 });
     defer small.deinit(std.testing.allocator);
-    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .event_count = 64, .case_seed = 7 });
+    var parent = try build(std.testing.allocator, parent_desc, "tkpay0", .{ .identity = testIdentity(), .event_count = 64, .case_seed = 7 });
     defer parent.deinit(std.testing.allocator);
     const dedu_small = small.tileIdxById(tile_ids.tkdedu);
     const dedu = parent.tileIdxById(tile_ids.tkdedu);
@@ -725,7 +738,7 @@ test "each tile is sized from the run's event count, and a child rebuilds the sa
 
     var tmp = util.tmpDir();
     defer tmp.cleanup();
-    var spec = try topology_spec.TopologySpec.fromTopology(parent_desc, 0, 64);
+    var spec = try topology_spec.TopologySpec.fromTopology(parent_desc, 0, 64, testIdentity());
     spec.case_rng_seed = 7;
     try spec.writeToFile(std.testing.io, tmp.dir, "topology.spec");
     const read_back = try topology_spec.TopologySpec.readFromFile(std.testing.io, tmp.dir, "topology.spec");
@@ -735,7 +748,10 @@ test "each tile is sized from the run's event count, and a child rebuilds the sa
         .metric_port = read_back.metric_port,
         .event_count = read_back.event_count,
         .case_seed = read_back.case_rng_seed,
+        .identity = read_back.identity,
     });
+    // The child's tiles take the run identity from the spec alone.
+    try std.testing.expectEqualDeep(testIdentity(), read_back.identity);
     defer child.deinit(std.testing.allocator);
 
     // topoObjOffset and topoObjFootprint take a tile index: the tile's object.
@@ -751,7 +767,7 @@ test "build rejects kind ids that disagree with Firedancer registration order" {
         .{ .id = 1, .name = tile_ids.tkmodl, .kind_id = 0 },
     };
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &.{} };
-    try std.testing.expectError(error.TileKindIdMismatch, build(std.testing.allocator, topo_desc, "tkpay0", .{}));
+    try std.testing.expectError(error.TileKindIdMismatch, build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity() }));
 }
 
 test "build creates one audit watermark shared by tkaudt (writer) and tkagnt (reader)" {
@@ -759,7 +775,7 @@ test "build creates one audit watermark shared by tkaudt (writer) and tkagnt (re
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(2, false, &tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     const obj = c_abi.topob.topoAuditWatermarkObj(built.topo);
@@ -777,7 +793,7 @@ test "build creates no audit watermark without a tkagnt" {
     const channels = [_]link_mod.Channel{.{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128 }};
     const topo_desc = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{});
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity() });
     defer built.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(c_abi.topob.not_found, c_abi.topob.topoAuditWatermarkObj(built.topo));
@@ -788,9 +804,9 @@ test "build gives parent and child the same audit watermark layout" {
     var tiles: [max_model_cnt + 4]tile_mod.TileDescriptor = undefined;
     var channels: [1 + 3 * max_model_cnt]link_mod.Channel = undefined;
     const topo_desc = try modelGraph(3, true, &tiles, &channels);
-    var parent = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
+    var parent = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091, .event_count = 4 });
     defer parent.deinit(std.testing.allocator);
-    var child = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091, .event_count = 4 });
+    var child = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091, .event_count = 4 });
     defer child.deinit(std.testing.allocator);
     try std.testing.expectEqual(
         c_abi.topob.topoObjOffset(parent.topo, parent.audit_watermark_obj_id),
@@ -830,7 +846,7 @@ test "build wires a lossy channel as an unreliable consumer and a reliable chann
     var channels: [9]link_mod.Channel = undefined;
     const topo_desc = try fanInTopology(&tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     // tkdiag: five inputs, every one unreliable, none of them an output of its own.
@@ -853,7 +869,7 @@ test "build gives each diagnostic producer its diagnostic link as its last outpu
     var channels: [9]link_mod.Channel = undefined;
     const topo_desc = try fanInTopology(&tiles, &channels);
 
-    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, topo_desc, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     // Pipeline output plus the diagnostic output, except the sink.
@@ -885,7 +901,7 @@ test "build lets tkdiag reach every other tile's metrics region and tkrepl's CNC
         .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
         .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
-    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
 
     const diag = tileByName(&built, tile_ids.tkdiag);
@@ -912,7 +928,7 @@ test "build without tkdiag adds no cross-tile access" {
     const channels = [_]link_mod.Channel{
         .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
-    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .metric_port = 9091 });
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "tkpay0", .{ .identity = testIdentity(), .metric_port = 9091 });
     defer built.deinit(std.testing.allocator);
     const ings = tileByName(&built, tile_ids.tkings);
     const audt = tileByName(&built, tile_ids.tkaudt);
