@@ -1,5 +1,5 @@
 /// tkdisp's dispatch template file, `tkdisp.template`: the request template
-/// tkdisp sends for every payment event it receives (decision O2). The
+/// tkdisp sends for every order intent it receives (decision O2). The
 /// supervisor writes it beside the run's topology.spec when the topology has
 /// tkdisp, and only then; the tkdisp child reads it
 /// (`src/app/tickoni/tile_handoff.zig`) before its C harness starts.

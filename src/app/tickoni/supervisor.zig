@@ -56,7 +56,7 @@ pub const ProcessConfig = struct {
     /// The run's event count: every event-gated tile (TileEntry.event_gated)
     /// stops once it has processed this many. The events themselves are not
     /// configuration: a producer publishes them on the ingress link. Nor is the
-    /// payment policy: tkpoly starts with none and changes it only through an
+    /// trading policy: tkpoly starts with none and changes it only through an
     /// allowed policy update event from the terminal. At most
     /// `rt.topology_spec.max_event_count`.
     event_count: u64 = 10_000,
@@ -832,11 +832,11 @@ pub const Supervisor = struct {
         normalized: u64 = 0,
         invalid: u64 = 0,
         duplicates: u64 = 0,
-        /// Summed over every tile that publishes it: tkpoly's payment decisions
+        /// Summed over every tile that publishes it: tkpoly's order decisions
         /// and each tkmodl's served and refused requests.
         allowed: u64 = 0,
         denied: u64 = 0,
-        /// tkpoly: policy update events applied and denied, and the payment policy
+        /// tkpoly: policy update events applied and denied, and the trading policy
         /// it holds: a limit per currency (0 while that currency has none).
         policy_updates_applied: u64 = 0,
         policy_updates_denied: u64 = 0,
@@ -868,6 +868,10 @@ pub const Supervisor = struct {
         dispatch_scheduled: u64 = 0,
         tool_consumed: u64 = 0,
         adapter_consumed: u64 = 0,
+        // tkport exposure replies
+        port_answered: u64 = 0,
+        port_unknown: u64 = 0,
+        port_rejected: u64 = 0,
 
         /// Records `value`, read from the CNC slot `c` names. `allowed` and
         /// `denied` are summed over the tiles that publish them; every other
@@ -906,6 +910,9 @@ pub const Supervisor = struct {
                 .dispatch_scheduled => self.dispatch_scheduled = value,
                 .tool_consumed => self.tool_consumed = value,
                 .adapter_consumed => self.adapter_consumed = value,
+                .port_answered => self.port_answered = value,
+                .port_unknown => self.port_unknown = value,
+                .port_rejected => self.port_rejected = value,
             }
         }
 
@@ -1241,7 +1248,7 @@ test "tileArgv appends --verbose after the launch spec only when requested" {
 }
 
 test "Supervisor monitor returns correct tile count" {
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -1324,16 +1331,16 @@ test "a dispatch template is required wherever tkdisp runs and refused elsewhere
         try std.testing.expectError(error.MissingDispatchTemplate, tile_handoff.validateDispatch(.{}, with_disp));
         try tile_handoff.validateDispatch(.{ .dispatch_template = .{} }, with_disp);
     }
-    const payments = topologies.paymentPipelineProcess();
-    try tile_handoff.validate(.{}, payments);
-    try std.testing.expectError(error.UnexpectedDispatchTemplate, tile_handoff.validate(.{ .dispatch_template = .{} }, payments));
+    const spine = topologies.eventSpineProcess();
+    try tile_handoff.validate(.{}, spine);
+    try std.testing.expectError(error.UnexpectedDispatchTemplate, tile_handoff.validate(.{ .dispatch_template = .{} }, spine));
 }
 
 test "agent prompts are refused where no tkagnt reads them, and bounded where one does" {
     const agents = topologies.agentProcess(1);
     try tile_handoff.validateAgent(.{ .agent_prompts = &.{"a prompt"} }, agents);
     try tile_handoff.validateAgent(.{}, agents);
-    try std.testing.expectError(error.UnexpectedAgentPrompts, tile_handoff.validate(.{ .agent_prompts = &.{"a prompt"} }, topologies.paymentPipelineProcess()));
+    try std.testing.expectError(error.UnexpectedAgentPrompts, tile_handoff.validate(.{ .agent_prompts = &.{"a prompt"} }, topologies.eventSpineProcess()));
     try std.testing.expectError(error.AgentPromptBound, tile_handoff.validateAgent(.{ .agent_prompts = &.{""} }, agents));
 }
 
@@ -1344,7 +1351,7 @@ test "the registry accepts the full investment workflow and the agent topologies
 }
 
 test "a fault for a tile the topology does not have is refused" {
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     try validateFaults(topo, &.{.{ .tile = .{ .name = rt.tile_ids.tkrepl }, .crash_after_heartbeats = 1 }});
     try std.testing.expectError(error.FaultTileNotInTopology, validateFaults(topo, &.{.{ .tile = .{ .name = rt.tile_ids.tkagnt } }}));
     try std.testing.expectError(error.FaultTileNotInTopology, validateFaults(topo, &.{.{ .tile = .{ .name = rt.tile_ids.tkrepl, .kind_id = 1 } }}));
@@ -1367,10 +1374,10 @@ test "a fault reaches only the tile it names" {
 
 test "the default workspace name fits the widest PID and fails closed past its buffer" {
     var buf: [workspace_name_cap + pid_suffix_cap]u8 = undefined;
-    const name = try pidSuffixedName(&buf, "tkpay0", std.math.maxInt(u32));
-    try std.testing.expectEqualStrings("tkpay0-4294967295", name);
+    const name = try pidSuffixedName(&buf, "wkinvest", std.math.maxInt(u32));
+    try std.testing.expectEqualStrings("wkinvest-4294967295", name);
     var small: [8]u8 = undefined;
-    try std.testing.expectError(error.NoSpaceLeft, pidSuffixedName(&small, "tkpay0", std.math.maxInt(u32)));
+    try std.testing.expectError(error.NoSpaceLeft, pidSuffixedName(&small, "wkinvest", std.math.maxInt(u32)));
 }
 
 test "the supervisor log path fails closed instead of disabling the log" {
@@ -1408,7 +1415,7 @@ test "applying a tile's counters sets single-writer fields and sums allowed and 
 }
 
 test "a run completes when every event-gated tile has stopped, and only then" {
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var handles: [16]TileHandle = undefined;
     for (handles[0..topo.tiles.len], 0..) |*h, i| h.* = TileHandle.init(@intCast(i));
     const hs = handles[0..topo.tiles.len];

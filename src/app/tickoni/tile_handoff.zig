@@ -49,6 +49,7 @@ const Handoff = struct {
 const handoffs = [_]Handoff{
     .{ .tile = rt.tile_ids.tkmodl, .validate = validateModel, .write = writeModel, .install = installModel },
     .{ .tile = rt.tile_ids.tkrepl, .validate = validateNone, .write = writeNone, .install = installReplay },
+    .{ .tile = rt.tile_ids.tkport, .validate = validateNone, .write = writeNone, .install = installPortfolio },
     .{ .tile = rt.tile_ids.tkagnt, .validate = validateAgent, .write = writeAgent, .install = installAgent },
     .{ .tile = rt.tile_ids.tkdisp, .validate = validateDispatch, .write = writeDispatch, .install = installDispatch },
 };
@@ -98,6 +99,13 @@ fn installModel(io: std.Io, spec: *const rt.launch_spec.LaunchSpec, topo: rt.top
 
 fn installReplay(_: std.Io, _: *const rt.launch_spec.LaunchSpec, _: rt.topology.Topology, _: std.mem.Allocator) anyerror!void {
     try loadReplaySetup();
+}
+
+/// Prepares this tkport child before the C harness runs: registers the
+/// Zig-owned portfolio answers (tiles/portfolio/stub.zig). The tile refuses to
+/// start without them.
+fn installPortfolio(_: std.Io, _: *const rt.launch_spec.LaunchSpec, _: rt.topology.Topology, _: std.mem.Allocator) anyerror!void {
+    try c_abi.tkport.setHooks(&tiles.portfolio_stub.hooks);
 }
 
 pub fn validateAgent(inputs: RunInputs, topo: rt.topology.Topology) anyerror!void {
@@ -200,7 +208,7 @@ pub fn loadAgentSetup(
 }
 
 /// Reads the dispatch template from the supervisor-written `tkdisp.template`
-/// and installs it in tkdisp: the request tkdisp sends for every payment event
+/// and installs it in tkdisp: the request tkdisp sends for every order event
 /// it receives (decision O2). Tier, scope and prompt reference come from the
 /// run configuration; the event contributes only its offset and trace id.
 ///
@@ -240,7 +248,7 @@ fn modelSpec(kind_id: u8) !rt.launch_spec.LaunchSpec {
         .tile_id = rt.tile_ids.tkmodl,
         .tile_kind_id = kind_id,
         .cpu_placement = .floating,
-        .workspace_name = try rt.link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try rt.link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "",
         .heartbeat_interval_ns = 1,
@@ -340,7 +348,7 @@ test "tile_handoff: loadModelConfig fails on bad magic, bad version, and a live 
 // ---------------------------------------------------------------------------
 // tkdisp dispatch-template handoff (SEC-18): the loader refuses a missing or
 // malformed tkdisp.template before anything reaches the C tile. The record's
-// field-by-field checks are covered in tiles/payment_pipeline/dispatch_template.zig.
+// field-by-field checks are covered in tiles/event_spine/dispatch_template.zig.
 // ---------------------------------------------------------------------------
 
 test "tile_handoff: loadDispatchTemplate fails on a malformed template and on a missing file" {

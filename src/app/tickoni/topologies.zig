@@ -1,5 +1,5 @@
 /// Concrete Tickoni product topologies: which tiles run and their channel
-/// wiring for the payment pipeline and investment workflow. Layered
+/// wiring for the synthetic-order event spine and investment workflow. Layered
 /// on the generic topology graph in src/tickoni/runtime/topology.zig, which
 /// composes tile/link descriptor types from the runtime owners and validates
 /// only graph structure, not the product tile plan itself.
@@ -22,6 +22,11 @@ pub const diag_link_mtu: u32 = audit_mod.TK_DIAG_LINK_MTU;
 
 /// MTU of every spine link: one TkEvent per fragment (shim/tk_event_wire.h).
 pub const event_link_mtu: u32 = audit_mod.TK_EVENT_LINK_MTU;
+
+/// tkpoly <-> tkport: one exposure query or reply per fragment
+/// (shim/tk_port_wire.h); reliable both ways.
+pub const port_link_depth: u32 = audit_mod.TK_PORT_LINK_DEPTH;
+pub const port_link_mtu: u32 = audit_mod.TK_PORT_LINK_MTU;
 
 /// tkcase -> tkaudt: the case lifecycle records (shim/audit_schema.h). A
 /// reliable link like every audit link; at most two records per run.
@@ -82,11 +87,11 @@ fn apiOutput(api_idx: u32, ings_idx: u32, workspace: []const u8) Channel {
     };
 }
 
-/// ── Payment Topology ──
+/// ── Event Spine Topology ──
 
-// Static backing arrays for the payment topology — avoids returning pointers to
+// Static backing arrays for the event spine topology — avoids returning pointers to
 // stack-allocated data.
-const payment_tiles = [_]TileDescriptor{
+const event_spine_tiles = [_]TileDescriptor{
     .{ .id = 0, .name = tile_ids.tkings },
     .{ .id = 1, .name = tile_ids.tknorm },
     .{ .id = 2, .name = tile_ids.tkdedu },
@@ -96,9 +101,12 @@ const payment_tiles = [_]TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric },
     .{ .id = 7, .name = tile_ids.tkdiag },
     .{ .id = 8, .name = tile_ids.tkgate },
+    .{ .id = 9, .name = tile_ids.tkport },
 };
-/// Index of tkgate in `payment_tiles`.
-const payment_api_idx: u32 = 8;
+/// Index of tkgate in `event_spine_tiles`.
+const event_spine_api_idx: u32 = 8;
+/// Index of tkport in `event_spine_tiles`.
+const event_spine_port_idx: u32 = 9;
 
 /// ── Investment Topology ──
 const investment_tiles = [_]TileDescriptor{
@@ -117,9 +125,12 @@ const investment_tiles = [_]TileDescriptor{
     .{ .id = 12, .name = tile_ids.metric },
     .{ .id = 13, .name = tile_ids.tkdiag },
     .{ .id = 14, .name = tile_ids.tkgate },
+    .{ .id = 15, .name = tile_ids.tkport },
 };
 /// Index of tkgate in `investment_tiles`.
 const investment_api_idx: u32 = 14;
+/// Index of tkport in `investment_tiles`.
+const investment_port_idx: u32 = 15;
 
 /// ── Investment Topology Links ──
 /// One reliable shared-memory link of the full workflow, in the one workspace
@@ -131,7 +142,7 @@ fn investmentLink(src: u32, dst: u32, depth: u32, mtu: u32) Channel {
         .depth = depth,
         .mtu = mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkinv0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     };
 }
 
@@ -154,6 +165,10 @@ const investment_channels = [_]Channel{
     // completion records (its third output, after tkpoly and tkdisp).
     investmentLink(4, 5, 64, event_link_mtu),
     investmentLink(4, 6, 64, event_link_mtu),
+    // tkpoly <-> tkport: a buy's exposure query and its reply (tkpoly's last
+    // pipeline output, after tkaudt and tkdisp).
+    investmentLink(4, investment_port_idx, port_link_depth, port_link_mtu),
+    investmentLink(investment_port_idx, 4, port_link_depth, port_link_mtu),
     investmentLink(3, 5, case_audit_link_depth, case_audit_link_mtu),
     // The replay side-channel: tkcase -> tkrepl (the case capsule, tkcase's
     // fourth output, before its diagnostic link) and tkrepl -> tkaudt (the
@@ -183,9 +198,10 @@ const investment_channels = [_]Channel{
     diagLinkInvestment(6),
     diagLinkInvestment(7),
     diagLinkInvestment(8),
-    apiOutput(investment_api_idx, 0, "tkinv0"),
+    apiOutput(investment_api_idx, 0, "wkinvest"),
     diagLinkInvestment(14),
-    apiInput(investment_api_idx, "tkinv0"),
+    apiInput(investment_api_idx, "wkinvest"),
+    diagLinkInvestment(investment_port_idx),
 };
 
 /// ── Investment Workflow Diagnostic Links ──
@@ -198,14 +214,15 @@ fn diagLinkInvestment(src: u32) Channel {
         .depth = diag_link_depth,
         .mtu = diag_link_mtu,
         .reliability = .lossy,
-        .workspace_name = WorkspaceName.parse("tkinv0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     };
 }
 
-/// The full investment workflow: all 15 tiles, one process each, on reliable
+/// The full investment workflow: all 16 tiles, one process each, on reliable
 /// shared-memory links.
 ///
 ///   events:    (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
+///   portfolio: tkpoly -> tkport -> tkpoly (a buy's exposure query and reply)
 ///   dispatch:  tkpoly -> tkdisp -> tkagnt (agent request)
 ///   case:      tkcase -> tkaudt (case creation and completion records)
 ///   model:     tkagnt -> tkmodl -> tkagnt (request, result); tkmodl -> tkaudt (audit)
@@ -219,7 +236,7 @@ fn diagLinkInvestment(src: u32) Channel {
 /// config-driven placeholders: they carry no tool or adapter logic. tkdisp is
 /// the scheduler that turns each event it
 /// receives from tkcase into one agent request: an agent-request event's own,
-/// or, for a payment event, a fixed, config-supplied template. tkrepl is the
+/// or, for an order intent, a fixed, config-supplied template. tkrepl is the
 /// replay side-channel, not part of the spine: it replays the closed case's
 /// capsule and tkaudt commits its verdict as the chain's last record.
 /// Status: runnable, through the supervisor's process start path
@@ -233,22 +250,21 @@ pub fn investmentWorkflow() Topology {
     };
 }
 
-/// ── Payment Process Topology ──
+/// ── Event Spine Process Topology ──
 
-// v2.14.S1 process-mode variant of paymentPipeline: same 9 tiles and 4
-// core channels, backed by Tango shared memory in one shared workspace
-// instead of the heap-backed dev/test ring, plus the 5 lossy diagnostic
-// channels of the tkdiag fan-in. All tiles are floating (no
+// Nine tiles and six event/audit channels, backed by Tango shared memory in
+// one shared workspace, plus six lossy diagnostic channels into tkdiag and
+// two reliable tkgate links. All tiles are floating (no
 // hard exclusive-core requirement); src/app/tickoni/supervisor.zig's
 // process start path assigns concrete CPU placement per config.
-const payment_process_channels = [_]Channel{
+const event_spine_process_channels = [_]Channel{
     .{
         .src_idx = 0,
         .dst_idx = 1,
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 1,
@@ -256,7 +272,7 @@ const payment_process_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 2,
@@ -264,7 +280,7 @@ const payment_process_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 3,
@@ -272,53 +288,59 @@ const payment_process_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
-    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
+    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    // tkpoly <-> tkport: a buy's exposure query (tkpoly's last pipeline
+    // output, after tkaudt) and its reply.
+    .{ .src_idx = 3, .dst_idx = event_spine_port_idx, .depth = port_link_depth, .mtu = port_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    .{ .src_idx = event_spine_port_idx, .dst_idx = 3, .depth = port_link_depth, .mtu = port_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
     // Diagnostic fan-in (plans/v2.10-s14-tkdiag-fan-in.md): one link from each
     // pipeline tile to tkdiag (tile 7), after the pipeline links so that each
     // producer's diagnostic link is its last output. They are lossy: the
     // producer never waits on tkdiag, which keeps the latest fragment per tile.
-    diagLink(0),
-    diagLink(1),
-    diagLink(2),
-    diagLink(3),
-    diagLink(4),
+    diagLinkEventSpine(0),
+    diagLinkEventSpine(1),
+    diagLinkEventSpine(2),
+    diagLinkEventSpine(3),
+    diagLinkEventSpine(4),
     // tkgate -> tkings, then tkgate's diagnostic link as its last output.
     // tkgate's input from the terminal tile (no tile's output yet).
-    apiOutput(payment_api_idx, 0, "tkpay0"),
-    diagLink(8),
-    apiInput(payment_api_idx, "tkpay0"),
+    apiOutput(event_spine_api_idx, 0, "wkinvest"),
+    diagLinkEventSpine(8),
+    apiInput(event_spine_api_idx, "wkinvest"),
+    diagLinkEventSpine(event_spine_port_idx),
 };
 
-/// ── Payment Process Diagnostic Links ──
+/// ── Event Spine Process Diagnostic Links ──
 /// The lossy diagnostic link from pipeline tile `src` to tkdiag
-/// (`payment_tiles[7]`).
-fn diagLink(src: u32) Channel {
+/// (`event_spine_tiles[7]`).
+fn diagLinkEventSpine(src: u32) Channel {
     return .{
         .src_idx = src,
         .dst_idx = 7,
         .depth = diag_link_depth,
         .mtu = diag_link_mtu,
         .reliability = .lossy,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     };
 }
 
-/// The payment pipeline, one OS process per tile:
+/// The synthetic-order event spine, one OS process per tile:
 ///
 ///   (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkpoly -> tkaudt
-///   tkrepl, metric and tkdiag observe the run.
+///   tknorm and tkdedu also send rejected events directly to tkaudt.
+///   metric and tkdiag observe the run; tkrepl is present but unlinked.
 ///
 /// Every link is a reliable Tango shared-memory link in one workspace, except
 /// the lossy diagnostic links into tkdiag. CPU placement defaults to floating;
 /// callers that need another placement build their own TileDescriptor slice.
 /// Run by `tickoni-supervisor start-process <run-dir>` (Supervisor.startProcess).
-pub fn paymentPipelineProcess() Topology {
+pub fn eventSpineProcess() Topology {
     return .{
-        .tiles = &payment_tiles,
-        .channels = &payment_process_channels,
+        .tiles = &event_spine_tiles,
+        .channels = &event_spine_process_channels,
     };
 }
 
@@ -326,7 +348,7 @@ pub fn paymentPipelineProcess() Topology {
 /// Minimal 3-tile topology for isolation testing: tkings → tkaudt (+ metric).
 /// The metric observer is optional: every tile gets its metrics object from
 /// fd_topob_tile whether or not a metric tile exists (test_minimal_setup.zig
-/// runs this topology and the payment pipeline without it).
+/// runs this topology and the event spine without it).
 const minimal_tiles = [_]TileDescriptor{
     .{ .id = 0, .name = tile_ids.tkings },
     .{ .id = 1, .name = tile_ids.tkaudt },
@@ -339,9 +361,9 @@ const minimal_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    ingestInput("tkpay0"),
+    ingestInput("wkinvest"),
 };
 
 /// Minimal 3-tile topology (tkings → tkaudt + metric observer tile).
@@ -363,16 +385,16 @@ const minimal_with_api_tiles = [_]TileDescriptor{
     .{ .id = 3, .name = tile_ids.metric },
 };
 const minimal_with_api_channels = [_]Channel{
-    apiOutput(0, 1, "tkpay0"),
+    apiOutput(0, 1, "wkinvest"),
     .{
         .src_idx = 1,
         .dst_idx = 2,
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    apiInput(0, "tkpay0"),
+    apiInput(0, "wkinvest"),
 };
 
 /// Minimal 4-tile topology (tkgate -> tkings -> tkaudt + metric observer).
@@ -398,7 +420,7 @@ const minimal_with_norm_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 1,
@@ -406,9 +428,9 @@ const minimal_with_norm_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    ingestInput("tkpay0"),
+    ingestInput("wkinvest"),
 };
 
 /// Minimal 4-tile topology (tkings → tknorm → tkaudt + metric observer).
@@ -435,7 +457,7 @@ const minimal_with_dedu_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 1,
@@ -443,7 +465,7 @@ const minimal_with_dedu_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 2,
@@ -451,10 +473,10 @@ const minimal_with_dedu_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    .{ .src_idx = 1, .dst_idx = 3, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
-    ingestInput("tkpay0"),
+    .{ .src_idx = 1, .dst_idx = 3, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    ingestInput("wkinvest"),
 };
 
 /// Minimal 5-tile topology (tkings → tknorm → tkdedu → tkaudt + metric observer).
@@ -468,11 +490,12 @@ pub fn minimalWithDeduProcess() Topology {
 /// ── Agent Process ──
 /// The agent process graph for `n` configured tkmodl instances (1..11): every
 /// event takes the spine, and agent requests reach tkagnt only through tkdisp
-/// (plan v2.NN rev 2, D2). N+10 tiles and 3N+12 channels.
+/// (plan v2.NN rev 2, D2). N+11 tiles and 3N+16 channels.
 ///
 ///   (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
 ///                                              tkpoly -> tkdisp -> tkagnt
 ///                                              tkcase -> tkaudt  (case lifecycle records)
+///                                              tkpoly -> tkport -> tkpoly (exposure)
 ///   tkagnt --model request--> tkmodl#k --model result--> tkagnt    (per model)
 ///                             tkmodl#k --model audit---> tkaudt    (per model)
 ///   tkagnt --agent audit-----> tkaudt
@@ -480,10 +503,11 @@ pub fn minimalWithDeduProcess() Topology {
 ///   metric observes every link.
 ///
 /// Tile order: tkings, tknorm, tkdedu, tkcase, tkpoly, tkaudt, tkdisp, tkagnt,
-/// tkmodl kind 0..n-1, metric, tkgate. Channels: the six spine links, tkdisp ->
-/// tkagnt, then per model k request, audit, result in that order, then the
-/// agent's audit and terminal-result links, then tkcase -> tkaudt (tkcase's
-/// third output), then tkgate -> tkings, and last
+/// tkmodl kind 0..n-1, metric, tkgate, tkport. Channels: the six spine links,
+/// tkdisp -> tkagnt, then per model k request, audit, result in that order,
+/// then the agent's audit and terminal-result links, then tkcase -> tkaudt
+/// (tkcase's third output), the tknorm and tkdedu rejection links, tkpoly ->
+/// tkport and its reply, then tkgate -> tkings, and last
 /// tkgate's externally produced input (`rt.link.external_src`): the test
 /// harness publishes TkEvents on it, standing in for the terminal tile.
 /// Which tier a tkmodl instance serves is not part of the topology: it is the
@@ -505,8 +529,9 @@ fn AgentGraph(comptime n: usize) type {
         pub const first_model_idx = 8;
         pub const idx_metric = first_model_idx + n;
         pub const idx_api = idx_metric + 1;
-        pub const tile_cnt = 10 + n;
-        pub const channel_cnt = 14 + 3 * n;
+        pub const idx_port = idx_api + 1;
+        pub const tile_cnt = 11 + n;
+        pub const channel_cnt = 16 + 3 * n;
         /// Index of the tkgate -> tkings channel.
         pub const api_output_idx = channel_cnt - 2;
         /// Index of tkgate's externally produced input channel.
@@ -531,6 +556,7 @@ fn agentGraphTiles(comptime n: usize) [AgentGraph(n).tile_cnt]TileDescriptor {
     for (0..n) |k| t[G.first_model_idx + k] = .{ .id = G.first_model_idx + k, .name = tile_ids.tkmodl, .kind_id = @intCast(k) };
     t[G.idx_metric] = .{ .id = G.idx_metric, .name = tile_ids.metric };
     t[G.idx_api] = .{ .id = G.idx_api, .name = tile_ids.tkgate };
+    t[G.idx_port] = .{ .id = G.idx_port, .name = tile_ids.tkport };
     return t;
 }
 
@@ -542,7 +568,7 @@ fn agentGraphChannel(src: u32, dst: u32, depth: u32, mtu: u32) Channel {
         .depth = depth,
         .mtu = mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     };
 }
 
@@ -573,6 +599,8 @@ fn agentGraphChannels(comptime n: usize) [AgentGraph(n).channel_cnt]Channel {
     c[9 + 3 * n] = channel(G.idx_case, G.idx_audit, case_audit_link_depth, case_audit_link_mtu);
     c[10 + 3 * n] = channel(1, G.idx_audit, 64, event_link_mtu);
     c[11 + 3 * n] = channel(2, G.idx_audit, 64, event_link_mtu);
+    c[12 + 3 * n] = channel(G.idx_poly, G.idx_port, port_link_depth, port_link_mtu);
+    c[13 + 3 * n] = channel(G.idx_port, G.idx_poly, port_link_depth, port_link_mtu);
     c[G.api_output_idx] = channel(G.idx_api, G.idx_ings, 64, event_link_mtu);
     c[G.api_input_idx] = channel(rt.link.external_src, G.idx_api, 64, event_link_mtu);
     return c;
@@ -588,9 +616,9 @@ pub fn agentProcess(comptime n: usize) Topology {
     };
 }
 
-/// Minimal 6-tile topology for testing tkpoly in the event pipeline:
-/// tkings → tknorm → tkdedu → tkpoly → tkaudt (+ metric observer, which is
-/// optional).
+/// Minimal 7-tile topology for testing tkpoly in the event pipeline:
+/// tkings → tknorm → tkdedu → tkpoly → tkaudt, tkpoly ↔ tkport (+ metric
+/// observer, which is optional). tkpoly does not start without tkport.
 const minimal_with_poly_tiles = [_]TileDescriptor{
     .{ .id = 0, .name = tile_ids.tkings },
     .{ .id = 1, .name = tile_ids.tknorm },
@@ -598,6 +626,7 @@ const minimal_with_poly_tiles = [_]TileDescriptor{
     .{ .id = 3, .name = tile_ids.tkpoly },
     .{ .id = 4, .name = tile_ids.tkaudt },
     .{ .id = 5, .name = tile_ids.metric },
+    .{ .id = 6, .name = tile_ids.tkport },
 };
 const minimal_with_poly_channels = [_]Channel{
     .{
@@ -606,7 +635,7 @@ const minimal_with_poly_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 1,
@@ -614,7 +643,7 @@ const minimal_with_poly_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 2,
@@ -622,7 +651,7 @@ const minimal_with_poly_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
     .{
         .src_idx = 3,
@@ -630,14 +659,16 @@ const minimal_with_poly_channels = [_]Channel{
         .depth = 64,
         .mtu = event_link_mtu,
         .reliability = .reliable,
-        .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
     },
-    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
-    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("tkpay0") catch unreachable },
-    ingestInput("tkpay0"),
+    .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    .{ .src_idx = 3, .dst_idx = 6, .depth = port_link_depth, .mtu = port_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    .{ .src_idx = 6, .dst_idx = 3, .depth = port_link_depth, .mtu = port_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    ingestInput("wkinvest"),
 };
 
-/// Minimal 6-tile topology (tkings → tknorm → tkdedu → tkpoly → tkaudt + metric observer).
+/// Minimal 7-tile topology (tkings → tknorm → tkdedu → tkpoly → tkaudt, tkpoly ↔ tkport + metric observer).
 pub fn minimalWithPolyProcess() Topology {
     return .{
         .tiles = &minimal_with_poly_tiles,
@@ -647,19 +678,20 @@ pub fn minimalWithPolyProcess() Topology {
 
 // ── Tests ──
 
-test "paymentPipelineProcess has the payment spine, its observers and tkgate" {
-    const topo = paymentPipelineProcess();
-    try std.testing.expectEqual(@as(usize, 9), topo.tiles.len);
+test "eventSpineProcess has the order-intent spine, tkport, its observers and tkgate" {
+    const topo = eventSpineProcess();
+    try std.testing.expectEqual(@as(usize, 10), topo.tiles.len);
+    try std.testing.expectEqualStrings(tile_ids.tkport.slice(), topo.tiles[event_spine_port_idx].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkings.slice(), topo.tiles[0].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkaudt.slice(), topo.tiles[4].name.slice());
-    try std.testing.expectEqualStrings(tile_ids.tkgate.slice(), topo.tiles[payment_api_idx].name.slice());
+    try std.testing.expectEqualStrings(tile_ids.tkgate.slice(), topo.tiles[event_spine_api_idx].name.slice());
     try topo.validate();
 }
 
 test "investmentWorkflow is runnable: spine links are reliable shared-memory links in one workspace" {
     const topo = investmentWorkflow();
     for (topo.channels) |ch| {
-        try std.testing.expectEqualStrings("tkinv0", ch.workspace_name.slice());
+        try std.testing.expectEqualStrings("wkinvest", ch.workspace_name.slice());
         // Pipeline links are reliable; diagnostic links are lossy.
         try std.testing.expect(ch.reliability == .reliable or ch.reliability == .lossy);
     }
@@ -696,11 +728,11 @@ test "investmentWorkflow wires tkrepl only as the replay side-channel: capsule f
     }
     try std.testing.expectEqual(@as(usize, 1), into);
     try std.testing.expectEqual(@as(usize, 1), out_of);
-    try std.testing.expectEqual(@as(usize, 33), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 36), topo.channels.len);
 }
 
-test "paymentPipelineProcess keeps tkrepl unlinked: no tkcase, no capsule to replay" {
-    const topo = paymentPipelineProcess();
+test "eventSpineProcess keeps tkrepl unlinked: no tkcase, no capsule to replay" {
+    const topo = eventSpineProcess();
     const repl: u32 = 5;
     try std.testing.expect(topo.tiles[repl].name.eql(tile_ids.tkrepl));
     for (topo.channels) |ch| try std.testing.expect(ch.src_idx != repl and ch.dst_idx != repl);
@@ -709,39 +741,48 @@ test "paymentPipelineProcess keeps tkrepl unlinked: no tkcase, no capsule to rep
 test "investmentWorkflow includes tkmodl tktool tkadpt and passes validation" {
     const topo = investmentWorkflow();
     try topo.validate();
-    try std.testing.expectEqual(@as(usize, 15), topo.tiles.len);
+    try std.testing.expectEqual(@as(usize, 16), topo.tiles.len);
+    try std.testing.expectEqualStrings(tile_ids.tkport.slice(), topo.tiles[investment_port_idx].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkmodl.slice(), topo.tiles[8].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tktool.slice(), topo.tiles[9].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkadpt.slice(), topo.tiles[10].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkrepl.slice(), topo.tiles[11].name.slice());
 }
 
-test "paymentPipelineProcess has 9 tiles, 4 reliable pipeline channels, 6 lossy diagnostic channels and tkgate's two links, and passes validation" {
-    const topo = paymentPipelineProcess();
+test "eventSpineProcess has 10 tiles, 10 reliable channels, 7 lossy diagnostic channels, and passes validation" {
+    const topo = eventSpineProcess();
     try topo.validate();
-    try std.testing.expectEqual(@as(usize, 9), topo.tiles.len);
-    try std.testing.expectEqual(@as(usize, 6 + 6 + 2), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 10), topo.tiles.len);
+    try std.testing.expectEqual(@as(usize, 8 + 7 + 2), topo.channels.len);
     for (topo.channels, 0..) |ch, i| {
-        try std.testing.expectEqualStrings("tkpay0", ch.workspace_name.slice());
-        // The pipeline and tkgate's links are reliable; the diagnostic links never are.
-        // Reliable: spine channels 0-3, tkgate's pipeline link at 9 and its
-        // input at 11. Lossy: diag fan-in at 4-8 and tkgate's diag link at 10.
-        const expected: rt.link.LinkReliability = if (i < 6 or i == 11 or i == 13) .reliable else .lossy;
+        try std.testing.expectEqualStrings("wkinvest", ch.workspace_name.slice());
+        // The pipeline, tkport's and tkgate's links are reliable; the
+        // diagnostic links never are. Reliable: spine/audit channels 0-5, the
+        // tkpoly <-> tkport pair at 6-7, tkgate's output at 13 and its input at
+        // 15. Lossy: diag fan-in at 8-12, tkgate's at 14 and tkport's at 16.
+        const expected: rt.link.LinkReliability = if (i < 8 or i == 13 or i == 15) .reliable else .lossy;
         try std.testing.expectEqual(expected, ch.reliability);
     }
+    // tkpoly's query is its last pipeline output; tkport's reply returns.
+    try std.testing.expectEqual(@as(u32, 3), topo.channels[6].src_idx);
+    try std.testing.expectEqual(event_spine_port_idx, topo.channels[6].dst_idx);
+    try std.testing.expectEqual(event_spine_port_idx, topo.channels[7].src_idx);
+    try std.testing.expectEqual(@as(u32, 3), topo.channels[7].dst_idx);
+    try std.testing.expect(topo.channels[6].mtu >= @sizeOf(audit_mod.TkPortQueryMsg));
+    try std.testing.expect(topo.channels[7].mtu >= @sizeOf(audit_mod.TkPortExposureMsg));
 }
 
-test "paymentPipelineProcess fans one diagnostic link per pipeline tile in to tkdiag, after the pipeline links" {
-    const topo = paymentPipelineProcess();
+test "eventSpineProcess fans one diagnostic link per pipeline tile in to tkdiag, after the pipeline links" {
+    const topo = eventSpineProcess();
     const diag: u32 = 7;
     try std.testing.expect(topo.tiles[diag].name.eql(tile_ids.tkdiag));
     // Producers in topology order: tkings(0), tknorm(1), tkdedu(2), tkpoly(3),
-    // tkaudt(4) at channels 4..8, tkgate(8) at channel 10 (after its pipeline
-    // output at channel 9).
-    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 8 };
-    const p_names = [_]*const rt.tile.TileId{ &tile_ids.tkings, &tile_ids.tknorm, &tile_ids.tkdedu, &tile_ids.tkpoly, &tile_ids.tkaudt, &tile_ids.tkgate };
+    // tkaudt(4) at channels 8..12, tkgate(8) at channel 14 (after its output
+    // at channel 13), tkport(9) at channel 16 (after its reply at 7).
+    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 8, 9 };
+    const p_names = [_]*const rt.tile.TileId{ &tile_ids.tkings, &tile_ids.tknorm, &tile_ids.tkdedu, &tile_ids.tkpoly, &tile_ids.tkaudt, &tile_ids.tkgate, &tile_ids.tkport };
     for (p_indices, 0..) |src, i| {
-        const ch = topo.channels[6 + if (i == 5) 6 else i];
+        const ch = topo.channels[if (i == 5) 14 else if (i == 6) 16 else 8 + i];
         try std.testing.expectEqual(src, ch.src_idx);
         try std.testing.expect(topo.tiles[ch.src_idx].name.eql(p_names[i].*));
         try std.testing.expectEqual(diag, ch.dst_idx);
@@ -752,7 +793,7 @@ test "paymentPipelineProcess fans one diagnostic link per pipeline tile in to tk
     // Nothing else goes to or from tkdiag.
     for (topo.channels) |ch| {
         try std.testing.expect(ch.src_idx != diag);
-        if (ch.dst_idx == diag) try std.testing.expect(ch.src_idx <= 8);
+        if (ch.dst_idx == diag) try std.testing.expect(ch.src_idx <= 9);
     }
 }
 
@@ -760,9 +801,9 @@ test "the diagnostic link MTU is the diagnostic fragment size" {
     try std.testing.expectEqual(@as(u32, @sizeOf(audit_mod.diag_fragment_t)), diag_link_mtu);
 }
 
-test "only the payment process and investment workflows carry diagnostic links" {
+test "only the event spine and investment workflows carry diagnostic links" {
     // The minimal topologies keep their pipeline-only shape: the diag links are specified for the
-    // payment-process and investment-process topologies.
+    // event-spine and investment-process topologies.
     const others = [_]Topology{ minimalProcess(), minimalWithApiProcess(), minimalWithNormProcess(), minimalWithDeduProcess(), minimalWithPolyProcess() };
     for (others) |topo| {
         for (topo.tiles, 0..) |t, i| {
@@ -777,16 +818,16 @@ test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
     const diag: u32 = 13;
     try std.testing.expect(topo.tiles[diag].name.eql(tile_ids.tkdiag));
     // Producers in topology order: tkings(0), tknorm(1), tkdedu(2), tkcase(3),
-    // tkpoly(4), tkaudt(5), tkdisp(6), tkagnt(7), tkmodl(8) at channels 19..27,
-    // tkgate(14) at channel 29 (after apiOutput at 28).
-    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 14 };
+    // tkpoly(4), tkaudt(5), tkdisp(6), tkagnt(7), tkmodl(8) at channels 23..31,
+    // tkgate(14) at channel 33 (after apiOutput at 32), tkport(15) at 35.
+    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15 };
     const p_names = [_]*const rt.tile.TileId{
         &tile_ids.tkings, &tile_ids.tknorm, &tile_ids.tkdedu, &tile_ids.tkcase,
         &tile_ids.tkpoly, &tile_ids.tkaudt, &tile_ids.tkdisp, &tile_ids.tkagnt,
-        &tile_ids.tkmodl, &tile_ids.tkgate,
+        &tile_ids.tkmodl, &tile_ids.tkgate, &tile_ids.tkport,
     };
     for (p_indices, 0..) |src, i| {
-        const ch_idx: usize = if (i == 9) 31 else 21 + i;
+        const ch_idx: usize = if (i == 9) 33 else if (i == 10) 35 else 23 + i;
         const ch = topo.channels[ch_idx];
         try std.testing.expectEqual(src, ch.src_idx);
         try std.testing.expect(topo.tiles[ch.src_idx].name.eql(p_names[i].*));
@@ -804,16 +845,16 @@ test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
     }
 }
 
-test "agentProcess has N+10 tiles and 3N+14 channels and passes validation for every supported N" {
+test "agentProcess has N+11 tiles and 3N+16 channels and passes validation for every supported N" {
     inline for (.{ 1, 2, 3, 5, 11 }) |n| {
         const topo = agentProcess(n);
         try topo.validate();
-        try std.testing.expectEqual(@as(usize, n + 10), topo.tiles.len);
-        try std.testing.expectEqual(@as(usize, 3 * n + 14), topo.channels.len);
+        try std.testing.expectEqual(@as(usize, n + 11), topo.tiles.len);
+        try std.testing.expectEqual(@as(usize, 3 * n + 16), topo.channels.len);
     }
-    // The 11-model maximum: 21 tiles, 45 channels.
-    try std.testing.expectEqual(@as(usize, 21), agentProcess(11).tiles.len);
-    try std.testing.expectEqual(@as(usize, 47), agentProcess(11).channels.len);
+    // The 11-model maximum: 22 tiles, 49 channels.
+    try std.testing.expectEqual(@as(usize, 22), agentProcess(11).tiles.len);
+    try std.testing.expectEqual(@as(usize, 49), agentProcess(11).channels.len);
 }
 
 /// tkcase's outputs in channel order: tkpoly, tkaudt, then (where the
@@ -856,6 +897,7 @@ test "agentProcess routes every event through the spine and agent requests only 
     for (names, 0..) |name, i| try std.testing.expect(topo.tiles[i].name.eql(name));
     try std.testing.expect(topo.tiles[G.idx_metric].name.eql(tile_ids.metric));
     try std.testing.expect(topo.tiles[G.idx_api].name.eql(tile_ids.tkgate));
+    try std.testing.expect(topo.tiles[G.idx_port].name.eql(tile_ids.tkport));
 
     // No link from tkings goes anywhere but tknorm, and tkagnt's only request
     // input is tkdisp's.
@@ -920,17 +962,46 @@ test "agentProcess links are reliable shared-memory links sized for their record
     try std.testing.expect(topo.channels[6].mtu >= @sizeOf(audit_mod.TkAgentRequestMsg));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_MP_LINK_MTU), topo.channels[7].mtu);
     try std.testing.expect(topo.channels[8].mtu >= @sizeOf(audit_mod.ModelAuditMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 7].mtu >= @sizeOf(audit_mod.TkAgentAuditMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 6].mtu >= @sizeOf(audit_mod.TkAgentResultMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 5].mtu >= @sizeOf(audit_mod.TkCaseAuditMsg));
-    try std.testing.expect(topo.channels[topo.channels.len - 4].mtu >= @sizeOf(audit_mod.TkEvent));
-    try std.testing.expect(topo.channels[topo.channels.len - 3].mtu >= @sizeOf(audit_mod.TkEvent));
+    try std.testing.expect(topo.channels[topo.channels.len - 9].mtu >= @sizeOf(audit_mod.TkAgentAuditMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 8].mtu >= @sizeOf(audit_mod.TkAgentResultMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 7].mtu >= @sizeOf(audit_mod.TkCaseAuditMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 6].mtu >= @sizeOf(audit_mod.TkEvent));
+    try std.testing.expect(topo.channels[topo.channels.len - 5].mtu >= @sizeOf(audit_mod.TkEvent));
+    try std.testing.expect(topo.channels[topo.channels.len - 4].mtu >= @sizeOf(audit_mod.TkPortQueryMsg));
+    try std.testing.expect(topo.channels[topo.channels.len - 3].mtu >= @sizeOf(audit_mod.TkPortExposureMsg));
     try std.testing.expect(topo.channels[topo.channels.len - 2].mtu >= @sizeOf(audit_mod.TkEvent));
     try std.testing.expect(topo.channels[topo.channels.len - 1].mtu >= @sizeOf(audit_mod.TkEvent));
 }
 
+test "every topology with tkpoly has tkport, linked both ways, tkpoly's query last among its pipeline outputs" {
+    const with_poly = [_]Topology{ eventSpineProcess(), investmentWorkflow(), agentProcess(1), agentProcess(4), minimalWithPolyProcess() };
+    for (with_poly) |topo| {
+        var poly: ?u32 = null;
+        var port: ?u32 = null;
+        for (topo.tiles, 0..) |t, i| {
+            if (t.name.eql(tile_ids.tkpoly)) poly = @intCast(i);
+            if (t.name.eql(tile_ids.tkport)) port = @intCast(i);
+        }
+        try std.testing.expect(poly != null and port != null);
+        var query: usize = 0;
+        var reply: usize = 0;
+        var last_poly_out: ?u32 = null;
+        for (topo.channels) |ch| {
+            if (ch.src_idx == poly.? and !topo.tiles[ch.dst_idx].name.eql(tile_ids.tkdiag)) last_poly_out = ch.dst_idx;
+            if (ch.src_idx == poly.? and ch.dst_idx == port.?) query += 1;
+            if (ch.src_idx == port.? and ch.dst_idx == poly.?) reply += 1;
+            const to_diag = topo.tiles[ch.dst_idx].name.eql(tile_ids.tkdiag);
+            if ((ch.src_idx == port.? or ch.dst_idx == port.?) and !to_diag) try std.testing.expectEqual(rt.link.LinkReliability.reliable, ch.reliability);
+        }
+        try std.testing.expectEqual(@as(usize, 1), query);
+        try std.testing.expectEqual(@as(usize, 1), reply);
+        try std.testing.expectEqual(port.?, last_poly_out.?);
+        try topo.validate();
+    }
+}
+
 test "every product topology feeds tkgate from outside the tile graph, and tkgate alone feeds tkings" {
-    const product = [_]Topology{ paymentPipelineProcess(), minimalWithApiProcess(), investmentWorkflow(), agentProcess(1) };
+    const product = [_]Topology{ eventSpineProcess(), minimalWithApiProcess(), investmentWorkflow(), agentProcess(1) };
     for (product) |topo| {
         var external: usize = 0;
         var into_ings: usize = 0;

@@ -33,7 +33,7 @@ pub const CounterField = enum {
     /// tkpoly: policy update events applied, and denied (by role or state).
     policy_updates_applied,
     policy_updates_denied,
-    /// tkpoly gauges: the payment policy it holds. The version increments on
+    /// tkpoly gauges: the trading policy it holds. The version increments on
     /// each applied change, for any currency. policy_limit_cents has one entry
     /// per currency (its `lane` is the currency index) and is 0 while that
     /// currency has no policy.
@@ -65,6 +65,11 @@ pub const CounterField = enum {
     /// field per tile so the two placeholders are never summed together.
     tool_consumed,
     adapter_consumed,
+    /// tkport: exposure replies published, those answered not held, and
+    /// malformed queries or inconsistent portfolio answers.
+    port_answered,
+    port_unknown,
+    port_rejected,
     // Index 2 on the metric tile's CNC app-region holds boot_ts
     // written by tk_metric_run after CNC join. Supervisor reads it via
     // metric_boot_timestamp to verify unprivileged_init ran.
@@ -136,14 +141,15 @@ pub const Cardinality = enum {
     /// in_cnt / out_cnt as written.
     fixed,
     /// tkaudt: one model-audit link per tkmodl plus one agent-audit link per
-    /// tkagnt, one idle link per tktool and tkadpt, the payment chain's link
+    /// tkagnt, one idle link per tktool and tkadpt, the event spine's link
     /// from each tkpoly, the case-audit link from each tkcase, and the
     /// replay-result link from tkrepl when it has a capsule to replay
-    /// (`replayLinks`); with no tkmodl, `in_cnt` (the payment-pipeline chain
+    /// (`replayLinks`); with no tkmodl, `in_cnt` (the event spine's
     /// end).
     audit_fan_in,
     /// tknorm/tkdedu carry a direct rejection link to tkaudt when another
-    /// spine tile consumes their accepted events; tkpoly may also feed tkdisp.
+    /// spine tile consumes their accepted events; tkpoly feeds tkaudt and
+    /// tkport, and tkdisp where the topology has it.
     spine_fan,
     /// tkcase: `in_cnt` inputs; `out_cnt` outputs plus the capsule link to
     /// each tkrepl.
@@ -211,10 +217,13 @@ pub const entries = [_]TileEntry{
         .diag = .producer,
         .event_gated = true,
     },
+    // tkpoly: the event input and tkport's exposure replies in; tkaudt, an
+    // optional tkdisp and tkport's queries out. It does not start without
+    // tkport (D9 of plans/payment-rehall-plan.md).
     .{
         .id = tile_ids.tkpoly,
         .counters = tkpoly_counters,
-        .in_cnt = 1,
+        .in_cnt = 2,
         .out_cnt = 1,
         .cardinality = .spine_fan,
         .diag = .producer,
@@ -355,6 +364,20 @@ pub const entries = [_]TileEntry{
         .diag = .producer,
         .event_gated = true,
     },
+    // tkport: the portfolio tile (tk_port_stem.c). One query input from
+    // tkpoly, one exposure reply output to tkpoly. Stops on tkpoly's run-end.
+    .{
+        .id = tile_ids.tkport,
+        .counters = &.{
+            .{ .idx = slot.TK_CNC_TKPORT_ANSWERED, .field = .port_answered },
+            .{ .idx = slot.TK_CNC_TKPORT_UNKNOWN, .field = .port_unknown },
+            .{ .idx = slot.TK_CNC_TKPORT_REJECTED, .field = .port_rejected },
+        },
+        .in_cnt = 1,
+        .out_cnt = 1,
+        .diag = .producer,
+        .event_gated = true,
+    },
 };
 
 pub fn findById(tile_id: rt.tile.TileId) ?*const TileEntry {
@@ -409,7 +432,8 @@ pub fn expectedOutCnt(entry: *const TileEntry, topo: rt.topology.Topology) usize
         else if (entry.id.eql(tile_ids.tkdedu))
             1 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkcase) > 0 or countTilesNamed(topo, tile_ids.tkpoly) > 0))
         else
-            1 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkdisp) > 0)),
+            // tkpoly: tkaudt, tkport, and tkdisp where the topology has it.
+            2 + @as(usize, @intFromBool(countTilesNamed(topo, tile_ids.tkdisp) > 0)),
         .agent_fan => countTilesNamed(topo, tile_ids.tkmodl) + 2 + countTilesNamed(topo, tile_ids.tktool),
         .case_fan => entry.out_cnt + countTilesNamed(topo, tile_ids.tkrepl),
         .replay => replayLinks(topo),

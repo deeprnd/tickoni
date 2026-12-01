@@ -17,18 +17,18 @@ const usage =
     \\
     \\Commands:
     \\  start-process <run-dir> --manifest <path>
-    \\                           Run the payment pipeline, one OS process per
+    \\                           Run the synthetic-order event spine, one OS process per
     \\                           tile over Tango shared memory, under the
     \\                           deployment manifest at <path> (required)
-    \\  status                   Print the payment pipeline's tiles and links
+    \\  status                   Print the event spine's tiles and links
     \\  doctor [--json]          Run environment checks
     \\  --version                Print version information
     \\
 ;
 
 /// The topology `start-process` runs and `status` prints.
-fn paymentTopology() rt.topology.Topology {
-    return topologies.paymentPipelineProcess();
+fn eventSpineTopology() rt.topology.Topology {
+    return topologies.eventSpineProcess();
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -78,9 +78,9 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(1);
         };
         const manifest = try loadManifest(init, cmd_args[1..]);
-        try cmdStartProcess(init, paymentTopology(), run_dir, manifest, verbose);
+        try cmdStartProcess(init, eventSpineTopology(), run_dir, manifest, verbose);
     } else if (std.mem.eql(u8, cmd, "status")) {
-        try cmdStatus(init.io, paymentTopology());
+        try cmdStatus(init.io, eventSpineTopology());
     } else if (std.mem.eql(u8, cmd, "doctor")) {
         try cmdDoctor(init, doctorFormat(cmd_args));
     } else {
@@ -241,7 +241,7 @@ fn writeCounterDeltas(w: *std.Io.Writer, tile_name: []const u8, before: *const S
     if (wrote_any) try w.writeAll("\n");
 }
 
-/// The run's spine totals and the payment policy tkpoly holds (set only by
+/// The run's spine totals and the trading policy tkpoly holds (set only by
 /// policy update events from the terminal; none until one is created): one
 /// limit per currency, 0 where that currency has none.
 fn writeRunTotals(io: std.Io, metrics: Supervisor.ProcessMetricSnapshot) !void {
@@ -307,8 +307,8 @@ test "doctor reads --json from the arguments after the command" {
 }
 
 test "status prints the topology start-process runs, each tile by name and instance" {
-    const topo = paymentTopology();
-    try std.testing.expectEqual(topologies.paymentPipelineProcess().channels.len, topo.channels.len);
+    const topo = eventSpineTopology();
+    try std.testing.expectEqual(topologies.eventSpineProcess().channels.len, topo.channels.len);
     var buf: [64]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
     try writeStatusLine(&w, 3, topo.tiles[3]);
