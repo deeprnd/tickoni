@@ -3,6 +3,7 @@
 #include "../../../util/fd_util.h"
 #include "../../../util/net/fd_ip4.h"
 #include "../topo_run/tk_tiles.h"
+#include <string.h>
 #include "../topo_run/tk_metric_tile.h"
 #include "../topo_run/tk_audit_stem.h"
 #include "../topo_run/tk_norm_stem.h"
@@ -23,6 +24,10 @@ static void
 tk_tile_configure_tickoni( fd_topo_tile_t * tile, tk_tile_config_t const * config ) {
   tile->tickoni.event_count = config->event_count;
   tile->tickoni.case_seed   = config->case_seed;
+  tile->tickoni.environment = config->environment;
+  memcpy( tile->tickoni.release_version, config->release_version, sizeof(tile->tickoni.release_version) );
+  memcpy( tile->tickoni.release_commit,  config->release_commit,  sizeof(tile->tickoni.release_commit)  );
+  memcpy( tile->tickoni.manifest_id,     config->manifest_id,     sizeof(tile->tickoni.manifest_id)     );
 }
 
 /* The metric tile is Firedancer's (fd_metric_tile.c) and takes its own

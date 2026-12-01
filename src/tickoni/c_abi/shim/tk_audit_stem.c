@@ -229,6 +229,13 @@ typedef struct {
     /* Optional diagnostic link to tkdiag (stem_diag.h).  tkaudt is a sink: it
        has no pipeline output, so this is its only output link. */
     stk_diag_out_t diag;
+
+    /* The run's identity (doc/knowledge/version-identity.md, section 3), from
+       the tile's configuration: every record's header carries it, and the
+       record hash covers it. */
+    uint8_t release_version[64];
+    uint8_t release_commit[64];
+    uint8_t manifest_id[64];
 } tk_audit_ctx_t;
 
 #define TKAUDT_CTX_ALIGN alignof(tk_audit_ctx_t)
@@ -368,6 +375,12 @@ tk_audit_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
        configuration (tk_tile_configure, from TopologySpec), never the
        environment, which can differ between the supervisor and a child. */
     ctx->event_count = tile->tickoni.event_count;
+
+    /* The run's identity, copied once: the tile configuration is set before
+       the topology is finished and never changes. */
+    memcpy( ctx->release_version, tile->tickoni.release_version, sizeof(ctx->release_version) );
+    memcpy( ctx->release_commit,  tile->tickoni.release_commit,  sizeof(ctx->release_commit)  );
+    memcpy( ctx->manifest_id,     tile->tickoni.manifest_id,     sizeof(ctx->manifest_id)     );
 
     /* Point audit_records at the scratch block that follows the context.
        This is the same memory region reserved by scratch_footprint_tile. */
@@ -885,8 +898,12 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
     event->header.logical_actor_id = AUDIT_LOGICAL_ACTOR;
     event->header.timestamp_ns    = 0;
     memcpy( event->header.platform_tier, TK_AUDIT_HOST_PLATFORM, sizeof(TK_AUDIT_HOST_PLATFORM)-1UL );
-    /* version, isolation_tier (there are no isolation tiers), release_digest
-       and manifest_id stay zero from the memset above. */
+    /* The run's release, source commit and manifest id, on every record.
+       isolation_tier (there are no isolation tiers) stays zero from the
+       memset above. */
+    memcpy( event->header.version,        ctx->release_version, sizeof(event->header.version)        );
+    memcpy( event->header.release_digest, ctx->release_commit,  sizeof(event->header.release_digest) );
+    memcpy( event->header.manifest_id,    ctx->manifest_id,     sizeof(event->header.manifest_id)    );
 
     ctx->stage_role      = role;
     ctx->stage_seq       = 0UL;

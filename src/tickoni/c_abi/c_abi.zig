@@ -24,6 +24,8 @@ pub const multipart = @import("multipart.zig");
 pub const tkaudit = @import("c_abi_audit");
 /// The shared currency enum (schema/currency/currency.zig).
 pub const currency = @import("currency");
+/// The deployment environment enum (shim/tk_environment.h).
+pub const environment = @import("environment.zig");
 pub const tknorm = @import("tknorm.zig");
 pub const tkgate = @import("tkgate.zig");
 pub const tkings = @import("tkings.zig");

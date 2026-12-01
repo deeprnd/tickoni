@@ -692,6 +692,14 @@ struct fd_topo_tile {
     struct {
       ulong event_count; /* events the run admits; 0 = no event-count gate */
       ulong case_seed;   /* tkcase case-id seed; 0 = seed from the tick counter */
+      /* The run's identity (doc/knowledge/version-identity.md, section 3):
+         the deployment environment (TK_ENVIRONMENT_*), and the release
+         version, source commit and manifest id, each NUL-padded to the width
+         of the audit header field tkaudt copies it into. */
+      uchar environment;
+      uchar release_version[ 64 ];
+      uchar release_commit [ 64 ];
+      uchar manifest_id    [ 64 ];
     } tickoni;
   };
 };

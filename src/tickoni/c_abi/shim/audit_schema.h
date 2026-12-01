@@ -110,11 +110,11 @@ typedef struct {
     uint64_t  timestamp_ns;     /* 112 - nanosecond timestamp */
     uint64_t  prev_hash;        /* 120 - hash chain link */
     uint64_t  record_hash;      /* 128 - hash of this record */
-    uint8_t   version[64];      /* 136 - semver string, null-terminated */
+    uint8_t   version[64];      /* 136 - release version (SemVer), NUL-padded; hashed */
     uint8_t   platform_tier[64]; /* 200 - host platform, e.g. "linux-x86_64"; not hashed */
     uint8_t   isolation_tier[64]; /* 264 - empty (no isolation tiers); not hashed */
-    uint8_t   release_digest[64]; /* 328 - git SHA or build digest */
-    uint8_t   manifest_id[64];    /* 392 - which manifest was loaded */
+    uint8_t   release_digest[64]; /* 328 - full source commit, hex, NUL-padded; hashed */
+    uint8_t   manifest_id[64];    /* 392 - deployment manifest SHA-256, 64 hex; hashed */
 } AuditHeader;                  /* 400 */
 
 /* ─── PolicyDecisionPayload (matches Zig audit.PolicyDecisionPayload) ─── */
@@ -491,5 +491,6 @@ _Static_assert( offsetof(AuditHeader, capability_envelope_id)==112UL, "AuditHead
 #include "tk_cnc_app.h"
 #include "tk_diag_fragment.h"
 #include "tkrepl_frag.h"
+#include "tk_environment.h"
 
 #endif /* __AUDIT_SCHEMA_H__ */

@@ -22,6 +22,10 @@ typedef struct {
   ulong  event_count;
   ulong  case_seed;
   ushort metric_port;
+  uchar  environment;          /* TK_ENVIRONMENT_* */
+  uchar  release_version[ 64 ];
+  uchar  release_commit [ 64 ];
+  uchar  manifest_id    [ 64 ];
 } tk_tile_config_t;
 
 typedef struct {

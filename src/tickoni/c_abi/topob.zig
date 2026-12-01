@@ -308,6 +308,13 @@ pub const TileConfig = extern struct {
     event_count: u64,
     case_seed: u64,
     metric_port: u16,
+    /// TK_ENVIRONMENT_* (shim/tk_environment.h).
+    environment: u8,
+    /// The run identity (runtime/run_identity.zig), NUL-padded to the audit
+    /// header's field widths.
+    release_version: [64]u8,
+    release_commit: [64]u8,
+    manifest_id: [64]u8,
 };
 
 /// Configure tile `tile_idx` through its tile-table entry, before
