@@ -1,7 +1,7 @@
 # Plan: Event Spine, Order Intent, GICS Taxonomy, And Portfolio Tile
 
-**Status (2026-12-01): local work verified; plan open pending cross-platform
-CI.** The plan began as a narrow rename of the runnable payment-named
+**Status (2026-12-01): committed and verified on Linux x86_64; plan open
+pending cross-platform CI.** The plan began as a narrow rename of the runnable payment-named
 topology. User decisions widened it: the synthetic event is an investment
 order intent; orders carry a GICS classification; `tkpoly` enforces
 concentration limits through `tkport`; and workspaces are renamed. A later
@@ -11,7 +11,8 @@ unit, tile, process, domain, system, and performance lanes pass; the e2e target
 is currently a no-op. Cross-platform CI remains outstanding. See
 [Progress](#progress) and [Handoff: Outstanding Work](#handoff-outstanding-work).
 
-Nothing from this plan is committed. Original Part 1 plan text (narrow rename,
+The work is committed on `story/process-fn-removal` in twelve commits,
+`e94bc0b2b` through `be02d5f35`, and is not yet pushed. Original Part 1 plan text (narrow rename,
 stage-label inventory, risk register) is in this file's git history; the
 stage-label review it referenced is closed in
 [runtime-stage-cleanup-done.md](runtime-stage-cleanup-done.md).
@@ -234,11 +235,11 @@ so the integration lanes could not pass on phase 4 alone.
 | 4 | Order intent wire, `tknorm` validation and hash, trading envelope, policy-update fields, naming changes, harness. | Validation, hash parity, v3 and kind-1 rejection; unit and infra lanes. | Done; unit, tile, and process lanes pass. |
 | 5 | `tkport` tile and links; `tkpoly` query, concentration rule, audit fields. | Formula boundaries; process integration through `eventSpineProcess()` and `investmentWorkflow()`. | Done; unit, tile, process, domain, system, and perf lanes pass. |
 | 6 | Remove payment drift code and investment payment records; regenerate audit fixtures with `just gen-audit-fixtures` and review the diff. | Domain and replay lanes. | Done; audit schema 4, 12 records, no payment records; domain and replay checks pass. |
-| 7 | Docs and grep gates. | Format, lint, all local lanes; cross-platform CI. | Local work done: format, lint, CLI, all active local lanes, and stale-reference grep pass. Cross-platform CI outstanding. |
+| 7 | Docs and grep gates. | Format, lint, spell, all local lanes; cross-platform CI. | Local work done: format, lint, proto, YAML, spell, CLI, all active local lanes, and stale-reference grep pass. The spell gate first failed on `wkinvest` and `wkmetric`; both were added to `.cspell.json`. Cross-platform CI outstanding. |
 
-### What Is In The Working Tree
+### What Landed
 
-Nothing is committed. New files:
+Committed in `e94bc0b2b..be02d5f35`. New files:
 
 - `src/tickoni/c_abi/shim/tk_gics.h`: GICS sector and industry lists (one
   source of truth), validators, parent lookup, canonical ids.
@@ -336,7 +337,8 @@ ticker exposure, and sector exposure. The investment replay capsules use schema
 1. Run cross-platform CI for Windows and macOS, especially the new C overflow
    builtins. Do not infer cross-platform success from Linux x86_64 tests.
 
-Open follow-ups to record, not blockers:
+Open follow-ups, not blockers, recorded in the `tkport` row of
+[tile-delivery-status.md](../tile-delivery-status.md):
 
 - The `tkport` stub ignores open orders (for example `technology_heavy`'s
   pending NVDA buy); a real portfolio source decides whether committed
