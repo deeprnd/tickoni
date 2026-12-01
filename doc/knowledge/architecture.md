@@ -181,10 +181,13 @@ Privileged action executor
   disabled by default, approved mutations only
 ```
 
-## Phase 0 Runtime Spike
+## Synthetic Payment Runtime
 
-Current implementation status: the Zig supervisor runs the Phase 0 financial
-event spike in process mode:
+The Zig supervisor runs the synthetic payment topology in process mode. Its
+current runnable path is `tkgate -> tkings -> tknorm -> tkdedu -> tkpoly ->
+tkaudt`, with `metric` and `tkdiag` observing. `tkrepl` is present but unlinked
+in this topology. The following is the broader event-spine design, which also
+includes `tkcase` and replay wiring:
 
 ```text
 synthetic payment stream
@@ -201,23 +204,20 @@ metric -> runtime metrics
 tkdiag -> process and queue diagnostics
 ```
 
-The spike proves:
+The synthetic payment run exercises:
 
 - bounded channel depths
 - stable event hashes
 - append-only audit records
-- deterministic replay comparison
+- replay comparison in a separately wired case workflow
 - visible backpressure and queue health
 - audited malformed-event rejection
 - crash-only supervisor behavior
 - no Solana validator tiles in the Tickoni topology
 
-The current implementation uses heap-backed in-process bounded queues. The
-next runtime hardening step is to replace those spike rings with the selected
-shared-memory backing while keeping the same tile identities and link answers.
-
-That hardening step must use real Firedancer-style substrate, not just Zig
-workers named as tiles. Process mode is the same on Windows, macOS and Linux,
+The process topology uses Firedancer Tango shared-memory links. An older
+in-process test harness still uses heap-backed queues; it is not the process
+runtime. Process mode is the same on Windows, macOS and Linux,
 x86_64 and ARM64 (see [`platform-tiers.md`](platform-tiers.md)). In process
 mode:
 
@@ -480,7 +480,7 @@ link can answer:
 5. What happens on overrun, restart, and shutdown?
 6. Which metrics or logs expose unhealthy behavior?
 
-For the Phase 0 pipeline, the default ownership model is one producer per link
+For the synthetic payment topology, the ownership model is one producer per link
 and one owning tile for every mutable state object. Consumers read from bounded
 links and publish their own progress counters.
 
@@ -494,7 +494,7 @@ resistance, full Firedancer workspace fuzzing, cross-platform queue
 substitutes, and production throughput saturation are separate security,
 platform, fuzzing, or performance stories.
 
-### Phase 0 Tiles
+### Event-Spine Tiles
 
 || Runtime ID | Logical name | Responsibility |
 | --- | --- | --- |
@@ -511,7 +511,10 @@ platform, fuzzing, or performance stories.
 
 ### Link Shape
 
-Phase 0 links are implemented with this shape:
+The table below describes event-spine link roles. The runnable topology's
+actual links and their delivery status are recorded in
+[`tile-delivery-status.md`](../execution/tile-delivery-status.md); the replay
+link shown here is not connected in the synthetic payment topology.
 
 | Link | Producer | Consumer | Reliability | Payload |
 | --- | --- | --- | --- | --- |
@@ -566,17 +569,22 @@ is checked against:
 - action risk level
 - required approvals
 
-Phase 0 only needs enough policy machinery to prove allow, deny, and
-require-approval records. Full agent and tool policy arrives in Phase 2.
+The policy outcome schema includes `allow`, `deny`, `require_approval`,
+`escalate`, and `require_more_evidence`. The synthetic payment limit path
+currently decides only its applicable outcomes; the existence of the enum
+does not prove every finance-native capability is enforced. Required
+capability behavior is defined in
+[`capabilities.md`](../strategy/capabilities.md).
 
-Example:
+Illustrative decision record (the reason is the matched versioned rule, not
+a hardcoded exemption):
 
 ```yaml
 requested_action: create_case_candidate
 event_type: payment.failed
 environment: development
 decision: allow
-reason: phase0_non_mutating_runtime_event
+reason: <matched policy rule>
 policy_version: policy_2026_06_01
 ```
 
@@ -585,7 +593,7 @@ policy_version: policy_2026_06_01
 Tickoni's audit layer is a first-class system, not log text. `tkaudt` owns
 append-only ordering for material runtime events.
 
-Phase 0 audit records should include:
+Core event audit records should include:
 
 ```text
 audit_event_id
@@ -603,8 +611,9 @@ tile_id
 schema_version
 ```
 
-Later phases add case IDs, agent IDs, model IDs, prompt hashes, tool calls,
-approval IDs, downstream action IDs, signatures, and evidence references.
+Other record types add case IDs, agent IDs, model IDs, prompt hashes, tool
+calls, approval IDs, downstream action IDs, signatures, and evidence references
+as their owning workflows are implemented.
 
 Large payloads should be content-addressed instead of duplicated into every
 audit record.
@@ -712,7 +721,7 @@ and export inspection describe the same event chain.
 Replay is a deterministic comparison path. It is not allowed to invoke
 privileged external mutations.
 
-Phase 0 replay must answer:
+Replay comparison must answer:
 
 - Did normalized event hashes match?
 - Did deduplication decisions match?
@@ -723,13 +732,13 @@ Phase 0 replay must answer:
 Replay command concept:
 
 ```bash
-tickoni replay capsule phase0-payment-001
+tickoni replay capsule synthetic-payment-001
 ```
 
 Expected result shape:
 
 ```text
-Replay: phase0-payment-001
+Replay: synthetic-payment-001
 Event hashes: matched
 Dedup decisions: matched
 Policy decisions: matched

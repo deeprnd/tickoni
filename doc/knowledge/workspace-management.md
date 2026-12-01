@@ -68,7 +68,7 @@ Setting `max_page_size = FD_SHMEM_NORMAL_PAGE_SZ` (4096) before the upstream
 The supervisor creates workspaces via `wkspNewNamed()`:
 
 ```zig
-// supervisor.zig — Phase 0 workspace creation
+// supervisor.zig — payment-topology workspace creation
 const wkspIdx = try c_abi.wksp.wkspNewNamed(
     name,
     c_abi.wksp.shmem_normal_page_sz,  // 4096
@@ -98,7 +98,7 @@ already-attached normal-page workspace handle, bypassing
 
 ## The Three-Workspace Pattern
 
-Phase 0 uses three workspaces:
+The synthetic payment topology uses three workspaces:
 
 | # | Workspace name | Purpose | Backed by |
 |---|---|---|---|
@@ -417,7 +417,7 @@ to avoid coupling to `fdctl_tile_run()`. Each callback type has:
 | **dcache** | `fd_dcache_footprint(data_sz, app_sz)` | `fd_dcache_align()` | `fd_dcache_new(laddr, data_sz, app_sz)` |
 | **fseq** | `fd_fseq_footprint()` | `fd_fseq_align()` | `fd_fseq_new(laddr, ULONG_MAX)` |
 | **metrics** | `FD_METRICS_FOOTPRINT(in_cnt)` | `FD_METRICS_ALIGN` | `fd_metrics_new(laddr, in_cnt)` |
-| **tile** | 1UL (or custom scratch) | 1UL | NULL (no scratch for Phase 0) |
+| **tile** | 1UL (or custom scratch) | 1UL | NULL (no scratch for the payment topology) |
 | **cnc** | `fd_cnc_footprint(64)` | `fd_cnc_align()` | `fd_cnc_new(laddr, 64, cnc_type, ts)` |
 
 The "tile" callback returns 1UL (minimum footprint, required by NUMA assignment)
@@ -502,7 +502,7 @@ buffer) and hosts the HTTP server state. The `metric_tile_obj_id` field in
 | Object callbacks | `src/app/shared/fd_obj_callbacks.c` | `shim/topob.c` (6-entry array, no fdctl coupling) |
 | Tile launch | `fd_topo_run_tile()` | Supervisor spawns one child process per tile; `tile_main.zig` dispatches the stem descriptor through `c_abi.topo_run.runTileSimple()` inside that child |
 | Workspace backing | hugetlbfs (root, Linux-only) | normal pages (4 KiB, cross-platform) |
-| Workspace count | ~35+ (validator-dependent) | 3 (Phase 0) |
+| Workspace count | ~35+ (validator-dependent) | 3 (synthetic payment topology) |
 
 ## Testing Expectations
 
@@ -524,7 +524,7 @@ Process-mode workspace validation should include:
 | `src/tickoni/c_abi/wksp.zig` | Zig wrappers for `wkspNewNamed`, `wkspAttach`, `wkspAlloc`, `wkspLaddr`, `wkspGaddr` |
 | `src/tickoni/c_abi/topo.zig` | Zig wrappers for topology workspace ops: `topoWkspSetPtr`, `topoWkspFootprint`, `topoJoinWorkspaces` |
 | `src/tickoni/c_abi/shim/topob.c` | C shims for topology builder, callbacks, workspace injection |
-| `src/app/tickoni/supervisor.zig` | Phase 0 supervisor — explicit `wkspNewNamed()` calls, readiness markers |
+| `src/app/tickoni/supervisor.zig` | Tickoni supervisor — explicit `wkspNewNamed()` calls, readiness markers |
 | `src/disco/topo/fd_topo_run.c` | Firedancer tile lifecycle — joins workspaces, fills tiles, registers metrics, and invokes the run callback inside an already-spawned child process (on every supported platform; see [platform-tiers.md](platform-tiers.md)) |
 | `src/app/firedancer/topology.c` | Firedancer workspace declarations (`metric`, `metric_in`, ~30 others) |
 | `src/disco/metrics/fd_metric_tile.c` | Metric tile — observer in `metric` wksp, reads from `metric_in` |

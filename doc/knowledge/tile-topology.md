@@ -358,7 +358,7 @@ creates them. But in **process mode**, `LaunchSpec` currently has only one
 
 - A tile with multiple inputs or outputs cannot be launched in process mode
 - The supervisor silently truncates multi-link topologies (last-match-wins)
-- This is latent because the Phase 0 payment topology is a linear chain
+- This is latent because the synthetic payment topology is a linear chain
 
 **Decision:** process mode must fail closed when the `LaunchSpec` cannot
 represent the tile's link cardinality from the topology. Explicit validation

@@ -238,7 +238,7 @@ between iterations.
 
 ### Tickoni Application
 
-Tickoni Phase 0 tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`, `tkaudt`,
+Tickoni payment-topology tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`, `tkaudt`,
 `metric`, `tkdiag`) run in distinct child processes. Each child enters
 `fd_topo_run_tile`; ordinary pipeline tiles use Tickoni-owned callbacks, while
 `tkaudt` and `metric` enter their own tile-specific stem specializations. All
@@ -1076,8 +1076,9 @@ object with a state machine: `SWITCH_PENDING` → tile reads new bytes →
 `COMPLETED` or `FAILED`. While Solana uses these for validator identity/authority
 key rotation, the mechanism is generic and can be repurposed for Tickoni:
 GCP/GCS OAuth tokens, AWS credential rotation, LLM provider API keys, or
-adapter secrets stored in `bytes[64]`. For Phase 0 tiles that need no runtime
-auth rotation, pass `0` and no keyswitch object is allocated.
+adapter secrets stored in `bytes[64]`. The current topology passes `0` for
+validator keyswitch flags; credential rotation for model and adapter tiles
+requires its own approved design.
 
 ### Interface Symmetry Between Harnesses
 
