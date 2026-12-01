@@ -18,6 +18,8 @@ extern fn tkagnt_tile_scratch_align() usize;
 extern fn tkagnt_set_hooks(hooks: ?*const Hooks) c_int;
 extern fn tkagnt_set_route(tier: u8, kind_id: u8) c_int;
 extern fn tkagnt_set_prompt(hash: u64, bytes: ?[*]const u8, len: usize) c_int;
+extern fn tkagnt_set_tier(tier: u8) c_int;
+extern fn tkagnt_current_tier(scratch: ?*anyopaque) usize;
 extern fn tkagnt_admitted(scratch: ?*anyopaque) usize;
 extern fn tkagnt_terminal_done(scratch: ?*anyopaque) usize;
 extern fn tkagnt_dispatched(scratch: ?*anyopaque) usize;
@@ -32,6 +34,9 @@ extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, even
 pub const wire_version: u16 = audit_mod.TK_AGENT_WIRE_VERSION;
 /// TkAgentRequestMsg.request_type of a chat request.
 pub const request_chat: u8 = audit_mod.TK_AGENT_REQ_CHAT;
+/// TkAgentRequestMsg.request_type of a tier update (tkdisp, for an allowed
+/// agent tier update event): no model call.
+pub const request_tier_update: u8 = audit_mod.TK_AGENT_REQ_TIER_UPDATE;
 
 /// A prompt by reference (tk_agent_wire.h) and the prompt table's bounds.
 pub const PromptRef = audit_mod.TkPromptRef;
@@ -101,6 +106,22 @@ pub fn setRoute(tier: u8, kind_id: u8) ConfigError!void {
         3 => error.DuplicateKind,
         else => error.Unknown,
     };
+}
+
+pub const TierError = error{NotAChatTier};
+
+/// Installs the tier this process's tkagnt serves chat requests at when it
+/// starts. Only a chat tier: the embedding tier serves embedding requests
+/// alone. The tile refuses to start without one, or with one no tkmodl
+/// instance serves.
+pub fn setTier(tier: u8) TierError!void {
+    if (tkagnt_set_tier(tier) != 0) return error.NotAChatTier;
+}
+
+/// The tier chat requests are served at now: the starting tier until an
+/// applied agent tier update changes it.
+pub fn currentTier(scratch: ?*anyopaque) u8 {
+    return @intCast(tkagnt_current_tier(scratch));
 }
 
 pub const PromptError = error{ PromptBound, PromptHashMismatch, PromptTableFull, DuplicatePrompt, Unknown };
@@ -188,6 +209,17 @@ test "tkagnt route declarations are validated" {
     try setRoute(3, 5);
     try std.testing.expectError(error.DuplicateTier, setRoute(3, 6));
     try std.testing.expectError(error.DuplicateKind, setRoute(4, 5));
+}
+
+test "tkagnt starting tier is a chat tier" {
+    try std.testing.expectError(error.NotAChatTier, setTier(audit_mod.TK_AGENT_TIER_EMBEDDING));
+    try std.testing.expectError(error.NotAChatTier, setTier(audit_mod.TK_AGENT_TIER_COUNT));
+    try std.testing.expectError(error.NotAChatTier, setTier(audit_mod.TK_AGENT_TIER_NONE));
+    var tier: u8 = 0;
+    while (tier < audit_mod.TK_AGENT_TIER_COUNT) : (tier += 1) {
+        if (tier == audit_mod.TK_AGENT_TIER_EMBEDDING) continue;
+        try setTier(tier);
+    }
 }
 
 test "tkagnt refuses a hook table with a missing hook" {

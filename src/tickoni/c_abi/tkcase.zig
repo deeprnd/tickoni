@@ -110,9 +110,12 @@ test "tkcase scratch — the capsule holds every event of the run, aligned, topo
         try std.testing.expectEqual(@as(usize, 0), scratchAlign() % @alignOf(Event));
         try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkcase", n));
     }
-    // One more event is exactly one more capsule entry.
-    const six = scratchFootprint(6);
-    try std.testing.expect(scratchFootprint(7) >= six + @sizeOf(Event));
+    // One more event is exactly one more capsule entry: an event is a whole
+    // number of alignment units, so the rounding adds nothing.
+    try std.testing.expectEqual(@as(usize, 0), @sizeOf(Event) % scratchAlign());
+    for ([_]u64{ 1, 6, 63 }) |n| {
+        try std.testing.expectEqual(scratchFootprint(n) + @sizeOf(Event), scratchFootprint(n + 1));
+    }
     // No event gate: the default capsule, still deterministic.
     try std.testing.expectEqual(scratchFootprint(0), scratchFootprint(0));
     try std.testing.expect(scratchFootprint(0) > 64 * @sizeOf(Event));

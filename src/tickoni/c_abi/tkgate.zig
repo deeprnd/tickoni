@@ -62,6 +62,10 @@ test "tkgate wire: a user request passes, of every kind" {
     ev.actor_role = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
     ev.workflow = audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION;
     try std.testing.expect(wireOk(&ev));
+    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE;
+    ev.body = std.mem.zeroes(@TypeOf(ev.body));
+    ev.body.agent_tier_update.tier = 7;
+    try std.testing.expect(wireOk(&ev));
     const agent = agentEvent();
     try std.testing.expect(wireOk(&agent));
 }
@@ -69,7 +73,7 @@ test "tkgate wire: a user request passes, of every kind" {
 test "tkgate wire: an order intent or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
     const roles = [_]u8{ audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN, audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER };
     const workflows = [_]u8{ audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION, audit_mod.TK_WORKFLOW_RECONCILIATION_BREAK, audit_mod.TK_WORKFLOW_TRADING_CONTROL, audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION };
-    for ([_]u8{ audit_mod.TK_EVENT_KIND_ORDER_INTENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
+    for ([_]u8{ audit_mod.TK_EVENT_KIND_ORDER_INTENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE, audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE }) |kind| {
         // Any known role with any known workflow: the pairing is policy, not the gate's.
         for (roles) |role| {
             for (workflows) |wf| {

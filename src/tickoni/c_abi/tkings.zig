@@ -83,7 +83,7 @@ test "tkings framing: wire version 3 and the retired kind 1 are refused" {
 test "tkings framing: an order intent or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
     const roles = [_]u8{ audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN, audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER };
     const workflows = [_]u8{ audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION, audit_mod.TK_WORKFLOW_RECONCILIATION_BREAK, audit_mod.TK_WORKFLOW_TRADING_CONTROL, audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION };
-    for ([_]u8{ audit_mod.TK_EVENT_KIND_ORDER_INTENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
+    for ([_]u8{ audit_mod.TK_EVENT_KIND_ORDER_INTENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE, audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE }) |kind| {
         // Any known role with any known workflow: the pairing is policy, not the gate's.
         for (roles) |role| {
             for (workflows) |wf| {
