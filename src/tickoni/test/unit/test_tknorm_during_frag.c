@@ -38,7 +38,7 @@ ctx_init( tknorm_ctx_t * ctx ) {
 static void
 test_refused_fragments_are_counted_once( void ) {
     tknorm_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     spine_place( &ev );
 
     for( ulong i=0UL; i<SPINE_BAD_CNT; i++ ) {
@@ -60,7 +60,7 @@ test_refused_fragments_are_counted_once( void ) {
 static void
 test_abandoned_fragment_is_replaced_by_the_drop( void ) {
     tknorm_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     spine_place( &ev );
 
     tknorm_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
@@ -84,15 +84,15 @@ test_content_verdicts_are_unchanged_by_drops( void ) {
     tknorm_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_CASE_AUDIT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
     tknorm_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
 
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     spine_place( &ev );
     tknorm_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
     tknorm_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
     CHECK( ctx.normalized==1UL && ctx.invalid==0UL && f.seqs[0]==1UL && f.seqs[1]==0UL,
            "an intact event is normalized and published on the normal path" );
 
-    TkEvent bad = spine_payment_event( 1 );
-    bad.body.payment.amount_cents = 0;
+    TkEvent bad = spine_order_event( 1 );
+    bad.body.order_intent.notional_cents = 0;
     spine_place( &bad );
     tknorm_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
     tknorm_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );

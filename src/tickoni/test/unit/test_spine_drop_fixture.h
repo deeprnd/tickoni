@@ -76,20 +76,25 @@ spine_links_init( stk_link_in_t * in, stk_link_out_t * out ) {
     }
 }
 
-/* A well-formed USD payment event, as tkings would frame it. */
+/* A well-formed USD order intent (a buy of NVDA), as tkings would frame it. */
 static TkEvent
-spine_payment_event( uint64_t offset ) {
+spine_order_event( uint64_t offset ) {
     TkEvent ev;
     memset( &ev, 0, sizeof(ev) );
     ev.version         = TK_EVENT_WIRE_VERSION;
-    ev.kind            = TK_EVENT_KIND_PAYMENT;
+    ev.kind            = TK_EVENT_KIND_ORDER_INTENT;
     ev.source          = TK_EVENT_SOURCE_TKGATE;
     ev.idempotency_key = 1000UL + offset;
     ev.source_offset   = offset;
     ev.global_ordinal  = offset;
-    ev.body.payment.account_id   = 77U;
-    ev.body.payment.amount_cents = 2000;
-    ev.body.payment.currency     = TK_CURRENCY_USD;
+    TkEventOrderIntent * o = &ev.body.order_intent;
+    o->account_id     = 77U;
+    o->notional_cents = 2000;
+    o->currency       = TK_CURRENCY_USD;
+    o->side           = TK_ORDER_SIDE_BUY;
+    o->sector         = TK_GICS_SECTOR_INFORMATION_TECHNOLOGY;
+    o->industry       = TK_GICS_INDUSTRY_SEMICONDUCTORS_AND_SEMICONDUCTOR_EQUIPMENT;
+    memcpy( o->ticker, "NVDA", 4UL );
     return ev;
 }
 

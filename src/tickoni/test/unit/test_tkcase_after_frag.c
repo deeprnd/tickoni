@@ -9,7 +9,7 @@
    Proves:
    1. The first event opens the case: a nonzero case id, state active, and the
       scope the event names (an agent request's workflow, actor and account; a
-      payment's account).  A RECORD_CASE_CREATION record goes to tkaudt, ahead
+      order intent's account).  A RECORD_CASE_CREATION record goes to tkaudt, ahead
       of the event, with the case id, the event's offset and trace, and the
       payload basket_id = case id with zero counts.
    2. Every event is stamped with the case id and forwarded, otherwise
@@ -130,12 +130,12 @@ agent_event( uint64_t offset ) {
 }
 
 static TkEvent
-payment_event( uint64_t offset ) {
+order_event( uint64_t offset ) {
     TkEvent ev = agent_event( offset );
     memset( &ev.body, 0, sizeof(ev.body) );
-    ev.kind = TK_EVENT_KIND_PAYMENT;
-    ev.body.payment.account_id   = 77U;
-    ev.body.payment.amount_cents = 2000;
+    ev.kind = TK_EVENT_KIND_ORDER_INTENT;
+    ev.body.order_intent.account_id     = 77U;
+    ev.body.order_intent.notional_cents = 2000;
     return ev;
 }
 
@@ -199,9 +199,9 @@ test_first_event_opens_the_case( void ) {
     CHECK( ctx.case_audit_emitted==1UL && ctx.input_exhausted==0, "the case is open, the run goes on" );
 
     tkcase_ctx_t p; fake_stem_t g; fake_stem_init( &g ); ctx_init( &p, 0UL, 12U );
-    TkEvent pay = payment_event( 0 );
+    TkEvent pay = order_event( 0 );
     feed( &p, &g, &pay );
-    CHECK( p.scope.account_id==77UL && p.scope.actor_id==0UL && p.scope.workflow[0]==0, "a payment names only its account" );
+    CHECK( p.scope.account_id==77UL && p.scope.actor_id==0UL && p.scope.workflow[0]==0, "an order intent names only its account" );
 }
 
 static void

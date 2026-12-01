@@ -44,7 +44,7 @@ ctx_init( tkdedu_ctx_t * ctx ) {
 static void
 test_refused_fragments_are_counted_once( void ) {
     tkdedu_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     spine_place( &ev );
 
     for( ulong i=0UL; i<SPINE_BAD_CNT; i++ ) {
@@ -67,7 +67,7 @@ test_refused_fragments_are_counted_once( void ) {
 static void
 test_abandoned_fragment_is_replaced_by_the_drop( void ) {
     tkdedu_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     spine_place( &ev );
 
     tkdedu_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, TK_EVENT_SIZE, 0UL );
@@ -99,7 +99,7 @@ test_dedupe_is_unchanged_by_drops( void ) {
     tkdedu_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, SPINE_IN_CHUNK0, 0UL, 0UL );
     tkdedu_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
 
-    TkEvent ev = spine_payment_event( 0 );
+    TkEvent ev = spine_order_event( 0 );
     ev.event_hash = 0xabcdUL;
     feed_event( &ctx, &f, &ev );
     CHECK( ctx.processed==1UL && ctx.seen_count==1UL && ctx.duplicates==0UL && f.seqs[0]==1UL,
