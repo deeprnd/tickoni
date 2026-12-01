@@ -26,6 +26,9 @@ pub const tkaudit = @import("c_abi_audit");
 pub const currency = @import("currency");
 /// The deployment environment enum (shim/tk_environment.h).
 pub const environment = @import("environment.zig");
+/// The actor role and workflow enums and the fixed capability names
+/// (shim/tk_event_wire.h).
+pub const attribution = @import("attribution.zig");
 pub const tknorm = @import("tknorm.zig");
 pub const tkgate = @import("tkgate.zig");
 pub const tkings = @import("tkings.zig");

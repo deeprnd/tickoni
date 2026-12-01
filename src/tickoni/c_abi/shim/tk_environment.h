@@ -19,4 +19,13 @@ enum {
     TK_ENVIRONMENT_PRODUCTION  = 3
 };
 
+/* An environment a deployment can declare (not NONE, not past PRODUCTION).
+   A tile that hashes the environment into a capability envelope refuses to
+   start without one. */
+static inline int
+tk_environment_known( uint8_t environment ) {
+    return environment>=(uint8_t)TK_ENVIRONMENT_DEVELOPMENT &&
+           environment<=(uint8_t)TK_ENVIRONMENT_PRODUCTION;
+}
+
 #endif /* __TK_ENVIRONMENT_H__ */

@@ -36,6 +36,7 @@
 
 #include "firedancer.h"
 #include "audit_schema.h"
+#include "tk_capability_envelope.h"
 #include "tickoni/c_abi/shim/stem_helpers.h"
 #include "tickoni/c_abi/shim/stem_diag.h"
 
@@ -73,17 +74,6 @@
 #define TK_AUDIT_HOST_ARCH "unknown"
 #endif
 #define TK_AUDIT_HOST_PLATFORM TK_AUDIT_HOST_OS "-" TK_AUDIT_HOST_ARCH
-
-/* header.policy_version for a decision under tkpoly's payment policy at
-   version `v`: "payment.v<v>". */
-static void
-tk_audit_payment_policy_version( uint8_t out[32], uint32_t v ) {
-    char buf[32];
-    memset( out, 0, 32UL );
-    if( FD_UNLIKELY( !fd_cstr_printf_check( buf, sizeof(buf), NULL, "payment.v%u", (uint)v ) ) )
-        FD_LOG_ERR(( "tkaudt: policy version %u does not fit the header", (uint)v ));
-    memcpy( out, buf, strlen( buf ) );
-}
 
 /* We need access to the topo helper function.
    tk_topo_run_tile.c declares tk_topo_find_tile_obj as an extern. */
@@ -780,7 +770,7 @@ tk_audit_build_policy_update( AuditEvent * event, TkEventPolicyUpdate const * u 
     uint8_t const result = u->result;
     uint8_t const op     = u->op;
     event->policy_decision.rule_id = u->applied_version;
-    tk_audit_payment_policy_version( event->header.policy_version, u->applied_version );
+    tk_payment_policy_version( event->header.policy_version, u->applied_version );
     char const * dim = NULL;
     if( result==TK_POLICY_RESULT_DENIED_ROLE )        dim = "actor_role";
     else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
@@ -831,8 +821,10 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
     memcpy( event->header.tile_id, msg->decided_by, sizeof(msg->decided_by) );
     memcpy( event->header.policy_version, AUDIT_POLICY_VER,
             sizeof(AUDIT_POLICY_VER) );
-    /* capability_envelope_id stays 0: no capability envelope exists as an
-       object yet (accepted debt, audit-debt-tracking.md). */
+    /* The request envelope tkpoly decided, or 0 for a record that records no
+       capability decision: a tknorm or tkdedu drop, a preserved upstream
+       verdict (architecture.md, Capability Envelope). */
+    event->header.capability_envelope_id = msg->capability_envelope_id;
 
     /* Populate payload — this is a policy_decision record. */
     event->record_type       = RECORD_POLICY_DECISION;
@@ -846,7 +838,7 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
     if( msg->kind==TK_EVENT_KIND_PAYMENT ) {
         uint32_t const v = msg->body.payment.policy_version;
         event->policy_decision.rule_id = v;
-        tk_audit_payment_policy_version( event->header.policy_version, v );
+        tk_payment_policy_version( event->header.policy_version, v );
     }
     /* failed_scope_dim, taxonomy_id, etc. are zeroed by memset above. */
 

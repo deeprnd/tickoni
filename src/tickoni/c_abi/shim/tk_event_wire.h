@@ -12,22 +12,41 @@
 
    Who stamps what (plans/v2.NN-tkings-test-build-cleanup.md, revision 2):
 
-     producer  version, kind, source, flags, trace_id, idempotency_key, body
-               (tkgate for user requests, tkrepl for replay; the integration
-               test harness stands in for tkgate).  The producer owns trace_id:
-               one inbound request keeps one nonzero trace_id until its reply.
+     producer  version, kind, source, flags, trace_id, idempotency_key,
+               actor_id, actor_role, workflow, body (tkgate for user
+               requests, tkrepl for replay; the integration test harness
+               stands in for tkgate).  The producer owns trace_id: one inbound
+               request keeps one nonzero trace_id until its reply.  A payment
+               or policy update names its actor, a known role and a known
+               workflow (TK_ACTOR_ROLE_*, TK_WORKFLOW_*); an agent request
+               names its actor only in its scope, and leaves the three
+               event-level fields zero, so one event cannot claim two actors.
+               The terminal tile owns authentication; until it exists the
+               producer sets these fields.
+     tkgate,   refuse an event whose actor attribution breaks the rule above
+     tkings    (tk_event_framing.h).
      tkings    validates framing (size, version, kind, source, flags,
-               trace_id not all zero), drops what fails, and stamps source_offset: a
-               per-source counter, deterministic in arrival order.  It resets
-               every field a later tile owns, so a producer cannot pre-decide
-               anything.
-     tknorm    validates the kind's fields and stamps event_hash.
+               attribution, trace_id not all zero), drops what fails, and
+               stamps source_offset: a per-source counter, deterministic in
+               arrival order.  It resets every field a later tile owns,
+               including capability_envelope_id, so a producer cannot
+               pre-decide anything.
+     tknorm    validates the kind's fields and stamps event_hash.  The hash
+               leaves out actor_id, actor_role and workflow, so a retried
+               request still deduplicates.
      tkdedu    stamps duplicate.
      tkcase    stamps case_id: the run's case (tk_case_stem.c).
      tkpoly    stamps decision and decided_by (tknorm stamps them for a
                malformed event); for a payment also policy_version, the
                payment policy version it decided under; for a policy update
-               also result and applied_version.
+               also result and applied_version.  For every payment, agent
+               request and policy update it decides, it stamps
+               capability_envelope_id, the content hash of the event's
+               request envelope (tk_capability_envelope.h); a drop, a
+               preserved upstream verdict and an unknown kind keep 0.
+               It authorizes a policy update on the event-level actor_role:
+               the policy update body's former actor_role byte (wire
+               version 2) is padding.
      every     spine tile increments pipeline_hops.
 
    An event carries no prompt bytes: an agent request names its prompt by
@@ -37,7 +56,7 @@
 
 #include "tk_currency.h"
 
-#define TK_EVENT_WIRE_VERSION  2
+#define TK_EVENT_WIRE_VERSION  3
 
 /* Event kinds with a consumer today. */
 enum {
@@ -55,11 +74,51 @@ enum {
     TK_POLICY_OP_DELETE = 3
 };
 
-/* The actor roles of a policy update.  tkpoly allows only POLICY_ADMIN; any
-   other value, known or not, is denied. */
+/* The actor roles and workflows a payment or policy update names
+   (TkEvent.actor_role, TkEvent.workflow): only the names the docs define
+   (doc/strategy/capabilities.md, Identity And Case Scope).  Codes are wire and
+   envelope-hash values: append only, never renumber or reuse one.  0 is none,
+   so a zeroed field fails closed.  tkgate and tkings check only that a value
+   is known, not that a role fits the event kind: that pairing is policy.
+   tkpoly lets only POLICY_ADMIN change the policy. */
 enum {
-    TK_POLICY_ROLE_ADMIN = 1
+    TK_ACTOR_ROLE_NONE                           = 0,
+    TK_ACTOR_ROLE_POLICY_ADMIN                   = 1,
+    TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR = 2,
+    TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR    = 3,
+    TK_ACTOR_ROLE_TRADING_OPS_REVIEWER           = 4,
+    TK_ACTOR_ROLE_CNT                            = 5
 };
+
+enum {
+    TK_WORKFLOW_NONE                  = 0,
+    TK_WORKFLOW_PAYMENT_EXCEPTION     = 1,
+    TK_WORKFLOW_RECONCILIATION_BREAK  = 2,
+    TK_WORKFLOW_TRADING_CONTROL       = 3,
+    TK_WORKFLOW_POLICY_ADMINISTRATION = 4,
+    TK_WORKFLOW_CNT                   = 5
+};
+
+/* The capability an event of a kind asks for, where the kind fixes it (an
+   agent request names its own, scope.capability). */
+#define TK_CAPABILITY_PAYMENT_RETRY_PROPOSE "payment_retry.propose"
+#define TK_CAPABILITY_POLICY_MODIFY         "policy.modify"
+
+/* The capability envelope's encoding constants (tk_capability_envelope.h
+   encodes and hashes; these are here so the Zig mirror reads the same values
+   through translate-c): the domain-separation tag, the encoding version, and
+   the scope kinds.  Hash values: append only. */
+#define TK_CAPENV_TAG              "tk.capenv"
+#define TK_CAPENV_ENCODING_VERSION 1
+enum {
+    TK_CAPENV_SCOPE_PAYMENT = 1,
+    TK_CAPENV_SCOPE_MODEL   = 2,
+    TK_CAPENV_SCOPE_POLICY  = 3
+};
+
+/* tkpoly's payment policy at version N is named TK_PAYMENT_POLICY_VERSION_PREFIX
+   followed by N in decimal ("payment.v3"). */
+#define TK_PAYMENT_POLICY_VERSION_PREFIX "payment.v"
 
 /* What tkpoly decided for a policy update (TkEventPolicyUpdate.result).  Zero
    until tkpoly stamps it. */
@@ -107,14 +166,16 @@ typedef struct {
     uint8_t   _pad1[4];                /* 20 - zero */
 } TkEventPayment;                      /* 24 */
 
-/* A policy update event's fields: the payment limit of one currency.  The producer sets
-   op, actor_role, currency and limit_cents; tkpoly stamps result and
-   applied_version (tkings zeroes both, tknorm leaves them out of the hash). */
+/* A policy update event's fields: the payment limit of one currency.  The
+   producer sets op, currency and limit_cents; tkpoly stamps result and
+   applied_version (tkings zeroes both, tknorm leaves them out of the hash).
+   The actor is the event's (TkEvent.actor_role): the byte at 13 held a second
+   copy of the role until wire version 3, and is padding now. */
 typedef struct {
     int64_t   limit_cents;             /* 0  - create/update: > 0; delete: 0 */
     uint32_t  applied_version;         /* 8  - tkpoly: policy version after this event */
     uint8_t   op;                      /* 12 - TK_POLICY_OP_* */
-    uint8_t   actor_role;              /* 13 - TK_POLICY_ROLE_* */
+    uint8_t   _pad1;                   /* 13 - zero; ignored */
     uint8_t   currency;                /* 14 - TK_CURRENCY_*: the limit's currency */
     uint8_t   _pad0[2];                /* 15 - zero */
     uint8_t   result;                  /* 17 - tkpoly: TK_POLICY_RESULT_* */
@@ -143,23 +204,47 @@ typedef struct {
     uint8_t   pipeline_hops;           /* 5  */
     uint8_t   duplicate;               /* 6  - tkdedu */
     uint8_t   decision;                /* 7  - PolicyOutcome; tknorm or tkpoly */
+    uint8_t   actor_role;              /* 8  - producer: TK_ACTOR_ROLE_*; 0 for an agent request */
+    uint8_t   workflow;                /* 9  - producer: TK_WORKFLOW_*; 0 for an agent request */
+    uint8_t   _pad0[6];                /* 10 - zero */
     _Alignas(16) uint8_t trace_id[TK_TRACE_ID_SZ]; /* 16 - producer; at least one nonzero byte */
-    uint64_t  idempotency_key;         /* 24 - producer */
-    uint64_t  source_offset;           /* 32 - tkings */
-    uint64_t  event_hash;              /* 40 - tknorm */
-    uint64_t  case_id;                 /* 48 - tkcase; 0 until assigned */
-    uint8_t   decided_by[6];           /* 56 - tile id that finalized `decision` */
-    uint8_t   _pad[2];                 /* 62 */
+    uint64_t  idempotency_key;         /* 32 - producer */
+    uint64_t  source_offset;           /* 40 - tkings */
+    uint64_t  event_hash;              /* 48 - tknorm */
+    uint64_t  case_id;                 /* 56 - tkcase; 0 until assigned */
+    uint8_t   decided_by[6];           /* 64 - tile id that finalized `decision` */
+    uint8_t   _pad[2];                 /* 70 */
     uint64_t  global_ordinal;          /* 72 - tkings, monotonically across sources */
+    uint64_t  actor_id;                /* 80 - producer; 0 for an agent request */
+    uint64_t  capability_envelope_id;  /* 88 - tkpoly: request envelope id; 0 until stamped */
     union {
         TkEventPayment     payment;
         TkAgentRequestMsg  agent_request;
         TkEventPolicyUpdate policy_update;
         TkEventRunEnd    run_end;
-    } body;                            /* 80 */
-} TkEvent;                             /* 416 */
+    } body;                            /* 96 */
+} TkEvent;                             /* 432 */
 
 #define TK_EVENT_SIZE sizeof(TkEvent)
+
+/* A role or workflow code the runtime knows (not 0, below the count). */
+static inline int
+tk_actor_role_known( uint8_t role ) {
+    return role!=(uint8_t)TK_ACTOR_ROLE_NONE && role<(uint8_t)TK_ACTOR_ROLE_CNT;
+}
+
+static inline int
+tk_workflow_known( uint8_t workflow ) {
+    return workflow!=(uint8_t)TK_WORKFLOW_NONE && workflow<(uint8_t)TK_WORKFLOW_CNT;
+}
+
+/* The run an allowed agent request becomes: tkdisp stamps it on
+   scope.run_id, and tkpoly hashes it into the request's capability envelope
+   before tkdisp sees the event.  One definition for both. */
+static inline uint64_t
+tk_event_agent_run_id( TkEvent const * ev ) {
+    return ev->source_offset + 1UL;
+}
 
 static inline int
 tk_event_run_end_ok( TkEvent const * ev ) {
@@ -179,9 +264,13 @@ _Static_assert( offsetof(TkEvent, trace_id)==16UL,        "TkEvent.trace_id ABI 
 _Static_assert( offsetof(TkEvent, idempotency_key)==32UL, "TkEvent.idempotency_key ABI drift" );
 _Static_assert( offsetof(TkEvent, source_offset)==40UL,  "TkEvent.source_offset ABI drift" );
 _Static_assert( offsetof(TkEvent, decided_by)==64UL,     "TkEvent.decided_by ABI drift" );
-_Static_assert( offsetof(TkEvent, body)==80UL,           "TkEvent.body ABI drift" );
+_Static_assert( offsetof(TkEvent, actor_role)==8UL,      "TkEvent.actor_role ABI drift" );
+_Static_assert( offsetof(TkEvent, workflow)==9UL,        "TkEvent.workflow ABI drift" );
 _Static_assert( offsetof(TkEvent, global_ordinal)==72UL, "TkEvent.global_ordinal ABI drift" );
-_Static_assert( sizeof(TkEvent)==416UL,                  "TkEvent wire size drift" );
+_Static_assert( offsetof(TkEvent, actor_id)==80UL,       "TkEvent.actor_id ABI drift" );
+_Static_assert( offsetof(TkEvent, capability_envelope_id)==88UL, "TkEvent.capability_envelope_id ABI drift" );
+_Static_assert( offsetof(TkEvent, body)==96UL,           "TkEvent.body ABI drift" );
+_Static_assert( sizeof(TkEvent)==432UL,                  "TkEvent wire size drift" );
 _Static_assert( sizeof(TkEvent)<=(unsigned long)TK_EVENT_LINK_MTU, "TkEvent must fit a spine link" );
 
 #endif /* __TK_EVENT_WIRE_H__ */

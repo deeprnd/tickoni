@@ -133,7 +133,11 @@ static void tknorm_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
    per-request identities other tiles stamp (scope.run_id, scope.trace_id,
    scope.request_id, scope.prompt_hash, scope.case_id) and all padding.  Two
    requests for the same work hash the same whatever trace or case they belong
-   to, so tkdedu's (idempotency_key, event_hash) rule holds for both kinds. */
+   to, so tkdedu's (idempotency_key, event_hash) rule holds for both kinds.
+
+   No kind hashes the event-level actor_id, actor_role or workflow: a retried
+   request from the same source still deduplicates (capability envelope
+   story, D2).  tkpoly stamps capability_envelope_id after this hash. */
 static inline void
 tknorm_fnv_u64( uint64_t * h, uint64_t x, int n ) {
     for( int i=0; i<n; i++ ) { *h ^= (x & 0xff); *h *= 0x100000001b3ULL; x >>= 8; }
@@ -178,15 +182,14 @@ tknorm_event_hash( TkEvent const * ev ) {
     }
     if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
         /* The request's own fields only: result and applied_version are
-           tkpoly's, and the padding is the producer's, so none of them is
-           hashed. */
+           tkpoly's, and the padding (with the former body actor_role byte)
+           is the producer's, so none of them is hashed. */
         TkEventPolicyUpdate const * u = &ev->body.policy_update;
         uint8_t kind = ev->kind;
         tknorm_fnv_bytes( &h, &kind, 1UL );
         tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
         tknorm_fnv_u64( &h, (uint64_t)u->limit_cents, 8 );
         tknorm_fnv_u64( &h, (uint64_t)u->op, 1 );
-        tknorm_fnv_u64( &h, (uint64_t)u->actor_role, 1 );
         tknorm_fnv_u64( &h, (uint64_t)u->currency, 1 );
         return h;
     }

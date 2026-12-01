@@ -40,6 +40,7 @@
 #include "audit_schema.h"
 #include "tk_multipart.h"
 #include "tk_model_request.h"
+#include "tk_capability_envelope.h"
 #include "tickoni/c_abi/shim/stem_helpers.h"
 #include "tickoni/c_abi/shim/stem_diag.h"
 #include "tickoni/c_abi/topo_run/tk_model_stem.h"
@@ -111,6 +112,10 @@ typedef struct {
     uint64_t event_count;
     int      input_exhausted;
     stk_diag_out_t diag;
+
+    /* The deployment environment, hashed into each request's capability
+       envelope id. */
+    uint8_t  environment;
 
     /* Configuration copy (governance limits + fixture table), fixed size. */
     TkModlRuntimeConfig config;
@@ -418,6 +423,9 @@ tkmodl_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     memset( ctx, 0, sizeof(*ctx) );
     ctx->config      = tkmodl_config_param;
     ctx->event_count = tile->tickoni.event_count;
+    ctx->environment = tile->tickoni.environment;
+    if( FD_UNLIKELY( !tk_environment_known( ctx->environment ) ) )
+        FD_LOG_ERR(( "tkmodl: no deployment environment configured (%u)", (uint)ctx->environment ));
     ctx->txbuf       = tkmodl_txbuf_of( ctx );
     tk_mp_rx_init( &ctx->rx, TK_MP_DIR_REQUEST, tkmodl_rxbuf_of( ctx ), TKMODL_PARTIAL_TIMEOUT_NS );
 
@@ -605,7 +613,7 @@ tkmodl_build_result( tkmodl_ctx_t * ctx, ModelRequestMsg const * req, uint8_t de
    otherwise.  Hashes and attribution only; no prompt, response or vector
    bytes. */
 static void
-tkmodl_build_audit( ModelAuditMsg * audit, ModelRequestMsg const * req, uint8_t decision,
+tkmodl_build_audit( ModelAuditMsg * audit, ModelRequestMsg const * req, uint8_t environment, uint8_t decision,
                     uint8_t const * scope_dim, TkModlFixtureEntry const * fixture ) {
     memset( audit, 0, sizeof(*audit) );
     audit->version                  = TKMODL_WIRE_VERSION;
@@ -613,7 +621,9 @@ tkmodl_build_audit( ModelAuditMsg * audit, ModelRequestMsg const * req, uint8_t 
     audit->request_id               = req->request_id;
     audit->case_id                  = req->case_id;
     memcpy( audit->trace_id, req->trace_id, sizeof(audit->trace_id) );
-    audit->capability_envelope_hash = tk_model_envelope_hash( req->capability_envelope_id );
+    /* The envelope of the agent request this call serves: the same id tkpoly
+       stamped on its decision and tkagnt puts on its result. */
+    audit->capability_envelope_hash = tk_model_scope_envelope_id( req, req->case_id, req->run_id, environment );
     memcpy( audit->policy_version, req->policy_version, sizeof(audit->policy_version) );
     if( fixture ) {
         audit->record_type = RECORD_MODEL_CALL;
@@ -675,7 +685,7 @@ tkmodl_handle_request( tkmodl_ctx_t * ctx, fd_stem_context_t * stem ) {
         return;
     }
     ModelAuditMsg audit;
-    tkmodl_build_audit( &audit, &req, decision, scope_dim, fixture );
+    tkmodl_build_audit( &audit, &req, ctx->environment, decision, scope_dim, fixture );
 
     /* The audit record goes out first, then the result.  If the process dies
        between them the requester sees no result and times out into an audited

@@ -7,8 +7,9 @@
 
    Per fragment it validates the canonical framing of a TkEvent
    (tk_event_wire.h): one whole fragment of exactly sizeof(TkEvent), a known
-   wire version, kind, source and flags (the replay bit only from tkrepl), and
-   a nonzero producer-stamped trace_id.  It knows no domain semantics: the
+   wire version, kind, source and flags (the replay bit only from tkrepl), the
+   actor attribution the kind requires (tk_event_attribution_ok), and a nonzero
+   producer-stamped trace_id.  It knows no domain semantics: the
    kind's own fields are tknorm's to judge.  A fragment that fails is dropped
    and counted (CNC slot 1, invalid).  One that passes gets its source_offset
    -- a per-source counter, so it is deterministic in arrival order -- has
@@ -101,7 +102,9 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         ev->decision      = (uint8_t)POLICY_ALLOW;
         ev->event_hash    = 0UL;
         ev->case_id       = 0UL;
+        ev->capability_envelope_id = 0UL;
         memset( ev->decided_by, 0, sizeof(ev->decided_by) );
+        memset( ev->_pad0, 0, sizeof(ev->_pad0) );
         memset( ev->_pad, 0, sizeof(ev->_pad) );
         if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
             ev->body.policy_update.result          = (uint8_t)TK_POLICY_RESULT_NONE;

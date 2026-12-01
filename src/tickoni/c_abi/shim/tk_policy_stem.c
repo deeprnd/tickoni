@@ -13,7 +13,8 @@
  *   currency > role > state for a policy update, which changes the limit this
  *   tile holds for its currency; malformed > duplicate > deny for any other
  *   kind — deny by default, SEC-17), stamp tkpoly attribution
- *   for owned decisions, publish once to the precomputed output chunk, bump
+ *   and the request's capability envelope id (tk_capability_envelope.h) for
+ *   owned decisions, publish once to the precomputed output chunk, bump
  *   allowed/denied and processed, publish both CNC slots, then apply the
  *   event gate.
  * - AFTER_CREDIT: not defined — tkpoly has no fragment-independent work.
@@ -26,6 +27,7 @@
 
 #include "firedancer.h"
 #include "audit_schema.h"
+#include "tk_capability_envelope.h"
 #include "tk_cnc_app.h"
 #include "tickoni/c_abi/shim/stem_helpers.h"
 #include "tickoni/c_abi/shim/stem_diag.h"
@@ -85,6 +87,10 @@ typedef struct {
     /* Event count gating */
     uint64_t event_count;
     int      input_exhausted;
+
+    /* The deployment environment (TK_ENVIRONMENT_*), hashed into every
+       capability envelope this tile stamps. */
+    uint8_t  environment;
 
     /* Optional diagnostic link to tkdiag (stem_diag.h) */
     stk_diag_out_t diag;
@@ -204,7 +210,8 @@ tkpoly_upstream_verdict_preserved( uint8_t decision ) {
    the currency whose limit it changes; `policy_present` is that currency's.
    Only the admin role may change a policy; create needs no policy for the
    currency, update and delete need one.  A denial leaves every policy
-   untouched.  Pure: the caller applies an APPLIED result. */
+   untouched.  `actor_role` is the event's (TkEvent.actor_role): a policy
+   update carries no other.  Pure: the caller applies an APPLIED result. */
 uint8_t
 tkpoly_policy_update_helper( uint8_t   decision,
                              int       is_duplicate,
@@ -223,7 +230,7 @@ tkpoly_policy_update_helper( uint8_t   decision,
         *result = TK_POLICY_RESULT_DENIED_CURRENCY;
         return POLICY_DENY;
     }
-    if (actor_role != TK_POLICY_ROLE_ADMIN) {
+    if (actor_role != TK_ACTOR_ROLE_POLICY_ADMIN) {
         *result = TK_POLICY_RESULT_DENIED_ROLE;
         return POLICY_DENY;
     }
@@ -256,6 +263,30 @@ tkpoly_agent_request_helper( uint8_t decision, int is_duplicate ) {
     if (is_duplicate)
         return POLICY_DUPLICATE_DROP;
     return POLICY_ALLOW;
+}
+
+/* The id of the request envelope an event of a kind tkpoly decides asks for
+   (tk_capability_envelope.h), or 0 for any other kind.  `policy_version` is
+   the payment policy version the event is decided under: for a policy update,
+   the version before it.  An agent request's envelope is its scope with the
+   event's case and the run tkdisp will give it, so tkmodl and tkagnt compute
+   the same id from the scope tkdisp stamps.  Pure; exported for the Zig
+   parity test. */
+uint64_t
+tkpoly_envelope_id( TkEvent const * ev, uint8_t environment, uint32_t policy_version ) {
+    TkCapabilityEnvelope e;
+    uint8_t pv[ TK_PAYMENT_POLICY_VERSION_SZ ];
+    tk_payment_policy_version( pv, policy_version );
+    if( ev->kind==TK_EVENT_KIND_PAYMENT )
+        tk_capenv_from_payment( &e, ev, environment, pv );
+    else if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE )
+        tk_capenv_from_policy_update( &e, ev, environment, pv );
+    else if( ev->kind==TK_EVENT_KIND_AGENT_REQUEST )
+        tk_capenv_from_model_scope( &e, &ev->body.agent_request.scope, ev->case_id,
+                                    tk_event_agent_run_id( ev ), environment );
+    else
+        return 0UL;
+    return tk_capability_envelope_hash( &e );
 }
 
 /* ─── Scratch-base counter readers ─── */
@@ -303,6 +334,11 @@ tkpoly_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     ctx->policy_updates_denied = 0UL;
     ctx->warned_no_policy = 0;
     ctx->event_count = tile->tickoni.event_count;
+    /* Every envelope names its environment: without one there is nothing to
+       hash, so the tile does not start (fail closed). */
+    ctx->environment = tile->tickoni.environment;
+    if( FD_UNLIKELY( !tk_environment_known( ctx->environment ) ) )
+        FD_LOG_ERR(( "tkpoly: no deployment environment configured (%u)", (uint)ctx->environment ));
 
     FD_LOG_NOTICE(( "tkpoly: privileged init ctx=%p", ctx ));
 }
@@ -389,8 +425,11 @@ tkpoly_decide_policy_update( tkpoly_ctx_t * ctx, TkEvent * msg ) {
     uint8_t const cur = u->currency;
     int const cur_ok = tk_currency_valid(cur);
     uint8_t result = TK_POLICY_RESULT_NONE;
+    /* The envelope is decided under the policy as it stands before this
+       update. */
+    msg->capability_envelope_id = tkpoly_envelope_id( msg, ctx->environment, ctx->policy_version );
     uint8_t const outcome = tkpoly_policy_update_helper(
-        msg->decision, (int)msg->duplicate, u->op, u->actor_role, cur,
+        msg->decision, (int)msg->duplicate, u->op, msg->actor_role, cur,
         cur_ok ? ctx->policy_present[cur] : 0, &result);
     if (result == TK_POLICY_RESULT_APPLIED) {
         /* APPLIED implies a supported currency: the helper checked it. */
@@ -409,7 +448,7 @@ tkpoly_decide_policy_update( tkpoly_ctx_t * ctx, TkEvent * msg ) {
     u->result = result;
     u->applied_version = ctx->policy_version;
     FD_LOG_NOTICE(( "tkpoly: policy update op=%u role=%u currency=%u result=%u version=%u present=%d limit=%ldc",
-                    (uint)u->op, (uint)u->actor_role, (uint)cur, (uint)result, (uint)ctx->policy_version,
+                    (uint)u->op, (uint)msg->actor_role, (uint)cur, (uint)result, (uint)ctx->policy_version,
                     cur_ok ? ctx->policy_present[cur] : 0,
                     cur_ok ? (long)ctx->policy_limit_cents[cur] : 0L ));
     return outcome;
@@ -421,6 +460,7 @@ tkpoly_decide_payment( tkpoly_ctx_t * ctx, TkEvent * msg ) {
     /* The policy version this payment is decided under: tkaudt records
        it as the decision's rule_id and header policy version. */
     msg->body.payment.policy_version = ctx->policy_version;
+    msg->capability_envelope_id = tkpoly_envelope_id( msg, ctx->environment, ctx->policy_version );
     uint8_t const cur = msg->body.payment.currency;
     int const cur_ok = tk_currency_valid(cur);
     int const present = cur_ok ? ctx->policy_present[cur] : 0;
@@ -524,8 +564,10 @@ tkpoly_decide( tkpoly_ctx_t * ctx, TkEvent * msg, int preserved ) {
     }
     if (msg->kind == TK_EVENT_KIND_POLICY_UPDATE) return tkpoly_decide_policy_update(ctx, msg);
     if (msg->kind == TK_EVENT_KIND_PAYMENT)       return tkpoly_decide_payment(ctx, msg);
-    if (msg->kind == TK_EVENT_KIND_AGENT_REQUEST)
+    if (msg->kind == TK_EVENT_KIND_AGENT_REQUEST) {
+        msg->capability_envelope_id = tkpoly_envelope_id( msg, ctx->environment, ctx->policy_version );
         return tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
+    }
     return tkpoly_decide_unknown(msg);
 }
 
@@ -573,6 +615,10 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
     int const preserved = tkpoly_upstream_verdict_preserved(msg->decision);
 
     uint8_t const outcome = tkpoly_decide(ctx, msg, preserved);
+    /* A drop reached no capability decision, so its record names no
+       envelope (the per-record rule, architecture.md, Capability Envelope). */
+    if (outcome == (uint8_t)POLICY_MALFORMED_DROP || outcome == (uint8_t)POLICY_DUPLICATE_DROP)
+        msg->capability_envelope_id = 0UL;
     if (!preserved && outcome != (uint8_t)POLICY_MALFORMED_DROP)
         tkpoly_stamp(ctx, msg, outcome);
 

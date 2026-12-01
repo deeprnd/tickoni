@@ -106,7 +106,7 @@ typedef struct {
     uint64_t  logical_actor_id; /* 56 - logical actor (0 for pipeline) */
     uint8_t   policy_version[32]; /* 64 - policy version string */
     uint64_t  case_id;          /* 96 - CaseOps case (TkEvent.case_id); 0 until tkcase assigns one */
-    uint64_t  capability_envelope_id; /* 104 - envelope hash of a model or agent request; 0 on every other record (accepted debt, audit-debt-tracking.md) */
+    uint64_t  capability_envelope_id; /* 104 - id of the request envelope whose capability decision this record records (tk_capability_envelope.h); 0 when it records none */
     uint64_t  timestamp_ns;     /* 112 - nanosecond timestamp */
     uint64_t  prev_hash;        /* 120 - hash chain link */
     uint64_t  record_hash;      /* 128 - hash of this record */

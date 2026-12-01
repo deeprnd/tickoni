@@ -14,7 +14,11 @@
    Per fragment it checks the wire shape (tk_event_framing.h): one whole
    fragment of exactly sizeof(TkEvent), a known version, kind and flags, source
    TK_EVENT_SOURCE_TKGATE (a user request; replay enters through tkrepl, never
-   here), and a nonzero idempotency key.  A fragment that fails is dropped and
+   here), a nonzero idempotency key, and the actor attribution the kind
+   requires: a known role and workflow on a payment or policy update, none on
+   an agent request (tk_event_attribution_ok).  The terminal tile will set the
+   attribution from the authenticated session; tkgate has no session of its
+   own to stamp it from.  A fragment that fails is dropped and
    counted (CNC slot 1, wire_invalid).  One that passes is published to tkings
    unchanged (CNC slot 0, published), except that a request that arrives with
    an all-zero trace id is given 16 random bytes: the producer owns the trace

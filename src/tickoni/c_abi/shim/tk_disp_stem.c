@@ -318,7 +318,7 @@ tkdisp_after_frag( tkdisp_ctx_t *      ctx,
         ulong tail = (ctx->queue_head + ctx->queue_cnt) % TKDISP_QUEUE_CAPACITY;
         TkAgentRequestMsg * req = &ctx->queue[tail];
         *req = ev->kind==TK_EVENT_KIND_AGENT_REQUEST ? ev->body.agent_request : tkdisp_template;
-        req->scope.run_id   = ev->source_offset + 1UL;
+        req->scope.run_id   = tk_event_agent_run_id( ev );   /* tkpoly hashed this run into the envelope */
         memcpy( req->scope.trace_id, ev->trace_id, sizeof(req->scope.trace_id) );
         req->scope.case_id  = ev->case_id;
         ctx->queue_cnt  += 1UL;

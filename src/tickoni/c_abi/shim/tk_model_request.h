@@ -4,10 +4,7 @@
 #ifndef __TK_MODEL_REQUEST_H__
 #define __TK_MODEL_REQUEST_H__
 
-#include <string.h>
-
 #include "audit_schema.h"
-#include "../../../ballet/siphash13/fd_siphash13.h"
 
 /* A fixed-width string field is well formed if it is NUL terminated inside
    the field (so a value is at most len-1 bytes). */
@@ -31,17 +28,6 @@ tk_model_request_well_formed( ModelRequestMsg const * req ) {
     if( !tk_model_field_terminated( req->policy_version,         TKMODL_POLICY_VERSION_LEN ) ) return 0;
     if( !tk_model_field_terminated( req->budget_id,              TKMODL_BUDGET_LEN ) )         return 0;
     return 1;
-}
-
-/* Stable 64-bit digest of the capability envelope id, carried in the audit
-   header so every model and agent record is bound to the envelope it ran
-   under.  One definition for tkmodl and tkagnt. */
-static inline uint64_t
-tk_model_envelope_hash( uint8_t const * envelope_id ) {
-    fd_siphash13_t sip[1];
-    fd_siphash13_init( sip, AUDIT_HASH_K0, AUDIT_HASH_K1 );
-    fd_siphash13_append( sip, envelope_id, strlen( (char const *)envelope_id ) );
-    return fd_siphash13_fini( sip );
 }
 
 #endif /* __TK_MODEL_REQUEST_H__ */

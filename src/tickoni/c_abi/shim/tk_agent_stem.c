@@ -59,6 +59,7 @@
 #include "audit_schema.h"
 #include "tk_multipart.h"
 #include "tk_model_request.h"
+#include "tk_capability_envelope.h"
 #include "tickoni/c_abi/shim/stem_helpers.h"
 #include "tickoni/c_abi/shim/stem_diag.h"
 #include "tickoni/c_abi/topo_run/tk_agent_stem.h"
@@ -199,6 +200,10 @@ typedef struct {
 
     /* Zig-owned decisions. */
     TkAgentHooks hooks;
+
+    /* The deployment environment, hashed into each request's capability
+       envelope id. */
+    uint8_t   environment;
 
     /* Lifecycle. */
     void *    cnc;
@@ -398,6 +403,9 @@ tkagnt_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     memset( ctx, 0, sizeof(*ctx) );
     ctx->hooks       = tkagnt_hooks_param;
     ctx->event_count = tile->tickoni.event_count;
+    ctx->environment = tile->tickoni.environment;
+    if( FD_UNLIKELY( !tk_environment_known( ctx->environment ) ) )
+        FD_LOG_ERR(( "tkagnt: no deployment environment configured (%u)", (uint)ctx->environment ));
     ctx->rxbuf       = tkagnt_rxbuf_of( ctx );
     ctx->slotbuf     = tkagnt_slotbuf_of( ctx );
     ctx->audit_seq   = 1UL;
@@ -711,17 +719,24 @@ tkagnt_admit( tkagnt_ctx_t * ctx ) {
     r->source_tier      = TK_AGENT_TIER_NONE;
     r->recommended_tier = TK_AGENT_TIER_NONE;
 
+    /* Every record of a run with a well-formed scope carries its request
+       envelope: the same id tkpoly decided, from the scope tkdisp stamped.  A
+       malformed scope names no envelope (0). */
+    int const well_formed = req->version==TK_AGENT_WIRE_VERSION && tk_model_request_well_formed( &req->scope );
+    if( well_formed )
+        r->envelope_hash = tk_model_scope_envelope_id( &req->scope, req->scope.case_id, req->scope.run_id,
+                                                       ctx->environment );
+
     /* A capacity or drain refusal is still an accepted request: it gets its
        own audited terminal result. */
     if( ctx->draining )                    { tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 ); return; }
 
-    if( req->version!=TK_AGENT_WIRE_VERSION || !tk_model_request_well_formed( &req->scope ) ) {
+    if( !well_formed ) {
         tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_INVALID_REQUEST, 0 );
         return;
     }
     memcpy( r->policy_version, req->scope.policy_version, sizeof(r->policy_version) );
     memcpy( r->model_id, req->scope.model_id, sizeof(r->model_id) );
-    r->envelope_hash = tk_model_envelope_hash( req->scope.capability_envelope_id );
     r->request_type  = req->request_type;
     r->content_type  = req->request_type==TK_AGENT_REQ_EMBEDDING ? TK_MP_CT_EMBEDDING : TK_MP_CT_CHAT;
 
