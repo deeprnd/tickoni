@@ -103,6 +103,9 @@ pub fn formatProtobuf(
             if (!c_abi.ballet.pbPushBytes(&enc, 6, p.taxonomy_id[0..taxonomy_id_len])) return wire.status_no_space;
             if (!c_abi.ballet.pbPushUint32(&enc, 7, p.taxonomy_version)) return wire.status_no_space;
             if (!c_abi.ballet.pbPushBytes(&enc, 8, p.classification_code[0..classification_code_len])) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 9, p.account_value_cents)) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 10, p.ticker_exposure_cents)) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 11, p.sector_exposure_cents)) return wire.status_no_space;
         },
         3 => {
             const p = &event.payload.model_call;
@@ -372,6 +375,18 @@ fn parsePayload(record_type: u32, inbuf: *c_abi.ballet.PbInbuf, payload: *wire.P
                 8 => {
                     if (tlv.wire_type != c_abi.ballet.pb_wire_type_len) return wire.status_invalid_protobuf;
                     copyLenBytes(&payload.policy_decision.classification_code, inbuf, tlv.len()) catch return wire.status_invalid_protobuf;
+                },
+                9 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.account_value_cents = @bitCast(tlv.varint);
+                },
+                10 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.ticker_exposure_cents = @bitCast(tlv.varint);
+                },
+                11 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.sector_exposure_cents = @bitCast(tlv.varint);
                 },
                 else => if (tlv.wire_type == c_abi.ballet.pb_wire_type_len) skipBytes(inbuf, tlv.len()),
             },

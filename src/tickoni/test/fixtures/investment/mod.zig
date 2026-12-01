@@ -29,38 +29,16 @@ const live_capability_envelope_id = "capenv.trading_order.propose.fixture";
 const live_policy_version = "v1";
 const live_budget_id = "budget.fixture_paper.live";
 const decision_cards_now_ns: u64 = 1_765_792_800_000_000_000;
-const supplier_payout_proposal_id: u64 = 1_240_001;
-const supplier_payout_amount_cents: i64 = 124_000;
-const supplier_payout_beneficiary = "supplier_acme_us";
-const supplier_payout_source_event = "payment_failed";
-const supplier_payout_currency: cards.Currency = .usd;
-const supplier_payout_expires_at_ns: u64 = 1_765_879_200_000_000_000;
 const fixture_cash_buffer_threshold_cents: i64 = 500_000;
-const drift_check_now_ns: u64 = supplier_payout_expires_at_ns + 1;
-const drift_retry_window_expiry_ns: u64 = decision_cards_now_ns - 1;
-const drift_evidence_expiry_ns: u64 = decision_cards_now_ns - 86_400_000_000_000;
 const drift_market_exposure_bp: u32 = 1_800;
 const drift_market_max_sector_bp: u32 = 6_000;
 const drift_market_max_single_name_bp: u32 = 3_500;
 const drift_market_buying_power_cents: i64 = 100_000;
-const drift_payment_available_cash_cents: i64 = 300_000;
-const drift_payment_daily_limit_cents: i64 = 100_000;
-const drift_payment_monthly_limit_cents: i64 = 500_000;
 const drift_rebalance_policy = drift.ThesisDriftPolicy{
     .allocation_breach_threshold_bp = 800,
     .max_sector_exposure_bp = 5_000,
     .max_single_name_bp = 3_000,
     .min_buying_power_to_rebalance_cents = 200_000,
-};
-const drift_payment_policy = drift.PaymentDriftPolicy{
-    .cash_buffer_threshold_cents = fixture_cash_buffer_threshold_cents,
-    .daily_limit_cents_at_proposal = 200_000,
-    .monthly_limit_cents_at_proposal = 1_000_000,
-};
-const drift_payment_governance = drift.PaymentProposalGovernance{
-    .action_class = "payment_retry.propose",
-    .approval_path = "maker_checker",
-    .policy_version = "tickoni.v1",
 };
 
 const restricted_tickers = [_][]const u8{
@@ -147,7 +125,7 @@ pub const CliReport = struct {
 };
 
 pub const AllowedTradeInterfaceContract = struct {
-    schema_version: u16 = 1,
+    schema_version: u16 = 2,
     portfolio_impact: impact.PortfolioImpact,
     decision_cards: cards.DecisionCardsContract,
     drift_contract: drift.DriftContract,
@@ -175,7 +153,7 @@ pub fn allocAllowedTradeInterfaceJson(
 
     return std.fmt.allocPrint(
         allocator,
-        "{{\"schema_version\":1,\"portfolio_impact\":{s},\"decision_cards\":{s},\"drift_contract\":{s},\"replay_summary\":{{\"replay_match\":{s},\"external_effects_disabled\":{s},\"divergence_count\":{d}}}}}",
+        "{{\"schema_version\":2,\"portfolio_impact\":{s},\"decision_cards\":{s},\"drift_contract\":{s},\"replay_summary\":{{\"replay_match\":{s},\"external_effects_disabled\":{s},\"divergence_count\":{d}}}}}",
         .{
             portfolio_impact_json,
             decision_cards_json,
@@ -955,7 +933,7 @@ test "parseCliDemoRequest: unsupported amount fails closed" {
     );
 }
 
-test "runAllowedTradeScenario persists and exposes decision cards and drift contract" {
+test "runAllowedTradeScenario persists and exposes investment cards and drift contract" {
     const result = try runAllowedTradeScenario(std.testing.allocator, std.testing.io, support.operationsThesisInput());
 
     try std.testing.expectEqual(result.basket.basket_id, result.decision_cards.thesis_card.basket_id);
@@ -963,16 +941,8 @@ test "runAllowedTradeScenario persists and exposes decision cards and drift cont
         thesis.computeThesisInputHash(support.operationsThesisInput()),
         result.decision_cards.thesis_card.thesis_id,
     );
-    try std.testing.expectEqualStrings(supplier_payout_beneficiary, result.decision_cards.money_proposal_card.beneficiarySlice());
-    try std.testing.expectEqualStrings(supplier_payout_source_event, result.decision_cards.money_proposal_card.sourceEventSlice());
-    try std.testing.expectEqualStrings(supplier_payout_currency.isoCode(), result.decision_cards.money_proposal_card.currencySlice());
     try std.testing.expect(result.drift_contract.thesis_drift.has_drift);
-    try std.testing.expect(result.drift_contract.payment_drift.has_drift);
-
-    // The supplier payout is a pending obligation in the same combined
-    // impact payload as the trade, and it stays approval-required.
-    try std.testing.expectEqual(supplier_payout_amount_cents, result.portfolio_impact.pending_obligations_after_cents);
-    try std.testing.expect(result.portfolio_impact.any_approval_required);
+    try std.testing.expect(!result.portfolio_impact.cash_buffer_breached_after);
     try std.testing.expect(result.portfolio_impact.explanation_count > 0);
 
     const json = try allocAllowedTradeInterfaceJson(std.testing.allocator, &result);
@@ -982,7 +952,7 @@ test "runAllowedTradeScenario persists and exposes decision cards and drift cont
     try std.testing.expect(std.mem.indexOf(u8, json, "\"decision_cards\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"drift_contract\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"rebalance_suggestion\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"payment_proposal_update\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"payment_proposal_update\"") == null);
 }
 
 const AllowedTradeContracts = struct {
@@ -997,34 +967,16 @@ fn buildAllowedTradeContracts(
     basket: *const basket_mod.Basket,
     execution: *const trade_ticket.PaperExecutionResult,
 ) !AllowedTradeContracts {
-    // The supplier payout is part of the same decision payload as the trade
-    // (V1.3.S4.T3), so it is included as a pending obligation in the
-    // combined portfolio/cash impact even though the trade itself does not
-    // change its approval or cash state.
-    const payout_obligation = impact.PendingObligation{
-        .proposal_id = supplier_payout_proposal_id,
-        .rail = .ach,
-        .destination_id = 9001,
-        .amount_cents = supplier_payout_amount_cents,
-        .approval_state = .pending,
-        .expires_at_ns = supplier_payout_expires_at_ns,
-    };
-    const pending_obligations = [_]impact.PendingObligation{payout_obligation};
-
     const target_impact = impact.computePreTradeImpact(
         account_before,
         basket,
-        &pending_obligations,
         fixture_cash_buffer_threshold_cents,
-        decision_cards_now_ns,
     );
     var realized_impact = impact.computeRealizedTradeImpact(
         account_before,
         basket,
         execution.total_filled_cents,
-        &pending_obligations,
         fixture_cash_buffer_threshold_cents,
-        decision_cards_now_ns,
     );
     const policy_max_single_name_bp: u32 = @as(u32, input.max_single_name_pct) * 100;
     impact.generateExplanations(&realized_impact, policy_max_single_name_bp);
@@ -1037,15 +989,6 @@ fn buildAllowedTradeContracts(
         target_impact.thesis_after_bp,
         realized_impact.thesis_after_bp,
         replay.hashBytes("evidence.ai_infrastructure.positions.v1"),
-        decision_cards_now_ns,
-    ));
-
-    store.saveMoneyProposalCard(try cards.buildMoneyProposalCard(
-        &payout_obligation,
-        supplier_payout_source_event,
-        supplier_payout_beneficiary,
-        supplier_payout_currency,
-        replay.hashBytes("evidence.payment_retry.supplier_acme_us.v1"),
         decision_cards_now_ns,
     ));
 
@@ -1064,31 +1007,12 @@ fn buildAllowedTradeContracts(
         thesis_drift,
         drift_market_buying_power_cents,
     );
-    const payment_drift = try drift.assessPaymentDrift(
-        &decision_cards.money_proposal_card,
-        drift_check_now_ns,
-        drift_retry_window_expiry_ns,
-        drift_evidence_expiry_ns,
-        cards.ApprovalState.approved,
-        drift_payment_available_cash_cents,
-        drift_payment_daily_limit_cents,
-        drift_payment_monthly_limit_cents,
-        drift_payment_policy,
-    );
-    const payment_update = try drift.generateGovernedPaymentProposalUpdate(
-        &decision_cards.money_proposal_card,
-        payment_drift,
-        drift_payment_governance,
-    );
-
     return .{
         .portfolio_impact = realized_impact,
         .decision_cards = decision_cards,
         .drift_contract = .{
             .thesis_drift = thesis_drift,
             .rebalance_suggestion = rebalance,
-            .payment_drift = payment_drift,
-            .payment_proposal_update = payment_update,
         },
     };
 }

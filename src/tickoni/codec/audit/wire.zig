@@ -110,6 +110,9 @@ fn toWirePayload(payload: audit_schema.AuditEvent.Payload) Payload {
             .taxonomy_id = p.taxonomy_id,
             .taxonomy_version = p.taxonomy_version,
             .classification_code = p.classification_code,
+            .account_value_cents = p.account_value_cents,
+            .ticker_exposure_cents = p.ticker_exposure_cents,
+            .sector_exposure_cents = p.sector_exposure_cents,
         } },
         .model_call => |p| .{ .model_call = .{
             .model_id = p.model_id,
@@ -212,6 +215,9 @@ fn fromWirePayload(
             .taxonomy_id = payload.policy_decision.taxonomy_id,
             .taxonomy_version = payload.policy_decision.taxonomy_version,
             .classification_code = payload.policy_decision.classification_code,
+            .account_value_cents = payload.policy_decision.account_value_cents,
+            .ticker_exposure_cents = payload.policy_decision.ticker_exposure_cents,
+            .sector_exposure_cents = payload.policy_decision.sector_exposure_cents,
         } },
         .model_call => .{ .model_call = .{
             .model_id = payload.model_call.model_id,

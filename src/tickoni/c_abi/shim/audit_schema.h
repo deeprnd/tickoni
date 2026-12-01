@@ -17,7 +17,10 @@
 
 /* ─── Tile IDs ─── */
 
-#define AUDIT_SCHEMA_VERSION 3
+/* 4: the policy decision records the order-intent concentration inputs
+   (account_value_cents, ticker_exposure_cents, sector_exposure_cents). */
+#define AUDIT_SCHEMA_VERSION 4
+_Static_assert( AUDIT_SCHEMA_VERSION==4, "AUDIT_HASH_K1 (audit_consts.h) and audit_schema_version_value (build-lib/mod/modules.zig) are the schema version: change all three" );
 
 /* A request trace id (TkEvent.trace_id and every copy of it): 16 opaque
    bytes, W3C Trace Context / OpenTelemetry trace-id order (byte 0 is the
@@ -52,11 +55,12 @@
 #define TILE_ID_TKGATE   "tkgate"
 #define TILE_ID_METRIC  "metric"
 #define TILE_ID_TKDIAG  "tkdiag"
+#define TILE_ID_TKPORT  "tkport"
 
 /* ─── Workspace Names ─── */
 
-#define WKSP_NAME_METRIC    "metric"
-#define WKSP_NAME_METRIC_IN "metric_in"
+#define WKSP_NAME_METRIC    "wkmetric"
+#define WKSP_NAME_METRIC_IN "wkmetric_in"
 
 /* ─── PolicyOutcome (matches Zig audit.PolicyOutcome enum(u8)) ─── */
 
@@ -130,7 +134,13 @@ typedef struct {
     uint8_t   taxonomy_id[32];      /* 60 - taxonomy identifier */
     uint32_t  taxonomy_version;     /* 92 - taxonomy version */
     uint8_t   classification_code[32]; /* 96 - classification code */
-} PolicyDecisionPayload;
+    /* An order intent's concentration inputs (TkEventOrderIntent): the
+       account's total value and the post-trade ticker and sector exposure
+       tkpoly decided on, in the order currency.  0 for every other record. */
+    int64_t   account_value_cents;     /* 128 */
+    int64_t   ticker_exposure_cents;   /* 136 */
+    int64_t   sector_exposure_cents;   /* 144 */
+} PolicyDecisionPayload;              /* 152 */
 
 
 /* ─── Wire-format payload types (for binary serialization) ───
@@ -362,7 +372,7 @@ enum { TK_CASE_AUDIT_LINK_MTU = 128 };
 
 /* The scope of a run's case, as tkcase holds it.  workflow, actor_id and
    account_id come from the opening event (an agent request's model-request
-   scope, or a payment's account); they are zero where the event names none. */
+   scope, or an order intent's account); they are zero where the event names none. */
 typedef struct {
     uint64_t  case_id;                 /* 0  - random, nonzero once the case is open */
     uint64_t  actor_id;                /* 8  */
@@ -488,6 +498,7 @@ _Static_assert( offsetof(AuditHeader, capability_envelope_id)==112UL, "AuditHead
 
 #include "tk_agent_wire.h"
 #include "tk_event_wire.h"
+#include "tk_port_wire.h"
 #include "tk_cnc_app.h"
 #include "tk_diag_fragment.h"
 #include "tkrepl_frag.h"

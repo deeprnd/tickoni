@@ -12,7 +12,7 @@ const replay = @import("replay");
 const thesis = @import("thesis");
 const trade_ticket = @import("trade_ticket");
 
-pub const allowed_trade_event_count: usize = 15;
+pub const allowed_trade_event_count: usize = 12;
 pub const oversized_trade_blocked_event_count: usize = 12;
 pub const restricted_instrument_blocked_event_count: usize = 7;
 
@@ -48,7 +48,6 @@ const model_backend_id = "fixture.ai_infra";
 const model_budget_id = "budget.fixture_paper.live";
 const proposal_type = "trading_order.propose";
 const rebalance_proposal_type = "trading_rebalance.propose";
-const payment_update_proposal_type = "payment_retry.propose";
 const replay_capsule_id = "replay_capsule_ai_infra";
 
 // Quote/affordability/ticket/paper-result hashing reuses replay's canonical
@@ -93,13 +92,12 @@ pub fn buildAllowedTradeChain(
     const raw_hash = thesis.computeThesisInputHash(thesis_input.*);
     const normalized_hash = proposed_basket.basket_id;
     const model_response_hash = hashBytes(model_response.content);
-    const capability_id: u64 = 0; // the trading and payment scopes are not modeled by this fixture
+    const capability_id: u64 = 0; // the trading scope is not modeled by this fixture
     const model_capability_id = modelEnvelopeId(run_id, actor_role, workflow, thesis_input.account_id);
     const quote_response_hash = hashQuoteSnapshot(quote_snapshot);
     const proposal_hash = hashTicket(ticket);
     const paper_response_hash = hashPaperResult(paper_result);
     const rebalance_hash = drift.hashRebalanceSuggestion(&drift_contract.rebalance_suggestion);
-    const payment_update_hash = drift.hashPaymentProposalUpdate(&drift_contract.payment_proposal_update);
 
     var events: [allowed_trade_event_count]audit.AuditEvent = undefined;
     var prev_hash: u64 = 0;
@@ -208,48 +206,16 @@ pub fn buildAllowedTradeChain(
     });
     prev_hash = events[9].header.record_hash;
 
-    events[10] = audit.buildEvent(fixtures_shared.header(10, tile_ids.tkpoly.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .policy_decision = .{
-            .outcome = if (drift_contract.payment_proposal_update.requires_user_action) @backingInt(audit.PolicyOutcome.require_approval) else @backingInt(audit.PolicyOutcome.allow),
-            .rule_id = 1303,
-            .failed_scope_dim = fixtures_shared.parseFixedAsciiBytes(32, firstPaymentScopeDim(&drift_contract.payment_drift)),
-            .source_event_hash = payment_update_hash,
-            .catalog_schema_version = 0,
-            .taxonomy_id = std.mem.zeroes([32]u8),
-            .taxonomy_version = 0,
-            .classification_code = std.mem.zeroes([32]u8),
-        },
-    });
-    prev_hash = events[10].header.record_hash;
-
-    events[11] = audit.buildEvent(fixtures_shared.header(11, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[10] = audit.buildEvent(fixtures_shared.header(10, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
         .proposal = .{
             .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, rebalance_proposal_type),
             .proposal_hash = rebalance_hash,
             .approval_state = 0,
         },
     });
-    prev_hash = events[11].header.record_hash;
+    prev_hash = events[10].header.record_hash;
 
-    events[12] = audit.buildEvent(fixtures_shared.header(12, tile_ids.tkpoly.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .approval_required = .{
-            .action_class = fixtures_shared.parseFixedAsciiBytes(32, drift_contract.payment_proposal_update.actionClassSlice()),
-            .approval_path = fixtures_shared.parseFixedAsciiBytes(32, drift_contract.payment_proposal_update.approvalPathSlice()),
-            .proposal_hash = payment_update_hash,
-        },
-    });
-    prev_hash = events[12].header.record_hash;
-
-    events[13] = audit.buildEvent(fixtures_shared.header(13, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .proposal = .{
-            .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, payment_update_proposal_type),
-            .proposal_hash = payment_update_hash,
-            .approval_state = @backingInt(drift_contract.payment_proposal_update.approval_state),
-        },
-    });
-    prev_hash = events[13].header.record_hash;
-
-    events[14] = audit.buildEvent(fixtures_shared.header(14, tile_ids.tkrepl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[11] = audit.buildEvent(fixtures_shared.header(11, tile_ids.tkrepl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
         .replay_result = .{
             .capsule_id = hashBytes(replay_capsule_id),
             .divergences = replay_result.divergence_count,
@@ -258,11 +224,6 @@ pub fn buildAllowedTradeChain(
     });
 
     return .{ .events = events };
-}
-
-fn firstPaymentScopeDim(result: *const drift.PaymentDriftResult) []const u8 {
-    if (result.condition_count == 0) return "";
-    return result.active_conditions[0].label();
 }
 
 pub fn buildOversizedTradeBlockedChain(

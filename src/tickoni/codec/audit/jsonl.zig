@@ -83,7 +83,10 @@ fn writePayloadJson(payload: schema.AuditEvent.Payload, writer: anytype) !void {
             try writer.print("\"catalog_schema_version\":{d},", .{p.catalog_schema_version});
             try writer.print("\"taxonomy_id\":\"{s}\",", .{std.mem.sliceTo(&p.taxonomy_id, 0)});
             try writer.print("\"taxonomy_version\":{d},", .{p.taxonomy_version});
-            try writer.print("\"classification_code\":\"{s}\"", .{std.mem.sliceTo(&p.classification_code, 0)});
+            try writer.print("\"classification_code\":\"{s}\",", .{std.mem.sliceTo(&p.classification_code, 0)});
+            try writer.print("\"account_value_cents\":{d},", .{p.account_value_cents});
+            try writer.print("\"ticker_exposure_cents\":{d},", .{p.ticker_exposure_cents});
+            try writer.print("\"sector_exposure_cents\":{d}", .{p.sector_exposure_cents});
             try writer.writeAll("}");
         },
         .model_call => |p| {
@@ -300,7 +303,7 @@ test "jsonl formatJsonLine produces consistent hash for same event" {
     std.mem.copyForwards(u8, &event.header.isolation_tier, "retail");
     std.mem.copyForwards(u8, &event.header.release_digest, "abc123");
     std.mem.copyForwards(u8, &event.payload.source_event.source_system, "test");
-    std.mem.copyForwards(u8, &event.payload.source_event.event_type, "payment_initiate");
+    std.mem.copyForwards(u8, &event.payload.source_event.event_type, "trading_order.propose");
     const expected_hash = hash.computeRecordHash(event);
     event.header.record_hash = expected_hash;
 
@@ -347,7 +350,7 @@ test "the host platform fields do not change the record hash" {
             .raw_hash = 1,
         } },
     };
-    std.mem.copyForwards(u8, &event.header.policy_version, "payment.v1");
+    std.mem.copyForwards(u8, &event.header.policy_version, "trading_order.v1");
     std.mem.copyForwards(u8, &event.header.platform_tier, "linux-x86_64");
     const on_linux = hash.computeRecordHash(event);
     @memset(&event.header.platform_tier, 0);
@@ -355,7 +358,7 @@ test "the host platform fields do not change the record hash" {
     std.mem.copyForwards(u8, &event.header.isolation_tier, "anything");
     try std.testing.expectEqual(on_linux, hash.computeRecordHash(event));
     @memset(&event.header.policy_version, 0);
-    std.mem.copyForwards(u8, &event.header.policy_version, "payment.v2");
+    std.mem.copyForwards(u8, &event.header.policy_version, "trading_order.v2");
     try std.testing.expect(on_linux != hash.computeRecordHash(event));
 }
 

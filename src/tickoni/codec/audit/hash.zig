@@ -73,7 +73,10 @@ fn eqlPayload(a: schema.AuditEvent.Payload, b: schema.AuditEvent.Payload) bool {
                 std.mem.eql(u8, &av.failed_scope_dim, &bv.failed_scope_dim) and
                 std.mem.eql(u8, &av.taxonomy_id, &bv.taxonomy_id) and
                 av.taxonomy_version == bv.taxonomy_version and
-                std.mem.eql(u8, &av.classification_code, &bv.classification_code),
+                std.mem.eql(u8, &av.classification_code, &bv.classification_code) and
+                av.account_value_cents == bv.account_value_cents and
+                av.ticker_exposure_cents == bv.ticker_exposure_cents and
+                av.sector_exposure_cents == bv.sector_exposure_cents,
             else => false,
         },
         .model_call => |av| switch (b) {
@@ -209,6 +212,9 @@ pub fn computeWireRecordHash(event: wire.Event) u64 {
             c_abi.ballet.siphashAppend(&sip, &p.taxonomy_id);
             c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.taxonomy_version));
             c_abi.ballet.siphashAppend(&sip, &p.classification_code);
+            c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.account_value_cents));
+            c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.ticker_exposure_cents));
+            c_abi.ballet.siphashAppend(&sip, std.mem.asBytes(&p.sector_exposure_cents));
         },
         3 => {
             const p = &event.payload.model_call;

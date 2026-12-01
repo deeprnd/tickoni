@@ -511,8 +511,10 @@ tk_audit_hash_policy_decision( fd_siphash13_t * sip, PolicyDecisionPayload * p )
          outcome(u8), rule_id(u32), failed_scope_dim(32),
          source_event_hash(u64), catalog_schema_version(u32),
          taxonomy_id(32), taxonomy_version(u32),
-         classification_code(32).  Hash outcome as u8 (backing size
-       of PolicyOutcome enum) to match wire.PolicyDecisionPayload. */
+         classification_code(32), account_value_cents(i64),
+         ticker_exposure_cents(i64), sector_exposure_cents(i64).  Hash
+       outcome as u8 (backing size of PolicyOutcome enum) to match
+       wire.PolicyDecisionPayload. */
     uint8_t outcome_u8 = (uint8_t)p->outcome;
 
     fd_siphash13_append( sip, &outcome_u8, sizeof(outcome_u8) );
@@ -530,6 +532,12 @@ tk_audit_hash_policy_decision( fd_siphash13_t * sip, PolicyDecisionPayload * p )
                          sizeof(p->taxonomy_version) );
     fd_siphash13_append( sip, p->classification_code,
                          sizeof(p->classification_code) );
+    fd_siphash13_append( sip, (uchar *)&p->account_value_cents,
+                         sizeof(p->account_value_cents) );
+    fd_siphash13_append( sip, (uchar *)&p->ticker_exposure_cents,
+                         sizeof(p->ticker_exposure_cents) );
+    fd_siphash13_append( sip, (uchar *)&p->sector_exposure_cents,
+                         sizeof(p->sector_exposure_cents) );
 }
 
 static uint64_t
@@ -770,7 +778,7 @@ tk_audit_build_policy_update( AuditEvent * event, TkEventPolicyUpdate const * u 
     uint8_t const result = u->result;
     uint8_t const op     = u->op;
     event->policy_decision.rule_id = u->applied_version;
-    tk_payment_policy_version( event->header.policy_version, u->applied_version );
+    tk_order_policy_version( event->header.policy_version, u->applied_version );
     char const * dim = NULL;
     if( result==TK_POLICY_RESULT_DENIED_ROLE )        dim = "actor_role";
     else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
@@ -782,6 +790,38 @@ tk_audit_build_policy_update( AuditEvent * event, TkEventPolicyUpdate const * u 
                        op==TK_POLICY_OP_UPDATE ? "policy_update.update" :
                        op==TK_POLICY_OP_DELETE ? "policy_update.delete" : "policy_update";
     memcpy( event->policy_decision.classification_code, cls, strlen( cls ) );
+}
+
+/* The failed_scope_dim name of a TK_ORDER_SCOPE_* code; NULL for none. */
+static char const *
+tk_audit_order_scope_name( uint8_t scope ) {
+    switch( scope ) {
+    case TK_ORDER_SCOPE_POLICY:               return "policy";
+    case TK_ORDER_SCOPE_NOTIONAL_PER_ORDER:   return "notional_per_order";
+    case TK_ORDER_SCOPE_PORTFOLIO_EXPOSURE:   return "portfolio_exposure";
+    case TK_ORDER_SCOPE_TICKER_CONCENTRATION: return "ticker_concentration";
+    case TK_ORDER_SCOPE_SECTOR_CONCENTRATION: return "sector_concentration";
+    default:                                  return NULL;
+    }
+}
+
+static void
+tk_audit_build_order_intent( AuditEvent * event, TkEventOrderIntent const * o ) {
+    uint32_t const v = o->policy_version;
+    event->policy_decision.rule_id = v;
+    tk_order_policy_version( event->header.policy_version, v );
+    char const * dim = tk_audit_order_scope_name( o->failed_scope );
+    if( dim ) memcpy( event->policy_decision.failed_scope_dim, dim, strlen( dim ) );
+    char const * sector = tk_gics_sector_id( o->sector );
+    if( sector[0] ) {
+        static char const taxonomy[] = TK_GICS_SECTOR_TAXONOMY_ID;
+        memcpy( event->policy_decision.taxonomy_id, taxonomy, sizeof(taxonomy)-1UL );
+        event->policy_decision.taxonomy_version = TK_GICS_TAXONOMY_VERSION;
+        memcpy( event->policy_decision.classification_code, sector, strlen( sector ) );
+    }
+    event->policy_decision.account_value_cents   = o->account_value_cents;
+    event->policy_decision.ticker_exposure_cents = o->ticker_exposure_cents;
+    event->policy_decision.sector_exposure_cents = o->sector_exposure_cents;
 }
 
 /* A spine event: a run-end control, or a policy_decision record. */
@@ -800,11 +840,11 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
     if( msg->version!=TK_EVENT_WIRE_VERSION ) return 0;
     if( decision>POLICY_REQUIRE_MORE_EVIDENCE ) return 0;
     if( msg->source==0U || msg->source>=TK_EVENT_SOURCE_CNT ) return 0;
-    if( msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+    if( msg->kind!=TK_EVENT_KIND_ORDER_INTENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
         msg->kind!=TK_EVENT_KIND_POLICY_UPDATE ) return 0;
     if( (msg->flags & TK_EVENT_FLAG_DISPATCHED) &&
         (decision!=(uint8_t)POLICY_ALLOW ||
-         (msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+         (msg->kind!=TK_EVENT_KIND_ORDER_INTENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
          memcmp( msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by) )) ) return 0;
     ctx->stage_source = msg->source;
     ctx->stage_ordinal = msg->global_ordinal;
@@ -831,15 +871,13 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
     event->policy_decision.outcome         = (PolicyOutcome)decision;
     event->policy_decision.source_event_hash = msg->event_hash;
 
-    /* A payment records the payment policy version tkpoly decided it under
-       (0: none set yet), as its rule and as the header's policy version.  A
-       payment tkpoly did not decide (a malformed event tknorm dropped)
-       carries 0 from tkings. */
-    if( msg->kind==TK_EVENT_KIND_PAYMENT ) {
-        uint32_t const v = msg->body.payment.policy_version;
-        event->policy_decision.rule_id = v;
-        tk_payment_policy_version( event->header.policy_version, v );
-    }
+    /* An order intent records the trading order policy version tkpoly decided
+       it under (0: none set yet), as its rule and as the header's policy
+       version; the dimension that denied it; its sector under gics_sector; and
+       the concentration inputs tkpoly stamped.  An order tkpoly did not decide
+       (a malformed event tknorm dropped) carries 0 from tkings. */
+    if( msg->kind==TK_EVENT_KIND_ORDER_INTENT )
+        tk_audit_build_order_intent( event, &msg->body.order_intent );
     /* failed_scope_dim, taxonomy_id, etc. are zeroed by memset above. */
 
     if( msg->kind==TK_EVENT_KIND_POLICY_UPDATE )

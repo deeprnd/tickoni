@@ -5,7 +5,7 @@
   "run_id": "run_ai_infra_demo_oversized_25000",
   "expected_basket_id": 37245803745511443,
   "expected_proposal_hash": 9842822358122554107,
-  "schema_version": 1,
+  "schema_version": 2,
   "policy_version": "v1",
   "catalog_schema_version": 2,
   "taxonomy_version": 2025,

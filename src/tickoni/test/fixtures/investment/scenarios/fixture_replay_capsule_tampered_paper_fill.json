@@ -3,7 +3,7 @@
   "schema": "tickoni.replay_capsule",
   "capsule_id": "replay_capsule_ai_infra_tampered_paper_fill",
   "run_id": "run_ai_infra_demo_0001",
-  "schema_version": 1,
+  "schema_version": 2,
   "policy_version": "v1",
   "catalog_schema_version": 2,
   "taxonomy_version": 2025,
@@ -15,8 +15,7 @@
   "audit_chain_hash": "audit_chain_hash_allowed_2000",
   "expected_basket_id": 4467280193722107233,
   "expected_proposal_hash": 3521237380946101352,
-  "expected_rebalance_hash": 9465165425748974606,
-  "expected_payment_update_hash": 16939924567544668299,
+  "expected_rebalance_hash": 17226812808570988173,
   "model_substitutions": [
     {
       "request_hash": 1475570507200268938,
@@ -56,7 +55,6 @@
     "proposal_hash_matches": "proposal_hash_ticket_ai_infra_2000_market",
     "affordability_outcome_matches": "allow",
     "policy_outcome_matches": "allow",
-    "rebalance_requires_user_action": true,
-    "payment_update_requires_user_action": true
+    "rebalance_requires_user_action": true
   }
 }
