@@ -52,7 +52,7 @@ fn doctorMain(gpa: std.mem.Allocator, io: std.Io, parsed: cli.Parser) !void {
     const format: doctor_output.Format = if (parsed.flags.json) .json else .text;
     var buf: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buf);
-    try doctor_output.runAndFormat(io, gpa, format, &writer);
+    _ = try doctor_output.runAndFormat(io, gpa, format, &writer);
     try std.Io.File.writeStreamingAll(std.Io.File.stdout(), io, writer.buffered());
 }
 
@@ -151,8 +151,8 @@ test "version output format" {
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Build ID:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Git:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "OS:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Runtime Tier:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Isolation Tier:") != null);
+    // Every platform runs the same runtime contract: no capability tier.
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Tier") == null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Policy Schema:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Replay Schema:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Compiler:") != null);
@@ -167,7 +167,8 @@ test "doctor --plain output" {
     defer std.testing.allocator.free(result.stderr);
 
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "tickoni doctor") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Platform tier:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "OS: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "tier") == null);
 }
 
 test "doctor --json output" {
@@ -194,7 +195,9 @@ test "doctor --json output" {
     };
 
     // Check required fields exist.
-    try std.testing.expect(obj.get("platform_tier") != null);
+    try std.testing.expect(obj.get("os") != null);
+    try std.testing.expect(obj.get("arch") != null);
+    try std.testing.expect(obj.get("platform_tier") == null);
     try std.testing.expect(obj.get("result") != null);
     try std.testing.expect(obj.get("checks") != null);
 

@@ -1,23 +1,22 @@
-/// v2.14.S8.T1: single source of truth for tile id -> behavior. Before this
-/// file, tile identity was independently mapped in several places: supervisor's
-/// spawn (position-indexed), supervisor's snapshotProcessMetrics
-/// (string-matched), and process.zig's counter indices
-/// (positionally assumed, unowned).
+/// Single source of truth for what the supervisor, the topology validator and
+/// the launch path know about a tile type: its CNC counter schema, its link
+/// cardinality, how many instances a topology may run, its part in the
+/// diagnostic fan-in, and whether it stops itself at the run's event count.
 ///
 /// This registry follows Firedancer's TILES[] + one-dispatcher pattern: one
-/// array of TileEntry, looked up by TileId, that owns a tile's counter
-/// schema and link cardinality. Consumers look up tile identity here.
+/// array of TileEntry, looked up by TileId. Consumers look up tile identity
+/// here instead of assuming a tile's position.
 const std = @import("std");
 const rt = @import("runtime");
 const c_abi = @import("c_abi");
 const tile_ids = rt.tile_ids;
+/// Every tile's CNC app slot numbers (shim/tk_cnc_app.h): the C publisher
+/// writes the slot this registry reads.
+const slot = c_abi.cnc.app_slot;
 
-/// Named meaning of a cnc app-region counter index, so supervisor.zig's
-/// snapshotProcessMetrics can read counters without knowing per-tile which
-/// index means what. See tiles/payment_pipeline/process.zig's
-/// rt.cnc_counters.appCounterWrite call sites for where each index is
-/// written. Observer tiles (tkrepl, metric, tkdiag) use additional fields
-/// for process visibility.
+/// Named meaning of a cnc app-region counter slot, so supervisor.zig can read
+/// counters without knowing per tile which slot means what. Each tile's stem
+/// shim (`c_abi/shim/tk_*_stem.c`, `stk_publish_counter`) writes its slots.
 pub const CounterField = enum {
     /// tkgate: events forwarded to tkings.
     api_published,
@@ -83,16 +82,16 @@ pub const CounterSchemaEntry = struct {
 /// tkpoly's slots (tk_cnc_app.h): its counters, the version, and one limit
 /// gauge per supported currency, so a new currency needs no edit here.
 const tkpoly_counters: []const CounterSchemaEntry = blk: {
-    const slot = c_abi.tkpoly;
+    const tkpoly = c_abi.tkpoly;
     const n_currency = c_abi.currency.count;
     var out: [5 + n_currency]CounterSchemaEntry = undefined;
-    out[0] = .{ .idx = slot.cnc_slot_allowed, .field = .allowed };
-    out[1] = .{ .idx = slot.cnc_slot_denied, .field = .denied };
-    out[2] = .{ .idx = slot.cnc_slot_updates_applied, .field = .policy_updates_applied };
-    out[3] = .{ .idx = slot.cnc_slot_updates_denied, .field = .policy_updates_denied };
-    out[4] = .{ .idx = slot.cnc_slot_policy_version, .field = .policy_version };
+    out[0] = .{ .idx = tkpoly.cnc_slot_allowed, .field = .allowed };
+    out[1] = .{ .idx = tkpoly.cnc_slot_denied, .field = .denied };
+    out[2] = .{ .idx = tkpoly.cnc_slot_updates_applied, .field = .policy_updates_applied };
+    out[3] = .{ .idx = tkpoly.cnc_slot_updates_denied, .field = .policy_updates_denied };
+    out[4] = .{ .idx = tkpoly.cnc_slot_policy_version, .field = .policy_version };
     for (c_abi.currency.all, 0..) |cur, i| {
-        out[5 + i] = .{ .idx = slot.cnc_slot_limit0 + cur.index(), .field = .policy_limit_cents, .lane = @intCast(cur.index()) };
+        out[5 + i] = .{ .idx = tkpoly.cnc_slot_limit0 + cur.index(), .field = .policy_limit_cents, .lane = @intCast(cur.index()) };
     }
     const final = out;
     break :blk &final;
@@ -124,6 +123,11 @@ pub const TileEntry = struct {
     /// Role in the diagnostic fan-in. Links to and from tkdiag are validated
     /// separately from `in_cnt`/`out_cnt`; see `validate`.
     diag: DiagRole = .none,
+    /// The tile stops itself once it has processed the run's event count
+    /// (its SHOULD_SHUTDOWN gates on it). A run is complete when every
+    /// event-gated tile of its topology has exited (Supervisor.runComplete);
+    /// the other tiles run until HALT or, for tkrepl, until its replay ends.
+    event_gated: bool = false,
 };
 
 /// Link-count rule for a tile whose links depend on how many tkmodl instances a
@@ -179,30 +183,33 @@ pub const entries = [_]TileEntry{
         // Its one input is its only source: tkgate's output where the topology
         // has tkgate, otherwise a link fed from outside the tile graph (a test
         // harness, later tkrepl).
-        .counters = &.{ .{ .idx = 0, .field = .produced }, .{ .idx = 1, .field = .ingest_invalid } },
+        .counters = &.{ .{ .idx = slot.TK_CNC_TKINGS_PRODUCED, .field = .produced }, .{ .idx = slot.TK_CNC_TKINGS_INVALID, .field = .ingest_invalid } },
         .in_cnt = 1,
         .out_cnt = 1,
         .diag = .producer,
+        .event_gated = true,
     },
     // tknorm migrated to fd_stem tile — lifecycle owned by
     // TK_NORM_RUN's privileged_init / stem_run.
     .{
         .id = tile_ids.tknorm,
-        .counters = &.{ .{ .idx = 0, .field = .normalized }, .{ .idx = 1, .field = .invalid } },
+        .counters = &.{ .{ .idx = slot.TK_CNC_TKNORM_NORMALIZED, .field = .normalized }, .{ .idx = slot.TK_CNC_TKNORM_INVALID, .field = .invalid } },
         .in_cnt = 1,
         .out_cnt = 1,
         .cardinality = .spine_fan,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkdedu migrated to fd_stem tile — lifecycle owned by
     // TK_DEDU_RUN's privileged_init / stem_run.
     .{
         .id = tile_ids.tkdedu,
-        .counters = &.{.{ .idx = 0, .field = .duplicates }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKDEDU_DUPLICATES, .field = .duplicates }},
         .in_cnt = 1,
         .out_cnt = 1,
         .cardinality = .spine_fan,
         .diag = .producer,
+        .event_gated = true,
     },
     .{
         .id = tile_ids.tkpoly,
@@ -211,15 +218,17 @@ pub const entries = [_]TileEntry{
         .out_cnt = 1,
         .cardinality = .spine_fan,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkaudt migrated to fd_stem tile (Phase 4.1) — lifecycle owned by
     // TK_AUDIT_RUN's privileged_init / stem_run.
     .{
         .id = tile_ids.tkaudt,
-        .counters = &.{.{ .idx = 0, .field = .audited }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKAUDT_AUDITED, .field = .audited }},
         .in_cnt = 1,
         .cardinality = .audit_fan_in,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkrepl: the replay side-channel (tk_repl_stem.c). Where the topology has
     // tkcase, one input (the case capsule tkcase streams it) and one output
@@ -228,7 +237,7 @@ pub const entries = [_]TileEntry{
     // which tkdiag also reads.
     .{
         .id = tile_ids.tkrepl,
-        .counters = &.{ .{ .idx = 0, .field = .replay_checked }, .{ .idx = 1, .field = .replay_match } },
+        .counters = &.{ .{ .idx = slot.TK_CNC_TKREPL_REPLAY_CHECKED, .field = .replay_checked }, .{ .idx = slot.TK_CNC_TKREPL_REPLAY_MATCH, .field = .replay_match } },
         .cardinality = .replay,
     },
     // metric: fd_stem tile — delegates to fd_metric_tile.c's stem loop via
@@ -238,8 +247,8 @@ pub const entries = [_]TileEntry{
     .{
         .id = tile_ids.metric,
         .counters = &.{
-            .{ .idx = 0, .field = .metric_snapshots },
-            .{ .idx = 2, .field = .metric_boot_timestamp },
+            .{ .idx = slot.TK_CNC_METRIC_SNAPSHOTS, .field = .metric_snapshots },
+            .{ .idx = slot.TK_CNC_METRIC_BOOT_TS, .field = .metric_boot_timestamp },
         },
         .in_cnt = 0,
         .out_cnt = 0,
@@ -256,11 +265,11 @@ pub const entries = [_]TileEntry{
     .{
         .id = tile_ids.tkdiag,
         .counters = &.{
-            .{ .idx = 0, .field = .diag_crashed_tile },
-            .{ .idx = 1, .field = .diag_sandbox_failures },
-            .{ .idx = 2, .field = .diag_tiles_reporting },
-            .{ .idx = 3, .field = .diag_fragments_accepted },
-            .{ .idx = 4, .field = .diag_fragments_rejected },
+            .{ .idx = slot.TK_CNC_TKDIAG_CRASHED_TILE, .field = .diag_crashed_tile },
+            .{ .idx = slot.TK_CNC_TKDIAG_SANDBOX_FAILURES, .field = .diag_sandbox_failures },
+            .{ .idx = slot.TK_CNC_TKDIAG_TILES_REPORTING, .field = .diag_tiles_reporting },
+            .{ .idx = slot.TK_CNC_TKDIAG_FRAGS_ACCEPTED, .field = .diag_fragments_accepted },
+            .{ .idx = slot.TK_CNC_TKDIAG_FRAGS_REJECTED, .field = .diag_fragments_rejected },
         },
         .diag = .collector,
     },
@@ -269,11 +278,12 @@ pub const entries = [_]TileEntry{
     // Slots 0/1 are allowed (served from a captured result) and denied.
     .{
         .id = tile_ids.tkmodl,
-        .counters = &.{ .{ .idx = 0, .field = .allowed }, .{ .idx = 1, .field = .denied } },
+        .counters = &.{ .{ .idx = slot.TK_CNC_TKMODL_ALLOWED, .field = .allowed }, .{ .idx = slot.TK_CNC_TKMODL_DENIED, .field = .denied } },
         .in_cnt = 1,
         .out_cnt = 2,
         .max_instances = rt.model_tier.max_model_instances,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkagnt: the agent worker. One agent-request input and one result input
     // per configured tkmodl; one request output per tkmodl plus the audit
@@ -282,14 +292,15 @@ pub const entries = [_]TileEntry{
     .{
         .id = tile_ids.tkagnt,
         .counters = &.{
-            .{ .idx = 0, .field = .agent_dispatched },
-            .{ .idx = 1, .field = .agent_results },
-            .{ .idx = 2, .field = .agent_denied },
-            .{ .idx = 3, .field = .agent_tokens },
-            .{ .idx = 4, .field = .agent_embeddings },
+            .{ .idx = slot.TK_CNC_TKAGNT_DISPATCHED, .field = .agent_dispatched },
+            .{ .idx = slot.TK_CNC_TKAGNT_RESULTS, .field = .agent_results },
+            .{ .idx = slot.TK_CNC_TKAGNT_DENIED, .field = .agent_denied },
+            .{ .idx = slot.TK_CNC_TKAGNT_TOKENS, .field = .agent_tokens },
+            .{ .idx = slot.TK_CNC_TKAGNT_EMBEDDINGS, .field = .agent_embeddings },
         },
         .cardinality = .agent_fan,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkdisp: the agent dispatch scheduler. The event link from tkcase and
     // tkagnt's terminal results in; the agent request link to tkagnt out. Its
@@ -297,10 +308,11 @@ pub const entries = [_]TileEntry{
     // requests it has sent.
     .{
         .id = tile_ids.tkdisp,
-        .counters = &.{.{ .idx = 0, .field = .dispatch_scheduled }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKDISP_SCHEDULED, .field = .dispatch_scheduled }},
         .in_cnt = 2,
         .out_cnt = 1,
         .diag = .producer,
+        .event_gated = true,
     },
     // tkcase: the case router (tk_case_stem.c). One event input from tkdedu;
     // outputs to tkpoly and tkdisp (every event, stamped with the run's case
@@ -309,11 +321,12 @@ pub const entries = [_]TileEntry{
     // forwarded event fragment count (tkpoly and tkdisp).
     .{
         .id = tile_ids.tkcase,
-        .counters = &.{.{ .idx = 0, .field = .forwarded }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKCASE_FORWARDED, .field = .forwarded }},
         .in_cnt = 1,
         .out_cnt = 2,
         .cardinality = .case_fan,
         .diag = .producer,
+        .event_gated = true,
     },
     // tktool and tkadpt: config-driven placeholders of the full workflow
     // (tk_pass_stem.c). They carry no tool or adapter logic: idle bounded
@@ -321,13 +334,13 @@ pub const entries = [_]TileEntry{
     // count of input fragments consumed.
     .{
         .id = tile_ids.tktool,
-        .counters = &.{.{ .idx = 0, .field = .tool_consumed }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKPASS_CONSUMED, .field = .tool_consumed }},
         .in_cnt = 1,
         .out_cnt = 2,
     },
     .{
         .id = tile_ids.tkadpt,
-        .counters = &.{.{ .idx = 0, .field = .adapter_consumed }},
+        .counters = &.{.{ .idx = slot.TK_CNC_TKPASS_CONSUMED, .field = .adapter_consumed }},
         .in_cnt = 1,
         .out_cnt = 1,
     },
@@ -336,10 +349,11 @@ pub const entries = [_]TileEntry{
     // its one output is tkings's input, a reliable link.
     .{
         .id = tile_ids.tkgate,
-        .counters = &.{ .{ .idx = 0, .field = .api_published }, .{ .idx = 1, .field = .api_wire_invalid } },
+        .counters = &.{ .{ .idx = slot.TK_CNC_TKGATE_PUBLISHED, .field = .api_published }, .{ .idx = slot.TK_CNC_TKGATE_WIRE_INVALID, .field = .api_wire_invalid } },
         .in_cnt = 1,
         .out_cnt = 1,
         .diag = .producer,
+        .event_gated = true,
     },
 };
 

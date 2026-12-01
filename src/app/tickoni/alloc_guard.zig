@@ -1,10 +1,12 @@
 //! Post-initialization allocation guard for tile children (SEC-20).
 //!
-//! Test builds on Linux (glibc) only. The C half,
-//! src/tickoni/test/alloc_guard/tk_alloc_guard.c, is linked into
-//! tickoni-supervisor only when -Dtest=true and replaces the libc heap and
-//! page-mapping entry points; this file adds the Zig half and arms both at
-//! the init/run boundary through tile_run.c's hooks. Any allocation,
+//! Test builds on every OS. The C half,
+//! src/tickoni/test/alloc_guard/tk_alloc_guard.c with the file for the target
+//! OS (tk_alloc_guard_{linux,macos,windows}.c), is linked into
+//! tickoni-supervisor only when -Dtest=true and routes the libc heap and
+//! page-mapping entry points through the guard (each OS file says how); this
+//! file adds the Zig half and arms both at the init/run boundary through
+//! tile_run.c's hooks. Any allocation,
 //! reallocation or free between the end of tile initialization and the end
 //! of the run loop aborts the tile. Callers gate every use on
 //! `rt.test_build.enabled and supported`, so production builds never
@@ -15,9 +17,15 @@ const rt = @import("runtime");
 
 const SelfTest = rt.launch_spec.AllocGuardSelfTest;
 
-/// The guard exists only where its C half is linked.
-pub const supported = builtin.os.tag == .linux and builtin.abi.isGnu();
+/// The guard exists only where its C half is linked: glibc Linux, macOS and
+/// Windows, the platforms Tickoni ships on.
+pub const supported = switch (builtin.os.tag) {
+    .linux => builtin.abi.isGnu(),
+    .macos, .windows => true,
+    else => false,
+};
 
+extern fn tk_alloc_guard_install() void;
 extern fn tk_alloc_guard_arm() void;
 extern fn tk_alloc_guard_disarm() void;
 extern fn tk_alloc_guard_check(what: [*:0]const u8) void;
@@ -84,8 +92,22 @@ pub fn wrap(child: std.mem.Allocator) std.mem.Allocator {
 /// makes the tile commit that one violation right after arming.
 pub fn install(mode: SelfTest) void {
     self_test = mode;
+    tk_alloc_guard_install();
     tk_tile_run_set_alloc_hooks(&arm, &disarm);
 }
+
+/// One page from the OS page allocator, through the entry point the guard
+/// watches on this OS. Used only by the `.mmap` self-test.
+fn mapOnePage() ?*anyopaque {
+    if (builtin.os.tag == .windows) {
+        const mem_commit_reserve: u32 = 0x3000; // MEM_COMMIT | MEM_RESERVE
+        const page_readwrite: u32 = 0x04;
+        return VirtualAlloc(null, std.heap.page_size_min, mem_commit_reserve, page_readwrite);
+    }
+    return std.c.mmap(null, std.heap.page_size_min, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+}
+
+extern "kernel32" fn VirtualAlloc(addr: ?*anyopaque, size: usize, alloc_type: u32, protect: u32) callconv(.winapi) ?*anyopaque;
 
 fn arm() callconv(.c) void {
     tk_alloc_guard_arm();
@@ -95,7 +117,7 @@ fn arm() callconv(.c) void {
     switch (self_test) {
         .off => {},
         .libc_malloc => sink.* = std.c.malloc(1),
-        .mmap => sink.* = std.c.mmap(null, std.heap.page_size_min, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0),
+        .mmap => sink.* = mapOnePage(),
         .zig_allocator => sink.* = if (guarded.allocator().alloc(u8, 1)) |m| m.ptr else |_| null,
     }
 }
