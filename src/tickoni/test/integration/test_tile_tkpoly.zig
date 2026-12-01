@@ -6,6 +6,7 @@ const rt = @import("runtime");
 const supervisor_mod = @import("supervisor");
 const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
+const capenv = @import("capability").envelope;
 const topologies = @import("topologies");
 const util = @import("util");
 
@@ -1187,10 +1188,12 @@ test "tkpoly_policy: only the policy_admin role may change the policy" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    // Every other known role reaches tkpoly and is denied there. An absent or
+    // unknown role never gets this far: tkgate refuses it (test_tile_tkgate.zig).
     const events = [_]TkEvent{
-        policyEventAs(0, tkpoly_api.op_create, 2, 100_000), // a known non-admin role
-        policyEventAs(1, tkpoly_api.op_create, 0, 100_000), // no role
-        policyEventAs(2, tkpoly_api.op_create, 255, 100_000), // an unknown role
+        policyEventAs(0, tkpoly_api.op_create, ingest.ActorRole.payment_exception_investigator.code(), 100_000),
+        policyEventAs(1, tkpoly_api.op_create, ingest.ActorRole.reconciliation_investigator.code(), 100_000),
+        policyEventAs(2, tkpoly_api.op_create, ingest.ActorRole.trading_ops_reviewer.code(), 100_000),
         payment(0), // still no policy
     };
 
@@ -1324,7 +1327,7 @@ test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     // A non-admin update that claims it was already applied at version 9.
-    var forged = policyEventAs(0, tkpoly_api.op_create, 2, 1_000);
+    var forged = policyEventAs(0, tkpoly_api.op_create, ingest.ActorRole.payment_exception_investigator.code(), 1_000);
     forged.body.policy_update.result = tkpoly_api.result_applied;
     forged.body.policy_update.applied_version = 9;
     const events = [_]TkEvent{ forged, payment(0) };
@@ -1410,4 +1413,182 @@ test "tkpoly_policy: each currency is held to its own limit (SEC-23)" {
         .{ .idx = 11, .outcome = c_abi.tkaudit.POLICY_MALFORMED_DROP },
     };
     for (want) |w| try std.testing.expectEqual(w.outcome, c_abi.tkaudit.recordOutcome(scratch, w.idx));
+}
+
+test "tkpoly_policy: a policy update is decided on the event-level role alone (D6)" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    // The body byte that held the role until wire version 3 is padding: a
+    // non-admin update whose body still says admin is denied, and an admin
+    // update whose body says otherwise is applied.
+    var forged = policyEventAs(0, tkpoly_api.op_create, ingest.ActorRole.trading_ops_reviewer.code(), 1_000);
+    forged.body.policy_update._pad1 = tkpoly_api.role_admin;
+    var admin = policyEvent(1, tkpoly_api.op_create, 1_000);
+    admin.body.policy_update._pad1 = ingest.ActorRole.trading_ops_reviewer.code();
+    const events = [_]TkEvent{ forged, admin };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess() catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_applied);
+    try std.testing.expectEqual(@as(u64, 1), metrics.policy_updates_denied);
+    try assertNoCrash(&sup);
+    try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_DENY, 0, "policy_update.create", "actor_role");
+    try expectPolicyRecord(&sup, 1, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
+}
+
+// ---------------------------------------------------------------------------
+// Capability envelope (capability-envelope-story.md, step 4): tkpoly stamps the
+// id of each decided event's request envelope; the expected ids come from the
+// Zig mirror (schema/capability/envelope.zig), not from the C under test.
+// ---------------------------------------------------------------------------
+
+/// An agent request with a complete scope, as the terminal would send it.
+fn agentRequest(n: u64) TkEvent {
+    var ev = std.mem.zeroes(TkEvent);
+    ev.version = c_abi.tkgate.event_wire_version;
+    ev.kind = ingest.kind_agent_request;
+    ev.source = 1; // TK_EVENT_SOURCE_TKGATE
+    ev.trace_id = c_abi.trace_id.fromInt(5_000 + n);
+    ev.idempotency_key = 1_000_000 + n;
+    const r = &ev.body.agent_request;
+    r.version = c_abi.tkagnt.wire_version;
+    r.request_type = c_abi.tkagnt.request_chat;
+    r.prompt_ref.prompt_len = 16;
+    r.prompt_ref.prompt_hash = 0x1234;
+    const sc = &r.scope;
+    sc.version = c_abi.tkmodl.wire_version;
+    sc.actor_id = 2_001;
+    sc.account_id = 3_001;
+    setText(&sc.capability, "trading_order.propose");
+    setText(&sc.actor_role, "ops_reviewer");
+    setText(&sc.workflow, "trading_control");
+    setText(&sc.policy_version, "v1");
+    setText(&sc.budget_id, "budget.fixture");
+    setText(&sc.model_id, "fixture.ai_infra");
+    setText(&sc.capability_envelope_id, "capenv.label"); // a label, not hashed
+    return ev;
+}
+
+fn setText(dst: []u8, text: []const u8) void {
+    @memset(dst, 0);
+    @memcpy(dst[0..text.len], text);
+}
+
+test "tkpoly_envelope: each decided payment, agent request and policy update carries its envelope id; drops carry none" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var malformed = paymentIn(3, .usd, 700);
+    malformed.body.payment.malformed = 1;
+    const events = [_]TkEvent{
+        policyEventIn(0, tkpoly_api.op_create, .usd, 1_000), // 0: under payment.v0
+        paymentIn(0, .usd, 900), // 1: allow, under payment.v1
+        paymentIn(1, .usd, 1_100), // 2: deny, under payment.v1
+        agentRequest(0), // 3: allow
+        paymentIn(0, .usd, 900), // 4: a duplicate of 1
+        malformed, // 5: dropped by tknorm
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer {
+        sup.stopProcess() catch |err| @panic(@errorName(err));
+        sup.deinit();
+    }
+    var feed: Harness = .{};
+    defer feed.finish();
+    try startEvents(&sup, &feed, run_dir, &events);
+    waitForAudit(&sup, events.len);
+    try assertNoCrash(&sup);
+    const scratch = try auditScratch(&sup);
+    try std.testing.expectEqual(@as(usize, events.len), c_abi.tkaudit.recordCount(scratch));
+
+    var pv: [32]u8 = undefined;
+    const policy_id = capenv.id(.{
+        .capability = "policy.modify",
+        .actor_id = ingest.terminal_actor_id,
+        .actor_role = "policy_admin",
+        .workflow = "policy_administration",
+        .case_id = 0,
+        .run_id = 0,
+        .environment = rt.manifest.testing.environment,
+        .policy_version = capenv.paymentPolicyVersion(&pv, 0),
+        .scope = .{ .policy = .{ .op = tkpoly_api.op_create, .currency = ingest.Currency.usd.wire(), .limit_cents = 1_000 } },
+    });
+    var payment_ids: [2]u64 = undefined;
+    for (&payment_ids, 1..) |*want, i| {
+        const ev = events[i];
+        want.* = capenv.id(.{
+            .capability = "payment_retry.propose",
+            .actor_id = ingest.terminal_actor_id,
+            .actor_role = @tagName(ingest.payment_role),
+            .workflow = @tagName(ingest.payment_workflow),
+            .case_id = 0, // this topology has no tkcase
+            .run_id = 0,
+            .environment = rt.manifest.testing.environment,
+            .policy_version = capenv.paymentPolicyVersion(&pv, 1),
+            .scope = .{ .payment = .{ .account_id = ev.body.payment.account_id, .currency = ev.body.payment.currency, .amount_cents = ev.body.payment.amount_cents } },
+        });
+    }
+    const agent_id = capenv.id(.{
+        .capability = "trading_order.propose",
+        .actor_id = 2_001,
+        .actor_role = "ops_reviewer",
+        .workflow = "trading_control",
+        .case_id = 0,
+        .run_id = 3 + 1, // the run tkdisp would give source offset 3
+        .environment = rt.manifest.testing.environment,
+        .policy_version = "v1",
+        .budget_id = "budget.fixture",
+        .scope = .{ .model = .{ .account_id = 3_001, .model_id = "fixture.ai_infra" } },
+    });
+
+    const want = [_]struct { outcome: u8, id: u64 }{
+        .{ .outcome = c_abi.tkaudit.POLICY_ALLOW, .id = policy_id },
+        .{ .outcome = c_abi.tkaudit.POLICY_ALLOW, .id = payment_ids[0] },
+        .{ .outcome = c_abi.tkaudit.POLICY_DENY, .id = payment_ids[1] },
+        .{ .outcome = c_abi.tkaudit.POLICY_ALLOW, .id = agent_id },
+        .{ .outcome = c_abi.tkaudit.POLICY_DUPLICATE_DROP, .id = 0 },
+        .{ .outcome = c_abi.tkaudit.POLICY_MALFORMED_DROP, .id = 0 },
+    };
+    for (want, 0..) |w, i| {
+        try std.testing.expectEqual(w.outcome, c_abi.tkaudit.recordOutcome(scratch, i));
+        try std.testing.expectEqual(w.id, c_abi.tkaudit.recordCapabilityEnvelope(scratch, i));
+    }
+    // Distinct requests, distinct ids.
+    try std.testing.expect(policy_id != payment_ids[0] and payment_ids[0] != payment_ids[1] and payment_ids[1] != agent_id);
+}
+
+test "tkpoly_envelope: identical input yields identical envelope ids across runs" {
+    var ids: [2][3]u64 = undefined;
+    for (&ids) |*run_ids| {
+        var tmp = util.tmpDir();
+        defer tmp.cleanup();
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+        const events = [_]TkEvent{ policyEvent(0, tkpoly_api.op_create, 1_000), payment(0), agentRequest(0) };
+
+        var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+        defer sup.deinit();
+        var feed: Harness = .{};
+        try startEvents(&sup, &feed, run_dir, &events);
+        waitForAudit(&sup, events.len);
+        const scratch = try auditScratch(&sup);
+        for (run_ids, 0..) |*id, i| id.* = c_abi.tkaudit.recordCapabilityEnvelope(scratch, i);
+        feed.finish();
+        try sup.stopProcess();
+    }
+    for (ids[0]) |id| try std.testing.expect(id != 0);
+    try std.testing.expectEqualSlices(u64, &ids[0], &ids[1]);
 }

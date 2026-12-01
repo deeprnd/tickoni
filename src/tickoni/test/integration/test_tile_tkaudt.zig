@@ -38,6 +38,7 @@ const rt = runtime;
 const tile_ids = runtime.tile_ids;
 const supervisor_mod = @import("supervisor");
 const ingest = @import("ingest_harness");
+const capenv = @import("capability").envelope;
 const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
@@ -248,6 +249,9 @@ test "tkaudt_integration: Hash chain verification" {
         try std.testing.expect(c_abi.tkaudit.recordHash(scratch, i) != 0);
         try std.testing.expectEqual(@as(u64, i), c_abi.tkaudit.recordSeq(scratch, i));
         try std.testing.expectEqual(c_abi.tkaudit.AUDIT_SCHEMA_VERSION, c_abi.tkaudit.recordSchemaVersion(scratch, i));
+        // This topology has no tkpoly decision, so none of its records has
+        // a decided request envelope.
+        try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCapabilityEnvelope(scratch, i));
     }
 
     // 4. The stem tile remains running until the supervisor sends HALT.
@@ -466,6 +470,28 @@ test "tkaudt_integration: a payment record names the payment policy version it w
     try expectRecordPolicy(scratch, 3, 2, "payment.v2"); // the update
     try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 4));
     try expectRecordPolicy(scratch, 4, 2, "payment.v2");
+
+    // The audit header copies tkpoly's content id. Policy updates use the
+    // version before the mutation; payments use the version they see.
+    const versions = [_]u32{ 0, 0, 1, 1, 2 };
+    for (events, versions, 0..) |ev, version, i| {
+        var pv: [32]u8 = undefined;
+        const common = capenv.Envelope{
+            .capability = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy.modify" else "payment_retry.propose",
+            .actor_id = ev.actor_id,
+            .actor_role = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_admin" else "payment_exception_investigator",
+            .workflow = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_administration" else "payment_exception",
+            .case_id = ev.case_id,
+            .run_id = 0,
+            .environment = runtime.manifest.testing.environment,
+            .policy_version = capenv.paymentPolicyVersion(&pv, version),
+            .scope = if (ev.kind == c_abi.tkpoly.kind_policy_update)
+                .{ .policy = .{ .op = ev.body.policy_update.op, .currency = ev.body.policy_update.currency, .limit_cents = ev.body.policy_update.limit_cents } }
+            else
+                .{ .payment = .{ .account_id = ev.body.payment.account_id, .currency = ev.body.payment.currency, .amount_cents = ev.body.payment.amount_cents } },
+        };
+        try std.testing.expectEqual(capenv.id(common), c_abi.tkaudit.recordCapabilityEnvelope(scratch, i));
+    }
 
     feed.finish();
     try sup.stopProcess();

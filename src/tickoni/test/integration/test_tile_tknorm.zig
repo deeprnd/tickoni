@@ -410,3 +410,57 @@ test "tknorm_integration: the final event is published (event_count = 1)" {
         try std.testing.expect(h.state != .crashed);
     }
 }
+
+test "tknorm_integration: the event hash leaves out the actor id, role and workflow (D2)" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    // The same request twice, sent by different actors, roles and workflows:
+    // one hash, so a retry from another session still deduplicates.
+    var events = [_]ingest.TkEvent{ ingest.paymentEvent(.{ .event_count = 2 }, 0), ingest.paymentEvent(.{ .event_count = 2 }, 0) };
+    events[1].trace_id = c_abi.trace_id.fromInt(99);
+    events[1].actor_id = 42;
+    events[1].actor_role = ingest.ActorRole.trading_ops_reviewer.code();
+    events[1].workflow = ingest.Workflow.trading_control.code();
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.minimalWithNormProcess());
+    defer sup.deinit();
+    var ws_buf: [16]u8 = undefined;
+    try sup.startProcess(std.testing.io, .{
+        .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
+        .event_count = events.len,
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .metric_port = util.nextMetricPort(),
+    });
+    var feed: Harness = .{};
+    try feed.start(std.testing.allocator, &sup, .{ .events = &events }, 0);
+    defer {
+        feed.finish();
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+    }
+
+    var poll: u32 = 0;
+    while (poll < MAX_POLL) : (poll += 1) {
+        if (sup.snapshotProcessMetrics().audited >= events.len) break;
+        util.process.sleepNanos(POLL_INTERVAL);
+    }
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, events.len), metrics.normalized);
+
+    var name_buf: [8]u8 = undefined;
+    const topo = sup.getTopo() orelse return error.NoProcessState;
+    const audit_idx = c_abi.topob.topoFindTile(topo, util.toZ(&name_buf, "tkaudt"), 0);
+    if (audit_idx == c_abi.topob.not_found) return error.AuditTileNotFound;
+    const audit = c_abi.topob.topoObjLaddr(topo, c_abi.topob.topoTileObjId(topo, audit_idx));
+    try std.testing.expectEqual(@as(usize, 2), c_abi.tkaudit.recordCount(audit));
+    const first = c_abi.tkaudit.recordSourceEventHash(audit, 0);
+    try std.testing.expect(first != 0);
+    try std.testing.expectEqual(first, c_abi.tkaudit.recordSourceEventHash(audit, 1));
+}

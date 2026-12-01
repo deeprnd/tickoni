@@ -9,8 +9,10 @@
 /// process through the supervisor's workspace join, the way tkrepl replay
 /// will, and publishes one `TkEvent` fragment per event
 /// (shim/tk_event_wire.h), stamping what a producer owns: version, kind,
-/// source (tkgate), trace_id and idempotency_key. tkgate and tkings check and
-/// frame the rest.
+/// source (tkgate), trace_id, idempotency_key and the actor attribution (a
+/// payment's and a policy update's actor, role and workflow; none on an agent
+/// request, whose scope names its actor). tkgate and tkings check and frame
+/// the rest.
 ///
 /// Feeds:
 ///   * `payments`: the synthetic payment stream (`tiles.syntheticPayment`), with
@@ -35,6 +37,7 @@ const rt = @import("runtime");
 const c_abi = @import("c_abi");
 const supervisor_mod = @import("supervisor");
 const tiles = @import("tiles");
+const capenv = @import("capability").envelope;
 
 const Supervisor = supervisor_mod.Supervisor;
 const mrs = tiles.model_request_source;
@@ -43,15 +46,24 @@ pub const TkEvent = c_abi.tkings.TkEvent;
 const event_sig: u64 = 0; // TK_LINK_SIG_EVENT
 const source_tkgate: u8 = 1; // TK_EVENT_SOURCE_TKGATE
 const kind_payment: u8 = 1; // TK_EVENT_KIND_PAYMENT
-const kind_agent_request: u8 = 2; // TK_EVENT_KIND_AGENT_REQUEST
+pub const kind_agent_request: u8 = 2; // TK_EVENT_KIND_AGENT_REQUEST
 const event_wire_version = c_abi.tkgate.event_wire_version;
 const tkpoly = c_abi.tkpoly;
 pub const Currency = c_abi.currency.Currency;
+pub const ActorRole = c_abi.attribution.ActorRole;
+pub const Workflow = c_abi.attribution.Workflow;
 
 comptime {
     // The local names above are the C header's (shim/tk_event_wire.h).
-    std.debug.assert(@sizeOf(TkEvent) == 416);
+    std.debug.assert(@sizeOf(TkEvent) == 432);
 }
+
+/// The actor the harness names on the payments and policy updates it sends,
+/// standing in for the terminal's authenticated session.
+pub const terminal_actor_id: u64 = 1;
+/// The role and workflow of the synthetic payments.
+pub const payment_role: ActorRole = .payment_exception_investigator;
+pub const payment_workflow: Workflow = .payment_exception;
 
 /// Trace id of the event at stream `offset`: nonzero, one per request.
 pub fn traceIdAt(offset: u64) u64 {
@@ -72,6 +84,9 @@ fn envelope(kind: u8, offset: u64, idempotency_key: u64) TkEvent {
 pub fn paymentEvent(cfg: tiles.PaymentPipelineConfig, offset: u64) TkEvent {
     const raw = tiles.syntheticPayment(cfg, offset);
     var ev = envelope(kind_payment, offset, raw.idempotency_key);
+    ev.actor_id = terminal_actor_id;
+    ev.actor_role = payment_role.code();
+    ev.workflow = payment_workflow.code();
     ev.body.payment.amount_cents = raw.amount_cents;
     ev.body.payment.account_id = raw.account_id;
     ev.body.payment.currency = raw.currency.wire();
@@ -88,10 +103,35 @@ pub fn agentRequestEvent(source: mrs.ModelRequestSource, offset: u64, scratch: [
     return ev;
 }
 
-/// A policy update request, as the terminal would send it.
+/// The capability envelope id of the agent request at `offset` of `source`
+/// (Zig mirror, schema/capability/envelope.zig): its scope, the run's case, and
+/// the run tkdisp gives it. tkpoly's decision, the model record and the agent
+/// record of the run all carry it. Runs use `rt.manifest.testing`.
+pub fn agentEnvelopeId(source: mrs.ModelRequestSource, offset: u64, case_id: u64) !u64 {
+    const scratch = try std.testing.allocator.alloc(u8, source.shape.prompt_bytes);
+    defer std.testing.allocator.free(scratch);
+    const s = mrs.buildAgentRequest(source, offset, scratch).scope;
+    return capenv.id(.{
+        .capability = &s.capability,
+        .actor_id = s.actor_id,
+        .actor_role = &s.actor_role,
+        .workflow = &s.workflow,
+        .case_id = case_id,
+        .run_id = mrs.runIdAt(offset),
+        .environment = rt.manifest.testing.environment,
+        .policy_version = &s.policy_version,
+        .budget_id = &s.budget_id,
+        .scope = .{ .model = .{ .account_id = s.account_id, .model_id = &s.model_id } },
+    });
+}
+
+/// A policy update request, as the terminal would send it. The actor role and
+/// workflow are the event's (TkEvent.actor_role, TkEvent.workflow): raw codes,
+/// so a test can send one tkgate refuses.
 pub const PolicyRequest = struct {
     op: u8,
     actor_role: u8 = tkpoly.role_admin,
+    workflow: u8 = Workflow.policy_administration.code(),
     /// create/update: the new limit (> 0); delete: 0.
     limit_cents: i64 = 0,
     /// The currency whose limit this changes.
@@ -110,8 +150,10 @@ pub const default_policy_limit_cents: i64 = 100_000;
 /// The policy update event at stream position `offset`.
 pub fn policyUpdateEvent(req: PolicyRequest, offset: u64) TkEvent {
     var ev = envelope(tkpoly.kind_policy_update, offset, req.idempotency_key);
+    ev.actor_id = terminal_actor_id;
+    ev.actor_role = req.actor_role;
+    ev.workflow = req.workflow;
     ev.body.policy_update.op = req.op;
-    ev.body.policy_update.actor_role = req.actor_role;
     ev.body.policy_update.currency = req.currency.wire();
     ev.body.policy_update.limit_cents = req.limit_cents;
     return ev;

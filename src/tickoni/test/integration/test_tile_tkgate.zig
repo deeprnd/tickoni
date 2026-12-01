@@ -301,6 +301,74 @@ test "tkgate_integration: agent-request events pass through the same wire check"
     try std.testing.expectEqual(@as(usize, events.len), c_abi.tkaudit.recordCount(audit));
 }
 
+test "tkgate_integration: a payment or policy update needs a known role and workflow; others are refused and counted (D8)" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
+    const Workflow = ingest.Workflow;
+    const ActorRole = ingest.ActorRole;
+    var events = paymentEvents(7);
+    events[1] = ingest.policyUpdateEvent(.{ .op = c_abi.tkpoly.op_create, .limit_cents = 1_000 }, 1);
+    events[2].actor_role = 0; // no role
+    events[3].actor_role = 0xff; // an unknown role
+    events[4] = ingest.policyUpdateEvent(.{ .op = c_abi.tkpoly.op_create, .limit_cents = 1_000, .workflow = 0, .idempotency_key = ingest.policy_key_base + 4 }, 4);
+    events[5].workflow = 0xff; // an unknown workflow
+    // Any known role with any known workflow passes: the pairing is policy.
+    events[6].actor_role = ActorRole.trading_ops_reviewer.code();
+    events[6].workflow = Workflow.reconciliation_break.code();
+    const valid = [_]usize{ 0, 1, 6 };
+
+    var run: Run = undefined;
+    try run.start(&events);
+    defer run.deinit();
+    defer run.stop();
+
+    const m = try run.awaitSettled(events.len, valid.len);
+    try std.testing.expectEqual(@as(u64, valid.len), m.api_published);
+    try std.testing.expectEqual(@as(u64, events.len - valid.len), m.api_wire_invalid);
+    // tkings framed everything tkgate forwarded: the two tiles apply one check.
+    try std.testing.expectEqual(@as(u64, valid.len), m.produced);
+    try std.testing.expectEqual(@as(u64, 0), m.ingest_invalid);
+
+    const audit = try tileScratch(&run.sup, "tkaudt");
+    try std.testing.expectEqual(@as(usize, valid.len), c_abi.tkaudit.recordCount(audit));
+    for (valid, 0..) |offset, i| {
+        try std.testing.expectEqualSlices(u8, &events[offset].trace_id, &c_abi.tkaudit.recordTraceId(audit, i));
+    }
+}
+
+test "tkgate_integration: an agent request that names an event-level actor, role or workflow is refused (D7)" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
+    var events: [4]TkEvent = undefined;
+    for (&events, 0..) |*ev, i| {
+        ev.* = .{};
+        ev.version = c_abi.tkgate.event_wire_version;
+        ev.kind = 2; // TK_EVENT_KIND_AGENT_REQUEST
+        ev.source = 1; // TK_EVENT_SOURCE_TKGATE
+        ev.idempotency_key = 1_000_000 + i;
+        ev.trace_id = trace_id.fromInt(200 + i);
+    }
+    // The scope is an agent request's only actor: a second one on the event
+    // is refused, whichever field claims it.
+    events[1].actor_id = 5;
+    events[2].actor_role = ingest.ActorRole.trading_ops_reviewer.code();
+    events[3].workflow = ingest.Workflow.trading_control.code();
+
+    var run: Run = undefined;
+    try run.start(&events);
+    defer run.deinit();
+    defer run.stop();
+
+    const m = try run.awaitSettled(events.len, 1);
+    try std.testing.expectEqual(@as(u64, 1), m.api_published);
+    try std.testing.expectEqual(@as(u64, 3), m.api_wire_invalid);
+    const audit = try tileScratch(&run.sup, "tkaudt");
+    try std.testing.expectEqual(@as(usize, 1), c_abi.tkaudit.recordCount(audit));
+    try std.testing.expectEqualSlices(u8, &events[0].trace_id, &c_abi.tkaudit.recordTraceId(audit, 0));
+}
+
 test "tkgate_integration: non-zero trace ids pass through unchanged, all results are distinct" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;

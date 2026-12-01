@@ -38,6 +38,11 @@
       updated and deleted independently; an update in an unsupported
       currency is denied with DENIED_CURRENCY and changes nothing; the CNC
       carries one limit gauge per currency.
+  12. Capability envelope: a decided payment, agent request and policy update
+      each carry the id of their request envelope (a policy update's under
+      the version before it); a preserved upstream verdict, a duplicate and
+      an unknown kind carry 0, whatever the producer wrote; a policy update
+      is authorized on the event-level role, never on the retired body byte.
 */
 
 #define _GNU_SOURCE
@@ -277,8 +282,9 @@ policy_update_event( uint64_t n, uint8_t op, uint8_t currency, int64_t limit_cen
     memset( &ev.body, 0, sizeof(ev.body) );
     ev.kind     = TK_EVENT_KIND_POLICY_UPDATE;
     ev.decision = (uint8_t)POLICY_ALLOW;
+    ev.actor_role = TK_ACTOR_ROLE_POLICY_ADMIN;
+    ev.workflow   = TK_WORKFLOW_POLICY_ADMINISTRATION;
     ev.body.policy_update.op          = op;
-    ev.body.policy_update.actor_role  = TK_POLICY_ROLE_ADMIN;
     ev.body.policy_update.currency    = currency;
     ev.body.policy_update.limit_cents = limit_cents;
     return ev;
@@ -478,6 +484,104 @@ test_policy_is_per_currency( void ) {
     fd_cnc_delete( fd_cnc_leave( ctx.cnc ) );
 }
 
+/* ─── Capability envelope ─── */
+
+static void
+test_decisions_carry_their_envelope_id( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    ctx.environment = (uint8_t)TK_ENVIRONMENT_DEVELOPMENT;
+
+    /* A policy update, under the version before it (0), whatever the
+       producer wrote in the field. */
+    TkEvent create = policy_update_event( 0, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 5000 );
+    create.capability_envelope_id = 0xbadUL;
+    uint64_t want = tkpoly_envelope_id( &create, (uint8_t)TK_ENVIRONMENT_DEVELOPMENT, 0U );
+    TkEvent const * out = decide( &ctx, &f, &create );
+    CHECK( want!=0UL, "a policy update has an envelope" );
+    CHECK( out && out->capability_envelope_id==want, "a policy update carries its envelope id" );
+    CHECK( ctx.policy_version==1U, "and is applied" );
+
+    /* A payment, under the version it is decided under (1). */
+    TkEvent pay = payment_in( 1, TK_CURRENCY_USD, 100 );
+    pay.actor_id   = 9UL;
+    pay.actor_role = TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR;
+    pay.workflow   = TK_WORKFLOW_PAYMENT_EXCEPTION;
+    want = tkpoly_envelope_id( &pay, (uint8_t)TK_ENVIRONMENT_DEVELOPMENT, 1U );
+    out = decide( &ctx, &f, &pay );
+    CHECK( out && out->decision==(uint8_t)POLICY_ALLOW, "a payment is decided" );
+    CHECK( out && out->capability_envelope_id==want, "and carries its envelope id" );
+    CHECK( want!=tkpoly_envelope_id( &pay, (uint8_t)TK_ENVIRONMENT_DEVELOPMENT, 0U ),
+           "the policy version is part of the envelope" );
+    CHECK( want!=tkpoly_envelope_id( &pay, (uint8_t)TK_ENVIRONMENT_PRODUCTION, 1U ),
+           "and so is the environment" );
+
+    /* A denied payment still reached a capability decision. */
+    TkEvent over = payment_in( 2, TK_CURRENCY_USD, 5001 );
+    out = decide( &ctx, &f, &over );
+    CHECK( out && out->decision==(uint8_t)POLICY_DENY &&
+           out->capability_envelope_id==tkpoly_envelope_id( &over, (uint8_t)TK_ENVIRONMENT_DEVELOPMENT, 1U ),
+           "a denial carries the envelope it denied" );
+
+    /* An agent request: its scope, the event's case and tkdisp's run. */
+    TkEvent agent = spine_payment_event( 3 );
+    memset( &agent.body, 0, sizeof(agent.body) );
+    agent.kind    = TK_EVENT_KIND_AGENT_REQUEST;
+    agent.case_id = 44UL;
+    memcpy( agent.body.agent_request.scope.capability, "trading_order.propose", sizeof("trading_order.propose") );
+    want = tkpoly_envelope_id( &agent, (uint8_t)TK_ENVIRONMENT_DEVELOPMENT, 1U );
+    out = decide( &ctx, &f, &agent );
+    CHECK( out && out->capability_envelope_id==want, "an agent request carries its envelope id" );
+    CHECK( want==tk_model_scope_envelope_id( &agent.body.agent_request.scope, 44UL, 4UL,
+                                             (uint8_t)TK_ENVIRONMENT_DEVELOPMENT ),
+           "the id tkmodl and tkagnt compute from the scope tkdisp stamps" );
+
+    /* A duplicate reached no decision. */
+    TkEvent dup = payment_in( 4, TK_CURRENCY_USD, 100 );
+    dup.duplicate = 1U;
+    dup.capability_envelope_id = 0xbadUL;
+    out = decide( &ctx, &f, &dup );
+    CHECK( out && out->decision==(uint8_t)POLICY_DUPLICATE_DROP && out->capability_envelope_id==0UL,
+           "a duplicate carries no envelope id" );
+
+    /* Nor did an unknown kind. */
+    TkEvent unknown = spine_payment_event( 5 );
+    unknown.kind = 0xffU;
+    out = decide( &ctx, &f, &unknown );
+    CHECK( out && out->capability_envelope_id==0UL, "an unknown kind carries no envelope id" );
+}
+
+static void
+test_preserved_verdict_carries_no_envelope( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    create_every_policy( &ctx, &f );
+    for( ulong v=0UL; v<sizeof(PRESERVED); v++ ) {
+        TkEvent ev = payment_in( 20UL+v, TK_CURRENCY_USD, 1 );
+        ev.decision = PRESERVED[v];
+        memcpy( ev.decided_by, TILE_ID_TKNORM, sizeof(ev.decided_by) );
+        TkEvent const * out = decide( &ctx, &f, &ev );
+        CHECK( out && out->capability_envelope_id==0UL, "a preserved upstream verdict carries no envelope id" );
+    }
+}
+
+static void
+test_policy_update_is_authorized_on_the_event_role( void ) {
+    tkpoly_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx );
+    /* A non-admin event whose retired body byte still says admin: denied. */
+    TkEvent forged = policy_update_event( 0, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 1000 );
+    forged.actor_role = TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    forged.body.policy_update._pad1 = (uint8_t)TK_ACTOR_ROLE_POLICY_ADMIN;
+    TkEvent const * out = decide( &ctx, &f, &forged );
+    CHECK( out && out->decision==(uint8_t)POLICY_DENY &&
+           out->body.policy_update.result==TK_POLICY_RESULT_DENIED_ROLE,
+           "the body byte does not authorize a policy update" );
+    /* An admin event whose body byte says something else: applied. */
+    TkEvent admin = policy_update_event( 1, TK_POLICY_OP_CREATE, TK_CURRENCY_USD, 1000 );
+    admin.body.policy_update._pad1 = (uint8_t)TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    out = decide( &ctx, &f, &admin );
+    CHECK( out && out->body.policy_update.result==TK_POLICY_RESULT_APPLIED,
+           "the event-level role alone decides" );
+}
+
 int
 main( void ) {
     test_bounds_are_inclusive_and_wksp_relative();
@@ -493,6 +597,9 @@ main( void ) {
     test_non_positive_amount_is_denied();
     test_unsupported_currency_is_denied();
     test_policy_is_per_currency();
+    test_decisions_carry_their_envelope_id();
+    test_preserved_verdict_carries_no_envelope();
+    test_policy_update_is_authorized_on_the_event_role();
     if( g_failed ) { fprintf( stderr, "tkpoly DURING_FRAG tests FAILED\n" ); return 1; }
     printf( "all tkpoly DURING_FRAG tests passed\n" );
     return 0;

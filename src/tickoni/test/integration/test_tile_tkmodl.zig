@@ -278,7 +278,12 @@ fn expectRun(run: *Run, source: mrs.ModelRequestSource, event_count: u64) !Tally
         const rec = try nextTkmodlRecord(audit, cursor);
         cursor = rec + 1;
         try std.testing.expectEqual(seq, c_abi.tkaudit.recordSourceOffset(audit, rec));
-        try std.testing.expect(c_abi.tkaudit.recordCapabilityEnvelope(audit, rec) != 0);
+        // The content hash of the request's scope (capability envelope), under
+        // its case and run, allowed or denied alike: not a name in the request.
+        try std.testing.expectEqual(
+            try @import("ingest_harness").agentEnvelopeId(source, offset, c_abi.tkaudit.recordCaseId(audit, rec)),
+            c_abi.tkaudit.recordCapabilityEnvelope(audit, rec),
+        );
 
         // The terminal result the requester received, in admission order.
         const r = c_abi.tkdisp.result(disp, @intCast(offset));

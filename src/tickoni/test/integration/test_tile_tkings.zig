@@ -77,6 +77,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     events[2].case_id = 5;
     events[2].decision = 1;
     events[2].event_hash = 0xdead;
+    events[2].capability_envelope_id = 0xbeef; // tkpoly's to stamp
     events[3].trace_id = c_abi.trace_id.fromInt(0); // no trace
     events[4].flags = 1; // the replay bit, from tkgate
     events[5].kind = 9; // unknown kind
@@ -121,5 +122,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
         try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCaseId(audit, i));
         try std.testing.expectEqual(@as(u8, 0), c_abi.tkaudit.recordOutcome(audit, i));
         try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordSourceEventHash(audit, i));
+        // No tkpoly in this fixture: no capability decision, so no envelope.
+        try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCapabilityEnvelope(audit, i));
     }
 }

@@ -116,6 +116,13 @@ test "investment_replay_integration: succeeds with fixture substitutions and no 
     try std.testing.expectEqual(audit.RecordType.proposal, std.meta.activeTag(audit_chain.events[11].payload));
     try std.testing.expectEqual(audit.RecordType.approval_required, std.meta.activeTag(audit_chain.events[12].payload));
     try std.testing.expectEqual(audit.RecordType.replay_result, std.meta.activeTag(audit_chain.events[14].payload));
+    const model_envelope_id = audit_chain.events[5].header.capability_envelope_id;
+    try std.testing.expect(model_envelope_id != 0);
+    try std.testing.expectEqual(model_envelope_id, audit_chain.events[8].header.capability_envelope_id);
+    for (audit_chain.events, 0..) |event, i| {
+        if (i == 5 or i == 8) continue;
+        try std.testing.expectEqual(@as(u64, 0), event.header.capability_envelope_id);
+    }
     try std.testing.expectEqual(run_id, audit_chain.events[0].header.run_id);
     try std.testing.expectEqual(@as(u64, 0), audit_chain.events[0].header.prev_hash);
     for (audit_chain.events[1..], 1..) |event, i| {

@@ -369,6 +369,8 @@ fn expectRun(
     while (offset < event_count) : (offset += 1) {
         const want = expectedFor(source, specs, offset);
         const seq = offset + 1;
+        const envelope_id = try ingest.agentEnvelopeId(source, offset, case_id);
+        try std.testing.expect(envelope_id != 0);
         const fixture = mrs.fixtureIndexAt(offset, shape);
         const class = mrs.classOf(source.tierAt(offset));
 
@@ -405,11 +407,13 @@ fn expectRun(
         var by: [6]u8 = undefined;
         c_abi.tkaudit.recordDecidedBy(audit, rec, &by);
         try std.testing.expectEqualStrings("tkpoly", &by);
+        try std.testing.expectEqual(envelope_id, c_abi.tkaudit.recordCapabilityEnvelope(audit, rec));
         rec += 1;
         if (want.model_record != .none) {
             try expectRecordHeader(audit, rec, "tkmodl", seq);
             try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(offset))), c_abi.trace_id.toInt(c_abi.tkaudit.recordTraceId(audit, rec)));
             try std.testing.expectEqual(case_id, c_abi.tkaudit.recordCaseId(audit, rec));
+            try std.testing.expectEqual(envelope_id, c_abi.tkaudit.recordCapabilityEnvelope(audit, rec));
             switch (want.model_record) {
                 .call => {
                     try std.testing.expectEqual(record_model_call, c_abi.tkaudit.recordType(audit, rec));
@@ -432,6 +436,7 @@ fn expectRun(
         try expectRecordHeader(audit, rec, "tkagnt", seq);
         try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(offset))), c_abi.trace_id.toInt(c_abi.tkaudit.recordTraceId(audit, rec)));
         try std.testing.expectEqual(case_id, c_abi.tkaudit.recordCaseId(audit, rec));
+        try std.testing.expectEqual(envelope_id, c_abi.tkaudit.recordCapabilityEnvelope(audit, rec));
         try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(offset))), c_abi.trace_id.toInt(r.trace_id));
         if (want.outcome == .ok) {
             try std.testing.expectEqual(record_proposal, c_abi.tkaudit.recordType(audit, rec));
@@ -518,6 +523,8 @@ fn expectReplayRecord(sup: *Supervisor, audit: ?*anyopaque, idx: usize, case_id:
     try std.testing.expectEqual(record_replay_result, c_abi.tkaudit.recordType(audit, idx));
     try std.testing.expectEqual(case_id, c_abi.tkaudit.recordCaseId(audit, idx));
     try std.testing.expectEqual(offset, c_abi.tkaudit.recordSourceOffset(audit, idx));
+    // A replay result records no capability decision.
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCapabilityEnvelope(audit, idx));
     try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(offset))), c_abi.trace_id.toInt(c_abi.tkaudit.recordTraceId(audit, idx)));
     var producer: [6]u8 = undefined;
     c_abi.tkaudit.recordDecidedBy(audit, idx, &producer);
@@ -534,6 +541,8 @@ fn expectReplayRecord(sup: *Supervisor, audit: ?*anyopaque, idx: usize, case_id:
 fn expectCaseRecord(audit: ?*anyopaque, idx: usize, record_type: u32, case_id: u64, offset: u64) !void {
     try std.testing.expectEqual(record_type, c_abi.tkaudit.recordType(audit, idx));
     try std.testing.expectEqual(case_id, c_abi.tkaudit.recordCaseId(audit, idx));
+    // A case record records no capability decision.
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCapabilityEnvelope(audit, idx));
     try std.testing.expectEqual(offset, c_abi.tkaudit.recordSourceOffset(audit, idx));
     try std.testing.expectEqual(@as(u128, @intCast(ingest.traceIdAt(offset))), c_abi.trace_id.toInt(c_abi.tkaudit.recordTraceId(audit, idx)));
     var producer: [6]u8 = undefined;
