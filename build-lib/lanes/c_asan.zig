@@ -75,7 +75,7 @@ pub fn register(b: *std.Build, target: std.Build.ResolvedTarget) void {
         cc.addArgs(&sanitizer_flags);
         cc.addArg(cpu_flag);
         cc.addArgs(shims.shimCFlagsFor(target.result));
-        // The shim library defaults (codec.addTickoniShimLibrary) plus the
+        // The shim library defaults (link_libs.addTickoniShimLibrary) plus the
         // table's include dirs.
         for ([_][]const u8{ "src", "src/util/shmem", "src/util/wksp" } ++ c_unit_tests.include_dirs) |dir| {
             cc.addPrefixedDirectoryArg("-I", b.path(dir));

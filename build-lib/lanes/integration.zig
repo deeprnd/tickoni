@@ -4,7 +4,7 @@
 /// This file owns only the integration test registration (strategy).
 const std = @import("std");
 const factory = @import("../factory.zig");
-const codec = @import("../lib/codec.zig");
+const link_libs = @import("../lib/link_libs.zig");
 const firedancer = @import("../lib/firedancer.zig");
 const topo_run = @import("../lib/topo_run.zig");
 const shims = @import("../lib/shims.zig");
@@ -179,7 +179,7 @@ pub fn strategy(
                     .imports = &infra_imports,
                 }),
             });
-            codec.linkTickoniCodec(b, test_bin, fd_lib_dir);
+            link_libs.linkTickoniCodec(b, test_bin, fd_lib_dir);
             firedancer.linkTickoniFiredancer(b, test_bin, fd_lib_dir);
             topo_run.linkTickoniTopoRun(b, test_bin, fd_lib_dir);
             // libfd_waltz.a contains fd_http_server.o, which references ZSTD.
@@ -222,7 +222,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, model_http_backend_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, model_http_backend_test, fd_lib_dir);
         firedancer.linkTickoniFiredancer(b, model_http_backend_test, fd_lib_dir);
 
         test_runs[test_run_count] = shims.addPlainTestRunSeries(
@@ -272,7 +272,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, replay_integration_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, replay_integration_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, replay_integration_test);
         test_run_count += 1;
 
@@ -290,7 +290,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, decision_cards_integration_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, decision_cards_integration_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, decision_cards_integration_test);
         test_run_count += 1;
 
@@ -316,7 +316,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, allowed_trade_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, allowed_trade_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, allowed_trade_test);
         test_run_count += 1;
 
@@ -345,7 +345,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, blocked_limits_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, blocked_limits_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, blocked_limits_test);
         test_run_count += 1;
 
@@ -368,7 +368,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, input_denials_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, input_denials_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, input_denials_test);
         test_run_count += 1;
 
@@ -394,7 +394,7 @@ pub fn strategy(
                 },
             }),
         });
-        codec.linkTickoniCodec(b, restricted_instrument_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, restricted_instrument_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, restricted_instrument_test);
         test_run_count += 1;
 
@@ -431,7 +431,7 @@ pub fn strategy(
         if (target.result.os.tag == .windows) {
             system_suite_test.root_module.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
         }
-        codec.linkTickoniCodec(b, system_suite_test, fd_lib_dir);
+        link_libs.linkTickoniCodec(b, system_suite_test, fd_lib_dir);
         test_runs[test_run_count] = shims.addPlainTestRun(b, system_suite_test);
         test_run_count += 1;
     }

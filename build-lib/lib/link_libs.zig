@@ -1,3 +1,6 @@
+//! Library-link helpers for Tickoni build steps: the Firedancer archives and
+//! system libraries an executable or test links, per OS, and the static shim
+//! libraries built from src/tickoni/c_abi/shim.
 const std = @import("std");
 const shims = @import("shims.zig");
 
@@ -16,7 +19,7 @@ fn containsLibrary(libs: []const []const u8, name: []const u8) bool {
 /// given FD archive list). Windows and ARM64 Linux use explicit archive paths to
 /// preserve link order and avoid pkg-config.BAT probing.
 pub fn addTickoniSystemLibraries(b: *std.Build, step: *std.Build.Step.Compile, fd_lib_dir: []const u8, libs: []const []const u8) void {
-    // Zig 0.17's b.path() rejects absolute paths. Use cwdRelativePath()
+    // b.path() rejects absolute paths. Use cwdRelativePath()
     // when the path is absolute so it resolves correctly.
     const fd_lib = buildPath(b, fd_lib_dir);
     step.root_module.addLibraryPath(fd_lib);
@@ -63,10 +66,11 @@ pub fn addTickoniSystemLibraries(b: *std.Build, step: *std.Build.Step.Compile, f
     }
 }
 
-/// Windows FD archives carry a libuuid.a default-library reference. The
-/// FD build creates this compatibility archive from libuuid_stub.c; add
-/// the archive explicitly for every Windows link, and add the lib dir to the
-/// search path so lld can resolve the bare `libuuid.a` default-lib reference.
+/// Windows FD archives carry a libuuid.a default-library reference, and
+/// nothing calls a libuuid symbol. The FD build writes an empty libuuid.a
+/// (contrib/build/strategies/windows.py, create_empty_libuuid); add it
+/// explicitly for every Windows link, and add the lib dir to the search path
+/// so lld can resolve the bare `libuuid.a` default-lib reference.
 pub fn linkTickoniWindowsUuid(b: *std.Build, step: *std.Build.Step.Compile, fd_lib_dir: []const u8) void {
     if (step.root_module.resolved_target.?.result.os.tag != .windows) return;
     step.root_module.addLibraryPath(buildPath(b, fd_lib_dir));
@@ -127,6 +131,7 @@ pub fn addTickoniSupervisorShimLibrary(
         "src/tickoni/c_abi/shim/topo_run_platform_windows.c",
         "src/tickoni/c_abi/shim/tk_os_stats_windows.c",
         "src/tickoni/c_abi/shim/topob.c",
+        "src/tickoni/c_abi/shim/tk_tiles.c",
         "src/tickoni/c_abi/shim/tile_run.c",
         "src/tickoni/c_abi/shim/tk_metric_tile.c",
         "src/tickoni/c_abi/shim/tk_audit_stem.c",

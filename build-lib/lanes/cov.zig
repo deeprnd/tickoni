@@ -99,12 +99,6 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
-        .name = "test-sandbox-config",
-        .source_file = "src/tickoni/runtime/sandbox.zig",
-        .imports = &.{.{ .name = "util", .module = shared.util }},
-    }, cov_step);
-
-    tb.registerCov(.{
         .name = "test-cnc-counters",
         .source_file = "src/tickoni/runtime/cnc_counters.zig",
         .imports = &.{.{ .name = "c_abi", .module = shared.c_abi }},

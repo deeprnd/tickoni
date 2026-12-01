@@ -357,10 +357,8 @@ def cmd_build_fd(args, config: dict) -> None:
         # Write Zig link manifests
         _write_manifests(config, builddir, lib_dir, obj_dir)
 
-        # Compile libuuid_stub for all lib dirs
-        for d in [lib_dir]:
-            win.compile_libuuid_stub(d, cc,
-                                     args.arch or "x86_64", mode)
+        # An empty libuuid.a for the FD archives' default-library reference
+        win.create_empty_libuuid(lib_dir)
 
     print(f"[+] built {target_name} ({mode})")
 

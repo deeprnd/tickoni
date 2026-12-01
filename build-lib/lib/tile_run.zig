@@ -1,13 +1,13 @@
 const std = @import("std");
 const shims = @import("shims.zig");
-const codec = @import("codec.zig");
+const link_libs = @import("link_libs.zig");
 
 /// Link Firedancer disco/ballet/waltz libraries and add the tile_run shim C source.
 ///
 /// Callers must also call linkTickoniFiredancer and linkTickoniTopoRun.
 pub fn linkTickoniTileRun(b: *std.Build, step: *std.Build.Step.Compile, fd_lib_dir: []const u8) void {
     addTickoniTileRunShim(b, step);
-    codec.addTickoniSystemLibraries(b, step, fd_lib_dir, &.{ "fd_disco", "fd_ballet", "fd_waltz" });
+    link_libs.addTickoniSystemLibraries(b, step, fd_lib_dir, &.{ "fd_disco", "fd_ballet", "fd_waltz" });
 }
 
 /// Add tile_run shim C source to the given compile step.

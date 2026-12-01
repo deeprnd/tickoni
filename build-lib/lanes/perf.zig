@@ -8,7 +8,7 @@
 /// separated from the integration lane so CI noise does not block correctness
 /// gates.
 const std = @import("std");
-const codec = @import("../lib/codec.zig");
+const link_libs = @import("../lib/link_libs.zig");
 const firedancer = @import("../lib/firedancer.zig");
 const topo_run = @import("../lib/topo_run.zig");
 const shims = @import("../lib/shims.zig");
@@ -56,7 +56,7 @@ pub fn strategy(
             },
         }),
     });
-    codec.linkTickoniCodec(b, perf_test, perf_mods.fd_lib_dir);
+    link_libs.linkTickoniCodec(b, perf_test, perf_mods.fd_lib_dir);
     firedancer.linkTickoniFiredancer(b, perf_test, perf_mods.fd_lib_dir);
     topo_run.linkTickoniTopoRun(b, perf_test, perf_mods.fd_lib_dir);
 

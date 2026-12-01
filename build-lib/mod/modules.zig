@@ -16,7 +16,7 @@ pub const Shared = struct {
     currency: *std.Build.Module,
     audit_codec: *std.Build.Module,
     audit: *std.Build.Module,
-    tier: *std.Build.Module,
+    host: *std.Build.Module,
     version: *std.Build.Module,
     version_opts: *std.Build.Step.Options,
     fixture_paths: *std.Build.Module,
@@ -166,13 +166,13 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "c_abi_audit", .module = c_abi_audit_mod },
         },
     });
-    const tier_mod = b.addModule("tier", .{
-        .root_source_file = b.path("src/tickoni/util/tier.zig"),
+    const host_mod = b.addModule("host", .{
+        .root_source_file = b.path("src/tickoni/util/host.zig"),
         .target = target,
         .optimize = optimize,
     });
-    tier_mod.addCSourceFiles(.{ .files = &.{"src/tickoni/util/compiler_version.c"} });
-    tier_mod.link_libc = true;
+    host_mod.addCSourceFiles(.{ .files = &.{"src/tickoni/util/compiler_version.c"} });
+    host_mod.link_libc = true;
     const build_version_option = b.option([]const u8, "version", "Build version string") orelse "0.1.0";
     const tk_gen_fixtures = b.option(bool, "tk-gen-fixtures", "Generate audit fixtures during test run") orelse false;
 
@@ -233,7 +233,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "tier", .module = tier_mod },
+            .{ .name = "host", .module = host_mod },
             .{ .name = "build_options", .module = version_opts.createModule() },
         },
     });
@@ -263,7 +263,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .optimize = optimize,
         .imports = &.{
             .{ .name = "doctor_checks", .module = doctor_checks_mod },
-            .{ .name = "tier", .module = tier_mod },
+            .{ .name = "host", .module = host_mod },
         },
     });
 
@@ -404,7 +404,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .currency = currency_mod,
         .audit_codec = audit_codec_mod,
         .audit = audit_mod_s,
-        .tier = tier_mod,
+        .host = host_mod,
         .version = version_mod,
         .version_opts = version_opts,
         .fixture_paths = fixture_paths_mod,

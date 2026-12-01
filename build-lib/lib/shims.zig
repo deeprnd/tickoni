@@ -1,6 +1,6 @@
 const std = @import("std");
 
-/// The ballet.c shim source path used across codec.zig and shims.zig.
+/// The ballet.c shim source path used across link_libs.zig and shims.zig.
 pub const ballet_c = "src/tickoni/c_abi/shim/ballet.c";
 
 /// C shim source files for the Tickoni shim library.
@@ -12,6 +12,7 @@ pub const shim_c_files = &.{
     "os.c",
     "topo_run.c",
     "topob.c",
+    "tk_tiles.c",
     "tile_run.c",
     "tk_audit_stem.c",
     "tk_gate_stem.c",

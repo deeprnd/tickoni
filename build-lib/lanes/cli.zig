@@ -46,7 +46,7 @@ pub fn strategy(
     unit_sequence[unit_count] = tb.registerRunTest(.{
         .name = "test-unit-cli-doctor-output",
         .source_file = "src/tickoni/doctor/output.zig",
-        .imports = &.{.{ .name = "doctor_checks", .module = shared.doctor_checks }},
+        .imports = &.{ .{ .name = "doctor_checks", .module = shared.doctor_checks }, .{ .name = "host", .module = shared.host } },
     });
     unit_count += 1;
 

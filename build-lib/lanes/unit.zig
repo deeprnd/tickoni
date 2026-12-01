@@ -5,7 +5,7 @@
 /// protocol-mode `--listen=-` which blocks on stdin.
 const std = @import("std");
 const shims = @import("../lib/shims.zig");
-const codec = @import("../lib/codec.zig");
+const link_libs = @import("../lib/link_libs.zig");
 const factory = @import("../factory.zig");
 const lane = @import("../lane.zig");
 const firedancer = @import("../lib/firedancer.zig");
@@ -188,18 +188,6 @@ pub fn strategy(
     }
 
     run_sequence[run_count] = tb.registerRunTest(.{
-        .name = "test-sandbox-defaults",
-        .source_file = "src/tickoni/util/sandbox_defaults.zig",
-    });
-    run_count += 1;
-
-    run_sequence[run_count] = tb.registerRunTest(.{
-        .name = "test-linux-ids",
-        .source_file = "src/tickoni/util/linux_ids.zig",
-    });
-    run_count += 1;
-
-    run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-sizes",
         .source_file = "src/tickoni/util/sizes.zig",
     });
@@ -211,10 +199,10 @@ pub fn strategy(
     });
     run_count += 1;
 
-    // tier.zig — shared.tier now owns compiler_version.c linkage.
+    // host.zig — shared.host owns compiler_version.c linkage.
     {
-        const tier_test = b.addTest(.{ .name = "test-tier", .root_module = shared.tier });
-        run_sequence[run_count] = tier_test;
+        const host_test = b.addTest(.{ .name = "test-host", .root_module = shared.host });
+        run_sequence[run_count] = host_test;
         run_count += 1;
     }
 
@@ -229,6 +217,7 @@ pub fn strategy(
         .{ .path = "src/tickoni/c_abi/cnc.zig", .name = "test-cnc" },
         .{ .path = "src/tickoni/c_abi/tempo.zig", .name = "test-tempo" },
         .{ .path = "src/tickoni/c_abi/wksp.zig", .name = "test-wksp" },
+        .{ .path = "src/tickoni/c_abi/os.zig", .name = "test-cabi-os" },
     };
 
     inline for (cabi_tests) |t| {
@@ -245,14 +234,6 @@ pub fn strategy(
         .name = "test-cabi-ballet",
         .source_file = "src/tickoni/c_abi/ballet.zig",
         .linkage = .{ .needs_codec = true },
-    });
-    run_count += 1;
-
-    // sandbox.zig — needs util import.
-    run_sequence[run_count] = tb.registerRunTest(.{
-        .name = "test-sandbox",
-        .source_file = "src/tickoni/runtime/sandbox.zig",
-        .imports = &.{.{ .name = "util", .module = shared.util }},
     });
     run_count += 1;
 
@@ -275,7 +256,7 @@ pub fn strategy(
         },
     });
     const test_audit = b.addTest(.{ .root_module = audit_mod_root });
-    codec.linkTickoniCodec(b, test_audit, fd_lib_dir);
+    link_libs.linkTickoniCodec(b, test_audit, fd_lib_dir);
     firedancer.linkTickoniFiredancer(b, test_audit, fd_lib_dir);
     run_sequence[run_count] = test_audit;
     run_count += 1;
@@ -299,7 +280,7 @@ pub fn strategy(
         },
     });
     const test_pp = b.addTest(.{ .root_module = pp_mod_root });
-    codec.linkTickoniCodec(b, test_pp, fd_lib_dir);
+    link_libs.linkTickoniCodec(b, test_pp, fd_lib_dir);
     firedancer.linkTickoniFiredancer(b, test_pp, fd_lib_dir);
     topo_run.linkTickoniTopoRun(b, test_pp, fd_lib_dir);
     run_sequence[run_count] = test_pp;
@@ -433,8 +414,8 @@ pub fn strategy(
     run_count += 1;
 
     // c_abi/os_stats.zig — the per-process OS statistics probe tkdiag uses for
-    // per-tile CPU, fault, context-switch and memory metrics (Linux runs; the
-    // macOS and Windows implementations are compile-checked only).
+    // per-tile CPU, fault, context-switch and memory metrics; the same tests
+    // run on every OS.
     run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-os-stats",
         .source_file = "src/tickoni/c_abi/os_stats.zig",
@@ -568,14 +549,14 @@ pub fn strategy(
 
     // === V2.21.S3 modules ===
 
-    // version.zig — tier, audit_schema, build_options.
+    // version.zig — host, audit_schema, build_options.
     {
         const v_mod = b.createModule(.{
             .root_source_file = b.path("src/tickoni/version.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "tier", .module = shared.tier },
+                .{ .name = "host", .module = shared.host },
                 .{ .name = "audit_schema", .module = shared.audit_schema },
                 .{ .name = "build_options", .module = shared.version_opts.createModule() },
             },
@@ -819,12 +800,12 @@ pub fn strategy(
     // Each entry is a static library + executable pair, which avoids Zig
     // root-module initialization issues with a bare addExecutable(C-file).
     for (c_unit_tests.tests) |t| {
-        const test_lib = codec.addTickoniShimLibrary(b, target, optimize, b.fmt("{s}-lib", .{t.name}), t.sources);
+        const test_lib = link_libs.addTickoniShimLibrary(b, target, optimize, b.fmt("{s}-lib", .{t.name}), t.sources);
         for (c_unit_tests.include_dirs) |dir| test_lib.root_module.addIncludePath(b.path(dir));
         for (t.fd_libs) |lib| {
             test_lib.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib{t}.a", .{ fd_lib_dir, lib }) });
         }
-        codec.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
+        link_libs.linkTickoniWindowsUuid(b, test_lib, fd_lib_dir);
 
         const test_exe = b.addExecutable(.{
             .name = t.name,

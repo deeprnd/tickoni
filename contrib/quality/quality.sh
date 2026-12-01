@@ -189,7 +189,7 @@ run_supervisor_logger_check() {
   local fail=0
   if grep -n 'std\.debug\.print' \
       src/app/tickoni/supervisor.zig src/app/tickoni/main.zig \
-      src/app/tickoni/tile_main.zig src/app/tickoni/tile_main_config.zig \
+      src/app/tickoni/tile_main.zig src/app/tickoni/tile_handoff.zig \
       src/tickoni/runtime/cnc_counters.zig src/tickoni/runtime/topo_build.zig \
       src/tickoni/runtime/topology_spec.zig; then
     echo "use logger.get() (log.kvFmt/log.err), not std.debug.print, in the supervisor, CLI and tile bring-up" >&2

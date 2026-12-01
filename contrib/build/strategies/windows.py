@@ -2,7 +2,7 @@
 """Windows platform strategy for Firedancer build.
 
 Handles: clang discovery (x86intrin.h check), space-in-path LLVM symlink,
-libuuid_stub compilation, and arch normalization.
+the empty libuuid.a, and arch normalization.
 """
 
 import os
@@ -153,78 +153,28 @@ def handle_space_in_path(cc: str) -> tuple[str, dict[str, str]]:
     return "clang", env
 
 
-def compile_libuuid_stub(
-    libdir: str,
-    cc: str,
-    arch: str,
-    mode: str,
-) -> None:
-    """Compile libuuid_stub.c into a proper libuuid.a archive.
+def create_empty_libuuid(libdir: str) -> None:
+    """Write an empty libuuid.a (an ar archive with no members) into libdir.
 
-    The prebuilt Windows FD libs reference libuuid.a as a library dependency.
-    Zig's C source-file inclusion only adds the .obj — it does NOT satisfy
-    the linker's library lookup for libuuid.a.
+    The prebuilt Windows FD archives carry a `libuuid.a` default-library
+    reference from RocksDB metadata, and lld fails on a default library it
+    cannot find. Nothing in the tree calls a libuuid symbol, so the reference
+    needs an archive to exist, not code: an empty one satisfies the lookup and
+    defines no symbol. If a real `uuid_generate` reference ever appears, the
+    link then fails on it instead of linking a fake implementation (the
+    contribution guide forbids faking Firedancer symbols to satisfy linkage);
+    the fix is to drop the object that carries it from the Windows archive
+    list.
+
+    Fails, rather than skipping, when libdir does not exist: a missing
+    archive would surface later as a link error far from its cause.
     """
     if not os.path.isdir(libdir):
-        return
-
-    root_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-    stub_src = os.path.join(root_dir, "src", "tickoni", "c_abi", "shim",
-                            "libuuid_stub.c")
-
-    if not os.path.isfile(stub_src):
-        print(f"[+] libuuid_stub.c not found, skipping: {stub_src}")
-        return
-
-    obj_out = os.path.join(libdir, "libuuid_stub.obj")
-
-    # --target is Clang-only; MinGW-w64 gcc rejects it
-    target_flags = ""
-    if "clang" in os.path.basename(cc).lower():
-        target_map = {
-            "x86_64": "--target=x86_64-pc-windows-msvc",
-            "arm64": "--target=aarch64-pc-windows-msvc",
-        }
-        target_flags = target_map.get(arch, "")
-
-    try:
-        # The orchestrator is native Windows Python, while clang may have been
-        # discovered through an MSYS PATH entry such as /c/Program Files/LLVM.
-        # Native CreateProcess cannot execute that MSYS spelling directly.
-        cc_for_process = cc
-        if not os.path.isabs(cc_for_process):
-            cc_for_process = find_clang(cc_for_process, arch)
-        cygpath = shutil.which("cygpath")
-        if cygpath and cc.startswith("/"):
-            cc_for_process = subprocess.check_output(
-                [cygpath, "-w", cc], text=True, stderr=subprocess.DEVNULL
-            ).strip()
-        cc_base = os.path.basename(cc)
-        args = [cc_for_process]
-        if target_flags:
-            args.append(target_flags)
-        args.extend(["-c", "-o", obj_out])
-        args.extend(["-I", "src",
-                     "-DFD_HAS_HOSTED=1", "-DFD_USING_MSVC=1",
-                     stub_src])
-        subprocess.run(args, check=True, cwd=root_dir)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(
-            f"failed to compile Windows UUID compatibility stub with '{cc}'"
-        ) from e
-    except FileNotFoundError as e:
-        raise RuntimeError(
-            f"compiler '{cc}' not found for Windows UUID compatibility stub"
-        ) from e
-
-    # Archive
-    ar_tool = resolve_ar(cc)
+        raise RuntimeError(f"Windows FD lib dir not found for libuuid.a: {libdir}")
     ar_archive = os.path.join(libdir, "libuuid.a")
-    subprocess.run([ar_tool, "rcs", ar_archive, obj_out],
-                   check=True, cwd=root_dir)
-    os.remove(obj_out)
-    print(f"[+] built {ar_archive}")
+    with open(ar_archive, "wb") as f:
+        f.write(b"!<arch>\n")
+    print(f"[+] wrote empty {ar_archive}")
 
 
 def arch_normalize(raw_arch: str) -> str:

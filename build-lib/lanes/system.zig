@@ -4,7 +4,7 @@
 /// function. Preserves identical compile flags, linkage, and module structure.
 /// Runs all proofs under src/tickoni/test/system.
 const std = @import("std");
-const codec = @import("../lib/codec.zig");
+const link_libs = @import("../lib/link_libs.zig");
 const shims = @import("../lib/shims.zig");
 
 /// System modules passed in from build.zig.
@@ -33,7 +33,7 @@ pub fn strategy(
             },
         }),
     });
-    codec.linkTickoniCodec(b, system_test, sys_mods.fd_lib_dir);
+    link_libs.linkTickoniCodec(b, system_test, sys_mods.fd_lib_dir);
     const run_system_test = shims.addPlainTestRun(b, system_test);
     system_step.dependOn(&run_system_test.step);
 
@@ -52,7 +52,7 @@ pub fn strategy(
             },
         }),
     });
-    codec.linkTickoniCodec(b, portfolio_cash_fixture_test, sys_mods.fd_lib_dir);
+    link_libs.linkTickoniCodec(b, portfolio_cash_fixture_test, sys_mods.fd_lib_dir);
     const run_portfolio_cash_fixture_test = shims.addPlainTestRun(b, portfolio_cash_fixture_test);
     system_step.dependOn(&run_portfolio_cash_fixture_test.step);
 }
