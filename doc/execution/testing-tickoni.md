@@ -74,7 +74,7 @@ appropriate.
 The repository currently has:
 
 - Harness unit tests for Tickoni-owned supervisor, topology, queue, sandbox,
-  synthetic payment pipeline, audit, case, disp, schema, model, adapter, and
+  synthetic order event spine, audit, case, disp, schema, model, adapter, and
   evidence module behavior
 - Qt harness tests for the Qt terminal CMake build tree
 - **CLI unit and integration tests** — fixture-backed, no llama.cpp or
@@ -105,6 +105,9 @@ Tickoni-owned Zig:
 - `just test-integration-tk-infra-tile` — one test file per tile (`test_tile_*.zig`)
 - `just test-integration-tk-infra-process` — supervisor, topology, link, heartbeat and
   model-HTTP files (everything in the infra lane that is not a `test_tile_*.zig` file).
+  The process topology tests exercise `eventSpineProcess()` with a synthetic
+  order fixture; they do not prove case dispatch or a replay verdict in
+  that ten-tile topology.
   `test_process_wksp_exclusive_create.zig` checks that a workspace name another
   process holds cannot be created again, on every OS. It spawns `tk-wksp-probe`, a
   test-only executable built under `-Dtest` and installed next to `tickoni-supervisor`.
@@ -165,7 +168,7 @@ reference for which commands exist and which are stubbed.
 
 | Recipe | Scope | Platforms | Status |
 |--------|-------|-----------|--------|
-| `test-unit-tk` | Tickoni harness (supervisor, topology, queue, sandbox, payment pipeline, audit, case, disp, schema, model, adapter, evidence) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
+| `test-unit-tk` | Tickoni harness (supervisor, topology, queue, sandbox, event spine, audit, case, disp, schema, model, adapter, evidence) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-unit-tk-linux-arm` | Tickoni harness — Linux ARM | Linux ARM | Active |
 | `test-unit-tk-linux-x86` | Tickoni harness — Linux x86 | Linux x86 | Active |
 | `test-unit-tk-macos-arm` | Tickoni harness — macOS ARM | macOS ARM | Active |
@@ -391,7 +394,7 @@ current test task source of truth is the repository root `justfile`; run these
 commands from the repository root unless noted otherwise.
 
 - Tickoni Zig supervisor, topology, tile lifecycle, queue wrapper, sandbox
-  wrapper, synthetic payment pipeline, schema, model, adapter, or evidence
+  wrapper, synthetic order event spine, schema, model, adapter, or evidence
   change: `just test-unit-tk`
 - Tickoni coverage-sensitive change: `just test-cov-tk`
 - Firedancer-derived C infrastructure, tango, disco, waltz, util, or ballet
@@ -438,7 +441,7 @@ If you do not run a relevant check, say so explicitly in the handoff.
 The test layer is determined by where replacement happens.
 
 **Unit tests** replace direct collaborators at the function, tile helper, or
-module boundary. A unit test may use a deterministic allocator, fixed payment
+module boundary. A unit test may use a deterministic allocator, fixed order
 pipeline configuration, synthetic input event, fake clock value, direct queue
 instance, or in-process supervisor state so the behavior under test stays one
 small unit of code. Unit tests should not prove Firedancer process startup,

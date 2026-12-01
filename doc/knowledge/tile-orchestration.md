@@ -309,7 +309,7 @@ conscious architectural relaxation, not an oversight: it is documented in
 **The same deviation in `fd_stem`.** Every stem tile (all `tk_*_stem.c`
 tiles and `metric`) runs `src/disco/stem/fd_stem.c`, and upstream `fd_stem`
 never sleeps: an idle stem loop spins on `FD_SPIN_PAUSE` and burns a full
-core. A payment pipeline is nine stem-loop processes, so on a 4-core retail
+core. The event spine (`eventSpineProcess()`) is nine stem-loop processes, so on a 4-core retail
 host the idle tiles alone oversubscribe the CPU, a runnable tile can wait
 more than 100 ms for a time slice, and the supervisor correctly classifies
 it stale (the integration lane saw this on a 4-vCPU Windows ARM host). Tickoni's
@@ -853,7 +853,7 @@ if the callback split is ever undone:
 - **hash-chain shape** for a tile that chains: `prev_hash[0] == 0`,
   `prev_hash[k] == record_hash[k-1]`, `seq[i] == i`, every `record_hash`
   non-zero.
-- **CNC liveness** (`test_stem_heartbeat.zig` for the payment pipeline and
+- **CNC liveness** (`test_stem_heartbeat.zig` for the event spine and
   `test_tile_tkagnt.zig` for the 14-tile investment workflow, which contains
   every stem tile kind; both use `stem_liveness.zig`): every stem tile of
   the topology, chosen from `tile_registry.zig` by launch mode, reaches CNC

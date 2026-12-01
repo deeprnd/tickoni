@@ -154,10 +154,11 @@ Print the configured Tickoni topology:
 zig build run -- status
 ```
 
-Run the synthetic payment topology as isolated OS processes:
+Run the synthetic-order event spine as isolated OS processes under a
+reviewed deployment manifest:
 
 ```bash
-zig build run -- start-process <run-dir>
+zig build run -- start-process <run-dir> --manifest <path>
 ```
 
 Run environment checks:
@@ -169,7 +170,7 @@ zig build run -- doctor
 The supervisor currently supports:
 
 - `status` — print topology tile names
-- `start-process <run-dir>` — run the synthetic payment topology as isolated OS processes over Tango shared memory
+- `start-process <run-dir> --manifest <path>` — run `eventSpineProcess()` as isolated OS processes over Tango shared memory; the ingress link needs an external producer
 - `doctor` — run environment checks
 - `--version` — print version information
 
@@ -359,7 +360,7 @@ Tickoni-owned areas:
 - `justfile`: repo-facing developer commands
 - `src/app/tickoni/`: supervisor CLI and startup
 - `src/tickoni/runtime/`: topology and tile runtime abstractions
-- `src/tickoni/tiles/`: Tickoni tile logic, including the synthetic payment pipeline
+- `src/tickoni/tiles/`: Tickoni tile logic, including the synthetic order fixture used by `eventSpineProcess()`
 - `src/tickoni/c_abi/`: narrow C ABI declarations for selected runtime primitives
 - `src/tickoni/codec/`: Tickoni-owned codec bindings and C codec implementations
 - `src/app/tickoni_cli/`: separate Tickoni CLI utility

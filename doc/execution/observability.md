@@ -119,7 +119,7 @@ categories:
 Use the narrowest command that checks the surface you changed:
 
 - `just test-unit-tk` for Zig runtime, topology, supervisor, queue, sandbox,
-  and payment pipeline behavior
+  and event spine behavior
 - `build/zig-out/bin/tickoni-supervisor status` for a topology check
 - `start-process <run-dir>` only with an external producer or an explicit
   idle-path check; inspect `/metrics` while the metric tile is running

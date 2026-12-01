@@ -164,7 +164,7 @@ dimensions.
 
 The runtime knows these roles and workflows by one-byte code
 (`TK_ACTOR_ROLE_*` and `TK_WORKFLOW_*` in `tk_event_wire.h`; codes are append
-only, and 0 is none). A payment or policy update must name one of each:
+only, and 0 is none). An order intent or policy update must name one of each:
 
 | Role | Workflow |
 |---|---|
@@ -173,7 +173,9 @@ only, and 0 is none). A payment or policy update must name one of each:
 | `trading_ops_reviewer` | `trading_control` |
 | `policy_admin` | `policy_administration` |
 
-`policy_admin` is the only role that may change the payment policy, through
+The payment role and workflow codes are reserved for a future payment story;
+the current event spine has no payment event kind. `policy_admin` is the only
+role that may change the trading order policy, through
 the `policy.modify` capability in the `policy_administration` workflow. The
 gate checks only that a role and a workflow are known values, not that they
 belong together: that pairing is policy.

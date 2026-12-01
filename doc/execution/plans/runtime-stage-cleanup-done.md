@@ -8,7 +8,7 @@ replay, security-tooling, or terminal stories, or certify a release gate.
 
 ## Goal
 
-M2 closed the prototype stage, and V2.10 is the last epic closing on this
+M2 closed the initial runtime phase, and V2.10 is the last epic closing on this
 branch. Current Tickoni documentation and code must describe the supported
 runtime without using an old stage as a reason to accept a stub, no-op,
 partial policy, or weaker control. A wording cleanup alone does not close a

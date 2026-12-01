@@ -333,7 +333,7 @@ fixes.
 
 Firedancer's metrics are position-indexed (`topo->tiles[idx].metrics`), not
 string-matched. Tickoni's `snapshotProcessMetrics` does string comparison AND
-maps to payment-specific field names — the registry owns the counter schema so
+maps to finance-specific field names — the registry owns the counter schema so
 `snapshotProcessMetrics` iterates the schema instead of matching strings.
 
 ### Multi-Link Pattern and Launch Spec (from 11-23.md audit)
@@ -351,28 +351,16 @@ Firedancer has 3 layers of defense against link truncation:
 2. **Stem handles it:** the run loop explicitly iterates `in_cnt` inputs.
 3. **No silent truncation:** if a tile declares 3 inputs, stem reads all 3.
 
-Tickoni's approach mirrors this at the topology level — `fd_topo_tile_t`
-supports `in_cnt`/`out_cnt` arrays and the topology builder (`fd_topob`)
-creates them. But in **process mode**, `LaunchSpec` currently has only one
-`input_link` and one `output_link`. This means:
+Tickoni now mirrors this in process mode. `LaunchSpec` carries bounded
+`in_links` and `out_links` arrays (128 and 32 entries), populated from every
+matching topology channel. It rejects excess links instead of truncating
+them. The tile registry checks each tile's expected link cardinality and
+diagnostic-link order before launch. The earlier single-link limitation from
+the 11-23 audit is resolved; `eventSpineProcess()` uses fan-out from `tknorm`
+and `tkdedu` to the audit tile, as well as diagnostic fan-in to `tkdiag`.
 
-- A tile with multiple inputs or outputs cannot be launched in process mode
-- The supervisor silently truncates multi-link topologies (last-match-wins)
-- This is latent because the synthetic payment topology is a linear chain
-
-**Decision:** process mode must fail closed when the `LaunchSpec` cannot
-represent the tile's link cardinality from the topology. Explicit validation
-must prevent silent truncation. Either extend `LaunchSpec` to support
-per-tile link arrays, or deliberately restrict process mode to single-link
-tiles and validate accordingly.
-
-The Firedancer comparison is instructive: `fd_stem.c` handles arbitrary fan-in
-at the callback level. Tickoni does not make stem the generic process
-orchestrator. A tile may opt into its own compile-time stem specialization when
-it needs Firedancer fragment polling, but the initial process contract remains
-single-link per tile and must be validated as such. If broader fan-in is needed,
-use tile aggregation patterns (dedupe before policy) or explicitly extend the
-launch contract rather than silently truncating links.
+Each tile still opts into its own compile-time stem specialization for
+fragment polling. The supervisor owns process launch and lifecycle.
 
 ## Canonical Tickoni Source Tree
 
@@ -413,6 +401,7 @@ and demo paths are Tickoni-owned support roots around the runtime.
 | `tkdedu` | `dedupe_tile` | Deduplicate canonical financial events by stable idempotency key and content hash |
 | `tkcase` | `case_router_tile` | Deterministically create or update cases and emit case lifecycle transitions |
 | `tkpoly` | `policy_tile` | Evaluate versioned finance-native capability policy, including destination allowlists, amount/exposure/frequency limits, and allow, deny, or require-approval decisions |
+| `tkport` | `portfolio_tile` | Answer account exposure queries for `tkpoly`; the current fd_stem tile serves fixture portfolios |
 | `tkaudt` | `audit_tile` | Own append-only hash-chain ordering and JSONL export |
 | `tkevid` | `evidence_tile` | Store and retrieve content-addressed evidence blobs |
 | `tkrepl` | `replay_tile` | Re-inject replay capsules with external effects disabled and report divergence |

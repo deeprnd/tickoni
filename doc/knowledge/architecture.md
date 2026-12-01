@@ -181,30 +181,34 @@ Privileged action executor
   disabled by default, approved mutations only
 ```
 
-## Synthetic Payment Runtime
+## Synthetic Order Event Spine
 
-The Zig supervisor runs the synthetic payment topology in process mode. Its
-current runnable path is `tkgate -> tkings -> tknorm -> tkdedu -> tkpoly ->
-tkaudt`, with `metric` and `tkdiag` observing. `tkrepl` is present but unlinked
-in this topology. The following is the broader event-spine design, which also
-includes `tkcase` and replay wiring:
+The Zig supervisor runs `eventSpineProcess()` with synthetic order intents.
+Its ten tiles connect `tkgate -> tkings -> tknorm -> tkdedu -> tkpoly ->
+`tkaudt`. `tkpoly` queries `tkport` for account exposure before deciding a buy.
+`tknorm` and `tkdedu` also send rejected events directly to
+`tkaudt`. `metric` and `tkdiag` observe the run; `tkrepl` is present but
+unlinked. The topology has ten reliable links and seven lossy diagnostic
+links, all in the `wkinvest` workspace. It does not contain `tkcase` or
+`tkdisp`. The separately wired `investmentWorkflow()` contains `tkcase`,
+`tkdisp`, and the `tkcase -> tkrepl -> tkaudt` replay side channel.
 
 ```text
-synthetic payment stream
-  -> tk_gate
+synthetic order intent
+  -> tkgate
   -> tkings
   -> tknorm
   -> tkdedu
-  -> tkcase
   -> tkpoly
+  <-> tkport (exposure query and reply)
   -> tkaudt
 
-tkrepl -> deterministic re-injection path
-metric -> runtime metrics
-tkdiag -> process and queue diagnostics
+tknorm, tkdedu -> tkaudt (rejections)
+metric, tkdiag -> observation
+tkrepl -> unlinked in this topology
 ```
 
-The synthetic payment run exercises:
+The synthetic order run exercises:
 
 - bounded channel depths
 - stable event hashes
@@ -480,7 +484,7 @@ link can answer:
 5. What happens on overrun, restart, and shutdown?
 6. Which metrics or logs expose unhealthy behavior?
 
-For the synthetic payment topology, the ownership model is one producer per link
+For the synthetic order topology, the ownership model is one producer per link
 and one owning tile for every mutable state object. Consumers read from bounded
 links and publish their own progress counters.
 
@@ -496,14 +500,15 @@ platform, fuzzing, or performance stories.
 
 ### Event-Spine Tiles
 
-|| Runtime ID | Logical name | Responsibility |
+| Runtime ID | Logical name | Responsibility |
 | --- | --- | --- |
 | `tk_gate` | `api_entry` | Primary command entry point: shared-memory channel for all operator/agent commands |
-| `tkings` | `ingest_tile` | Receive synthetic payment events, validate framing, assign source offsets, and apply ingress backpressure |
+| `tkings` | `ingest_tile` | Receive order intents, validate framing, assign source offsets, and apply ingress backpressure |
 | `tknorm` | `normalize_tile` | Convert source events into the canonical financial event schema |
 | `tkdedu` | `dedupe_tile` | Deduplicate events by idempotency key and content hash |
 | `tkcase` | `case_tile` | Create deterministic case records when enabled |
 | `tkpoly` | `policy_tile` | Evaluate versioned capability policy for runtime-visible decisions |
+| `tkport` | `portfolio_tile` | Serve account exposure from fixture portfolios for the order concentration check |
 | `tkaudt` | `audit_tile` | Own append-only hash-chain ordering and JSONL export |
 | `tkrepl` | `replay_tile` | Re-inject replay capsules with external effects disabled and report divergence |
 | `metric` | `metric_tile` | Export queue, tile, and runtime metrics |
@@ -514,14 +519,15 @@ platform, fuzzing, or performance stories.
 The table below describes event-spine link roles. The runnable topology's
 actual links and their delivery status are recorded in
 [`tile-delivery-status.md`](../execution/tile-delivery-status.md); the replay
-link shown here is not connected in the synthetic payment topology.
+link shown here is not connected in the synthetic order topology.
 
 | Link | Producer | Consumer | Reliability | Payload |
 | --- | --- | --- | --- | --- |
-| `tkings_tknorm` | `tkings` | `tknorm` | reliable until ingress backpressure trips | canonicalizable payment event |
+| `tkings_tknorm` | `tkings` | `tknorm` | reliable until ingress backpressure trips | order intent or policy update |
 | `tknorm_tkdedu` | `tknorm` | `tkdedu` | reliable | normalized financial event |
 | `tkdedu_tkpoly` | `tkdedu` | `tkpoly` | reliable | deduplicated event decision input |
 | `tkpoly_tkaudt` | `tkpoly` | `tkaudt` | reliable | policy decision and event envelope |
+| `tkpoly_tkport`, `tkport_tkpoly` | `tkpoly`, `tkport` | `tkport`, `tkpoly` | reliable | exposure query and reply |
 | `tkrepl_tkings` | `tkrepl` | `tkings` or replay entrypoint | reliable in replay mode | replay capsule event |
 | `*_metric` | tile-local producers | `metric` | unreliable where safe | metrics samples |
 | `*_tkdiag` | tile-local producers | `tkdiag` | unreliable where safe | diagnostics samples |
@@ -570,7 +576,7 @@ is checked against:
 - required approvals
 
 The policy outcome schema includes `allow`, `deny`, `require_approval`,
-`escalate`, and `require_more_evidence`. The synthetic payment limit path
+`escalate`, and `require_more_evidence`. The synthetic order limit path
 currently decides only its applicable outcomes; the existence of the enum
 does not prove every finance-native capability is enforced. Required
 capability behavior is defined in
@@ -581,7 +587,7 @@ a hardcoded exemption):
 
 ```yaml
 requested_action: create_case_candidate
-event_type: payment.failed
+event_type: trading_order.propose
 environment: development
 decision: allow
 reason: <matched policy rule>
@@ -634,25 +640,25 @@ id never folds in limits or any other part of the grant.
 
 Fields, in hash order:
 
-| Field | Payment event | Agent request event | Policy update event |
+| Field | Order intent event | Agent request event | Policy update event |
 |---|---|---|---|
-| `capability` | `payment_retry.propose` | `scope.capability` | `policy.modify` |
+| `capability` | `trading_order.propose` | `scope.capability` | `policy.modify` |
 | `actor_id` | the event's (`TkEvent.actor_id`) | `scope.actor_id` | the event's |
 | `actor_role` | the event's role code, by name | `scope.actor_role` | the event's role code, by name |
 | `workflow` | the event's workflow code, by name | `scope.workflow` | the event's workflow code, by name |
 | `case_id` | `TkEvent.case_id` | `TkEvent.case_id` (tkdisp copies it into `scope.case_id`) | `TkEvent.case_id` |
 | `run_id` | 0 | the run tkdisp gives the request (`source_offset + 1`, `scope.run_id`) | 0 |
 | `environment` | the deployment manifest's (`tk_environment.h`) | the same | the same |
-| `policy_version` | `payment.v<N>`, the payment policy it is decided under | `scope.policy_version` | `payment.v<N>`, the policy before the update |
+| `policy_version` | `trading_order.v<N>`, the trading policy it is decided under | `scope.policy_version` | `trading_order.v<N>`, the policy before the update |
 | `budget_id` | empty | `scope.budget_id` | empty |
-| domain scope | payment: `account_id`, `currency`, `amount_cents` | model: `account_id`, `model_id` | policy: `op`, `currency`, `limit_cents` |
+| domain scope | order: `account_id`, `currency`, `side`, `sector`, `industry`, `ticker`, `notional_cents` | model: `account_id`, `model_id` | policy: `op`, `currency`, `max_order_notional_cents`, `max_ticker_bps`, `max_sector_bps` |
 
 Not in the envelope: the idempotency key, trace id, source offset, event hash,
 prompt hash, request id, token limits and timeouts. They identify the event or
 its content, not the scope that was checked, and the record already carries
 them.
 
-The producer sets the actor id, role and workflow of a payment or policy
+The producer sets the actor id, role and workflow of an order intent or policy
 update on the event; tkgate and tkings refuse one whose role or workflow is
 not a known code (`TK_ACTOR_ROLE_*`, `TK_WORKFLOW_*` in `tk_event_wire.h`). An
 agent request names its actor only in its scope, and its event-level actor
@@ -662,11 +668,12 @@ these fields from the session.
 <!-- cspell:ignore capenv -->
 **Encoding.** `capability_envelope_id = SipHash1-3(AUDIT_HASH_K0,
 AUDIT_HASH_K1, encoding)`. The encoding is the tag `tk.capenv` and an encoding
-version byte (1), then every field in the order above: integers as fixed-width
+version byte (2), then every field in the order above: integers as fixed-width
 little-endian (`u64` ids, `u8` environment), strings as a `u8` length and the
-bytes up to the first NUL, then the scope kind (`u8`: payment 1, model 2,
-policy 3) and that kind's fields (`account_id` `u32` for a payment and `u64`
-for a model scope, `currency` and `op` `u8`, amounts `i64`). A change to the
+bytes up to the first NUL, then the scope kind (`u8`: model 2, policy 3,
+order 4) and that kind's fields (`account_id` `u32` for an order and `u64`
+for a model scope; `currency`, `op`, `side`, `sector`, and `industry` as `u8`;
+concentration caps as `u16`; amounts as `i64`). A change to the
 encoding is a new encoding version, never a silent collision. There is one C
 implementation, `tk_capability_envelope_hash()` (`tk_capability_envelope.h`),
 and one Zig mirror (`src/tickoni/schema/capability/envelope.zig`) for the
@@ -732,13 +739,13 @@ Replay comparison must answer:
 Replay command concept:
 
 ```bash
-tickoni replay capsule synthetic-payment-001
+tickoni replay capsule synthetic-order-001
 ```
 
 Expected result shape:
 
 ```text
-Replay: synthetic-payment-001
+Replay: synthetic-order-001
 Event hashes: matched
 Dedup decisions: matched
 Policy decisions: matched
