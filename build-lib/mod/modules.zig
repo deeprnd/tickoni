@@ -1,6 +1,7 @@
 /// Shared module declarations — extracted from build.zig.
 /// Single-instance modules used by both the exe and test binaries.
 const std = @import("std");
+const release = @import("../lib/release.zig");
 
 pub const Shared = struct {
     c_abi: *std.Build.Module,
@@ -35,13 +36,36 @@ pub const Shared = struct {
 };
 
 pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, zig_version: []const u8, build_tests: bool) Shared {
-    // Marks a test build for code that runs in the supervisor EXECUTABLE
-    // rather than in a test binary. `-Dtest=true` is what the test lanes
-    // build with (build.zig only registers them under that flag), so this is
-    // false for a plain production `just build`.
-    const test_build_opts = b.addOptions();
-    test_build_opts.addOption(bool, "TK_TEST_BUILD", build_tests);
-    const test_build_opts_mod = test_build_opts.createModule();
+    // Release identity (doc/knowledge/version-identity.md, section 1): from
+    // git, or from -Dversion/-Dcommit for a source archive. Any failure stops
+    // the build; nothing defaults.
+    const ident = release.resolve(b.allocator, .{
+        .git = release.fromGit(b),
+        .version_override = b.option([]const u8, "version", "Release version (SemVer 2.0.0); only for builds without git, together with -Dcommit"),
+        .commit_override = b.option([]const u8, "commit", "Full source commit id; only for builds without git, together with -Dversion"),
+        .release = b.option(bool, "release", "Release build: requires a clean tree exactly at a v* tag") orelse false,
+    }) catch |err| std.process.fatal("release identity: {t}", .{err});
+    const triple = std.Target.linuxTripleSimple(b.allocator, target.result.cpu.arch, target.result.os.tag, target.result.abi) catch @panic("OOM");
+    const build_id = release.buildId(b.allocator, triple, @tagName(optimize), ident.commit) catch @panic("OOM");
+
+    // The runtime module's build options: the test-build gate
+    // (runtime/test_build.zig) and this binary's release identity
+    // (runtime/release.zig), which the supervisor writes into TopologySpec and
+    // every child checks against its own.
+    const tk_gen_fixtures = b.option(bool, "tk-gen-fixtures", "Generate audit fixtures during test run") orelse false;
+    const runtime_opts = b.addOptions();
+    // TK_TEST_BUILD marks a test build for code that runs in the supervisor
+    // EXECUTABLE rather than in a test binary. `-Dtest=true` is what the test
+    // lanes build with (build.zig only registers them under that flag), so it
+    // is false for a plain production `just build`.
+    runtime_opts.addOption(bool, "TK_TEST_BUILD", build_tests);
+    // TK_GEN_FIXTURES (-Dtk-gen-fixtures=true, `just gen-audit-fixtures`)
+    // lets the fixture-writing tests rewrite their committed fixtures; without
+    // it they only compare (rt.test_build.gen_fixtures).
+    runtime_opts.addOption(bool, "TK_GEN_FIXTURES", tk_gen_fixtures);
+    runtime_opts.addOption([]const u8, "RELEASE_VERSION", ident.version);
+    runtime_opts.addOption([]const u8, "RELEASE_COMMIT", ident.commit);
+    const runtime_opts_mod = runtime_opts.createModule();
 
     // audit_mod must be created before c_abi_mod because c_abi imports it.
     const audit_c_step = b.addTranslateC(.{
@@ -96,7 +120,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "util", .module = util_mod },
             .{ .name = "logger", .module = logger_mod },
             // runtime/test_build.zig owns the project-wide test-build gate.
-            .{ .name = "build_options", .module = test_build_opts_mod },
+            .{ .name = "build_options", .module = runtime_opts_mod },
         },
     });
     const topologies_named_mod = b.addModule("topologies", .{
@@ -173,59 +197,20 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     });
     host_mod.addCSourceFiles(.{ .files = &.{"src/tickoni/util/compiler_version.c"} });
     host_mod.link_libc = true;
-    const build_version_option = b.option([]const u8, "version", "Build version string") orelse "0.1.0";
-    const tk_gen_fixtures = b.option(bool, "tk-gen-fixtures", "Generate audit fixtures during test run") orelse false;
-
-    var bv_major: u16 = 0;
-    var bv_minor: u16 = 0;
-    var bv_patch: u16 = 0;
-    var bv_pre: []const u8 = "dev";
-    {
-        const parts = std.mem.splitScalar(u8, build_version_option, '.');
-        var parts_it = parts;
-        if (parts_it.next()) |s| {
-            bv_major = std.fmt.parseInt(u16, s, 10) catch |err| switch (err) {
-                error.InvalidCharacter => 0,
-                error.Overflow => 0,
-            };
-        }
-        if (parts_it.next()) |s| {
-            bv_minor = std.fmt.parseInt(u16, s, 10) catch |err| switch (err) {
-                error.InvalidCharacter => 0,
-                error.Overflow => 0,
-            };
-        }
-        if (parts_it.next()) |s| {
-            if (std.mem.indexOf(u8, s, "-")) |dash| {
-                bv_patch = std.fmt.parseInt(u16, s[0..dash], 10) catch |err| switch (err) {
-                    error.InvalidCharacter => 0,
-                    error.Overflow => 0,
-                };
-                bv_pre = s[dash + 1 ..];
-            } else {
-                bv_patch = std.fmt.parseInt(u16, s, 10) catch |err| switch (err) {
-                    error.InvalidCharacter => 0,
-                    error.Overflow => 0,
-                };
-            }
-        }
-    }
 
     const version_opts = b.addOptions();
-    version_opts.addOption([]const u8, "BUILD_VERSION", build_version_option);
-    version_opts.addOption(u16, "BUILD_VERSION_MAJOR", bv_major);
-    version_opts.addOption(u16, "BUILD_VERSION_MINOR", bv_minor);
-    version_opts.addOption(u16, "BUILD_VERSION_PATCH", bv_patch);
-    version_opts.addOption([]const u8, "BUILD_VERSION_PRE", bv_pre);
+    version_opts.addOption([]const u8, "BUILD_VERSION", ident.version);
+    version_opts.addOption([]const u8, "BUILD_COMMIT", ident.commit);
+    version_opts.addOption(bool, "BUILD_DIRTY", ident.dirty);
+    version_opts.addOption(bool, "BUILD_RELEASE", ident.kind == .release);
+    version_opts.addOption([]const u8, "BUILD_ID", build_id);
     version_opts.addOption([]const u8, "BUILD_ZIG_VERSION", zig_version);
-    version_opts.addOption([]const u8, "BUILD_GIT_SHA", "unknown");
-    version_opts.addOption([]const u8, "BUILD_ID", "dev-unknown");
-    version_opts.addOption(bool, "TK_GEN_FIXTURES", tk_gen_fixtures);
 
-    // AUDIT_SCHEMA_VERSION from the C header (single source of truth).
-    // version.zig reads this via build_opts, not the audit_schema module,
-    // eliminating the coupling between version and audit infrastructure.
-    const audit_schema_version_value: u16 = 2;
+    // The audit schema version --version prints. version.zig reads it through
+    // build_options, not the audit_schema module, so the CLI does not depend on
+    // the audit infrastructure; test-version checks that it equals
+    // AUDIT_SCHEMA_VERSION in audit_schema.h.
+    const audit_schema_version_value: u16 = 3;
     version_opts.addOption(u16, "AUDIT_SCHEMA_VERSION", audit_schema_version_value);
 
     const version_mod = b.addModule("version", .{
@@ -256,6 +241,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .root_source_file = b.path("src/tickoni/doctor/checks.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "version", .module = version_mod }},
     });
     const doctor_output_mod = b.addModule("doctor_output", .{
         .root_source_file = b.path("src/tickoni/doctor/output.zig"),

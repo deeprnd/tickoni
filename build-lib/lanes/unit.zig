@@ -102,6 +102,41 @@ pub fn strategy(
     });
     run_count += 1;
 
+    // manifest.zig — the deployment manifest loader (version-identity.md,
+    // section 2): strict parse, every refusal, the SHA-256 id, the release pin.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-runtime-manifest",
+        .source_file = "src/tickoni/runtime/manifest.zig",
+        .imports = &.{
+            .{ .name = "c_abi", .module = shared.c_abi },
+        },
+        .linkage = .{ .needs_codec = true, .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
+    // c_abi/environment.zig — the deployment environment enum, from
+    // shim/tk_environment.h.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-cabi-environment",
+        .source_file = "src/tickoni/c_abi/environment.zig",
+        .imports = &.{
+            .{ .name = "audit_mod", .module = shared.audit_mod },
+        },
+    });
+    run_count += 1;
+
+    // run_identity.zig — the run's release, environment and manifest id,
+    // carried in TopologySpec to every tile and into every audit header.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-run-identity",
+        .source_file = "src/tickoni/runtime/run_identity.zig",
+        .imports = &.{
+            .{ .name = "c_abi", .module = shared.c_abi },
+        },
+        .linkage = .{ .needs_codec = true, .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
     // launch_spec.zig — the supervisor->child launch handoff (identity,
     // `(tile_id, tile_kind_id)`, link handle capacity). Its in-file tests were
     // not registered in any lane; the per-tile 128-input/32-output capacity
@@ -546,6 +581,19 @@ pub fn strategy(
         .linkage = .{ .needs_firedancer = true, .needs_topo_run = true },
     });
     run_count += 1;
+
+    // build-lib/lib/release.zig — the release identity the build computes
+    // (doc/knowledge/version-identity.md): SemVer, commits, git describe,
+    // the release and override rules. Pure; std only.
+    {
+        const rel_mod = b.createModule(.{
+            .root_source_file = b.path("build-lib/lib/release.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        run_sequence[run_count] = b.addTest(.{ .name = "test-build-release", .root_module = rel_mod });
+        run_count += 1;
+    }
 
     // === V2.21.S3 modules ===
 
