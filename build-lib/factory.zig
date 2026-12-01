@@ -39,6 +39,7 @@ pub const IntegrationModules = struct {
     shared_runtime: *std.Build.Module,
     shared_tiles: *std.Build.Module,
     shared_c_abi: *std.Build.Module,
+    shared_capability: *std.Build.Module,
     shared_util: *std.Build.Module,
     shared_topologies: *std.Build.Module,
     shared_host: *std.Build.Module,
@@ -202,6 +203,7 @@ pub const ModuleFactory = struct {
             .optimize = self.optimize,
             .imports = &.{
                 .{ .name = "audit", .module = self.shared.audit },
+                .{ .name = "capability", .module = self.shared.capability },
                 .{ .name = "basket", .module = self.shared.basket },
                 .{ .name = "drift", .module = self.tm.drift },
                 .{ .name = "model", .module = model_int_mod },
@@ -340,6 +342,7 @@ pub const ModuleFactory = struct {
             .shared_runtime = self.shared.runtime,
             .shared_tiles = self.shared.tiles,
             .shared_c_abi = self.shared.c_abi,
+            .shared_capability = self.shared.capability,
             .shared_util = self.shared.util,
             .shared_topologies = self.shared.topologies,
             .shared_host = host_mod,

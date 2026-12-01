@@ -88,6 +88,7 @@ pub fn strategy(
         .imports = &.{
             .{ .name = "runtime", .module = int_mods.shared_runtime },
             .{ .name = "c_abi", .module = int_mods.shared_c_abi },
+            .{ .name = "capability", .module = int_mods.shared_capability },
             .{ .name = "tiles", .module = int_mods.shared_tiles },
             .{ .name = "supervisor", .module = int_mods.supervisor_named_mod },
         },
@@ -109,6 +110,7 @@ pub fn strategy(
     const infra_imports = [_]std.Build.Module.Import{
         .{ .name = "runtime", .module = int_mods.shared_runtime },
         .{ .name = "c_abi", .module = int_mods.shared_c_abi },
+        .{ .name = "capability", .module = int_mods.shared_capability },
         .{ .name = "tiles", .module = int_mods.shared_tiles },
         .{ .name = "audit", .module = int_mods.shared_audit },
         .{ .name = "util", .module = int_mods.shared_util },

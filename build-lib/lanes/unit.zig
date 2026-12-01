@@ -125,6 +125,31 @@ pub fn strategy(
     });
     run_count += 1;
 
+    // c_abi/attribution.zig — the actor role and workflow enums and the fixed
+    // capability names, from shim/tk_event_wire.h.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-cabi-attribution",
+        .source_file = "src/tickoni/c_abi/attribution.zig",
+        .imports = &.{
+            .{ .name = "audit_mod", .module = shared.audit_mod },
+        },
+    });
+    run_count += 1;
+
+    // schema/capability/envelope.zig — the capability envelope's Zig mirror:
+    // determinism, field sensitivity, known-answer vectors, and parity with
+    // tk_capability_envelope_hash() through tkpoly (topo_run linkage).
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-capability-envelope",
+        .source_file = "src/tickoni/schema/capability/envelope.zig",
+        .imports = &.{
+            .{ .name = "audit_mod", .module = shared.audit_mod },
+            .{ .name = "c_abi", .module = shared.c_abi },
+        },
+        .linkage = .{ .needs_codec = true, .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
     // run_identity.zig — the run's release, environment and manifest id,
     // carried in TopologySpec to every tile and into every audit header.
     run_sequence[run_count] = tb.registerRunTest(.{

@@ -143,6 +143,7 @@ pub const tests = [_]CUnitTest{
             "src/tickoni/test/unit/test_tile_dispatcher_stub.c",
             "src/tickoni/c_abi/shim/tk_policy_stem.c",
         },
-        .fd_libs = &.{ .fd_tango, .fd_util, .fd_disco },
+        // fd_ballet: tkpoly hashes capability envelopes (fd_siphash13).
+        .fd_libs = &.{ .fd_tango, .fd_util, .fd_disco, .fd_ballet },
     },
 };

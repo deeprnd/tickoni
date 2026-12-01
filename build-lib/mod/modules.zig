@@ -265,6 +265,10 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .root_source_file = b.path("src/tickoni/schema/capability/capability.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "audit_mod", .module = audit_mod },
+            .{ .name = "c_abi", .module = c_abi_mod },
+        },
     });
     const thesis_mod = b.addModule("thesis", .{
         .root_source_file = b.path("src/tickoni/schema/consumer_money/thesis.zig"),
