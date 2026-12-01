@@ -57,7 +57,7 @@ test-integration-tk-infra:
     just test-integration-tk-infra-tile
     just test-integration-tk-infra-process
 
-# Infra tile lane — one test file per tile (metric, tkagnt, tkgate, tkaudt, tkdedu, tkdiag, tkings, tkmodl, tknorm, tkpoly).
+# Infra tile lane — one test file per tile (metric, tkadpt, tkagnt, tkaudt, tkcase, tkdedu, tkdiag, tkdisp, tkgate, tkings, tkmodl, tknorm, tkpoly, tkport, tkrepl, tktool).
 test-integration-tk-infra-tile:
     #!/usr/bin/env bash
     set -euo pipefail
