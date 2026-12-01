@@ -23,6 +23,7 @@ const tiles = @import("tiles");
 const model_instances = @import("model_instances.zig");
 const agent_prompts = @import("agent_prompts.zig");
 const agent_tier = @import("agent_tier.zig");
+const terminal_session = @import("terminal_session.zig");
 const logger = @import("logger");
 
 /// The run inputs the handoffs carry, as the supervisor's caller supplies them.
@@ -38,6 +39,7 @@ pub const RunInputs = struct {
     /// `model_configs` serves. An allowed agent tier update event changes it
     /// while the run is live.
     agent_tier: ?rt.model_tier.TkAgntModelTier = null,
+    terminal_session: ?terminal_session.TerminalSession = null,
 };
 
 const Handoff = struct {
@@ -54,6 +56,7 @@ const Handoff = struct {
 };
 
 const handoffs = [_]Handoff{
+    .{ .tile = rt.tile_ids.tkterm, .validate = validateTerminal, .write = writeTerminal, .install = installTerminal },
     .{ .tile = rt.tile_ids.tkmodl, .validate = validateModel, .write = writeModel, .install = installModel },
     .{ .tile = rt.tile_ids.tkrepl, .validate = validateNone, .write = writeNone, .install = installReplay },
     .{ .tile = rt.tile_ids.tkport, .validate = validateNone, .write = writeNone, .install = installPortfolio },
@@ -91,6 +94,21 @@ pub fn install(io: std.Io, spec: *const rt.launch_spec.LaunchSpec, topo: rt.topo
 fn validateNone(_: RunInputs, _: rt.topology.Topology) anyerror!void {}
 
 fn writeNone(_: std.Io, _: std.Io.Dir, _: []const u8, _: RunInputs, _: rt.topology.Topology) anyerror!void {}
+
+fn validateTerminal(inputs: RunInputs, topo: rt.topology.Topology) anyerror!void {
+    if (hasTile(topo, rt.tile_ids.tkterm)) {
+        try terminal_session.validate(inputs.terminal_session orelse return error.MissingTerminalSession);
+    } else if (inputs.terminal_session != null) return error.UnexpectedTerminalSession;
+}
+
+fn writeTerminal(io: std.Io, dir: std.Io.Dir, run_dir: []const u8, inputs: RunInputs, _: rt.topology.Topology) anyerror!void {
+    try terminal_session.write(io, dir, run_dir, inputs.terminal_session.?);
+}
+
+fn installTerminal(io: std.Io, spec: *const rt.launch_spec.LaunchSpec, _: rt.topology.Topology, _: std.mem.Allocator) anyerror!void {
+    var path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
+    _ = try terminal_session.install(io, std.Io.Dir.cwd(), try terminal_session.path(&path_buf, spec.shmemPath()));
+}
 
 fn validateModel(inputs: RunInputs, topo: rt.topology.Topology) anyerror!void {
     try model_instances.validate(inputs.model_configs, topo);
@@ -387,8 +405,21 @@ test "tile_handoff: loadDispatchTemplate fails on a malformed template and on a 
     try std.testing.expectError(error.TemplateMalformed, loadDispatchTemplate(std.testing.io, &spec, tmp.dir, std.testing.allocator));
 }
 
+test "terminal session is required with tkterm and refused without it" {
+    const term_tiles = [_]rt.tile.TileDescriptor{.{ .id = 0, .name = rt.tile_ids.tkterm }};
+    const gate_tiles = [_]rt.tile.TileDescriptor{.{ .id = 0, .name = rt.tile_ids.tkgate }};
+    const with_term = rt.topology.Topology{ .tiles = &term_tiles, .channels = &.{} };
+    const without = rt.topology.Topology{ .tiles = &gate_tiles, .channels = &.{} };
+    const good = terminal_session.TerminalSession{ .actor_id = 42, .role = .trading_ops_reviewer, .workflow = .trading_control };
+    try std.testing.expectError(error.MissingTerminalSession, validateTerminal(.{}, with_term));
+    try validateTerminal(.{ .terminal_session = good }, with_term);
+    try std.testing.expectError(error.UnexpectedTerminalSession, validateTerminal(.{ .terminal_session = good }, without));
+    try std.testing.expectError(error.InvalidTerminalSession, validateTerminal(.{ .terminal_session = .{ .actor_id = 0, .role = .trading_ops_reviewer, .workflow = .trading_control } }, with_term));
+}
+
 test {
     _ = model_instances;
     _ = agent_prompts;
     _ = agent_tier;
+    _ = terminal_session;
 }

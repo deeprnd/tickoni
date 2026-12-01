@@ -14,7 +14,7 @@
       staged for it is the scope with request_id == ordinal, no declared prompt
       hash, and the bytes of the prompt its reference names, from the prompt
       table.  The run keeps the request's trace id.
-   2. A request naming an absent tier, a prompt the table does not hold, a
+   2. An embedding request with no configured tier, a missing prompt, a
       malformed request, and a router verdict outside the contract each end in
       a resolved run with the right outcome and no model record to wait for;
       none stages a request.
@@ -57,9 +57,12 @@ stub_route( TkAgentRouteQuery const * q ) {
     TkAgentRouteDirective d; memset( &d, 0, sizeof(d) );
     d.verdict = TK_AGENT_ROUTE_DENY_INVALID; d.tier = TK_AGENT_TIER_NONE;
     if( q->request_type!=TK_AGENT_REQ_CHAT && q->request_type!=TK_AGENT_REQ_EMBEDDING ) return d;
-    if( q->requested_tier>=TK_AGENT_TIER_COUNT ) return d;
-    d.tier = q->requested_tier;
-    d.verdict = ((q->configured_mask>>q->requested_tier)&1U) ? TK_AGENT_ROUTE_DISPATCH : TK_AGENT_ROUTE_DENY_ABSENT_TIER;
+    uint8_t tier = q->request_type==TK_AGENT_REQ_EMBEDDING ? TK_AGENT_TIER_EMBEDDING : q->requested_tier;
+    if( q->request_type==TK_AGENT_REQ_CHAT && !tk_agent_tier_is_chat( tier ) ) return d;
+    if( q->request_type==TK_AGENT_REQ_EMBEDDING && q->requested_tier!=TK_AGENT_TIER_NONE &&
+        q->requested_tier!=TK_AGENT_TIER_EMBEDDING ) return d;
+    d.tier = tier;
+    d.verdict = ((q->configured_mask>>tier)&1U) ? TK_AGENT_ROUTE_DISPATCH : TK_AGENT_ROUTE_DENY_ABSENT_TIER;
     if( g_bad_directive==2 ) { d.verdict = TK_AGENT_ROUTE_DISPATCH; d.tier = 10; }   /* a tier that is not configured */
     if( g_bad_directive==3 ) { d.verdict = 99; }                                      /* an unknown verdict */
     return d;
@@ -103,6 +106,7 @@ ctx_init( tkagnt_ctx_t * ctx ) {
     ctx->model_in [TIER_LOW]    = 1UL; ctx->model_out[TIER_LOW]    = 0UL;
     ctx->model_in [TIER_MEDIUM] = 2UL; ctx->model_out[TIER_MEDIUM] = 1UL;
     ctx->configured_mask = (uint16_t)((1U<<TIER_LOW)|(1U<<TIER_MEDIUM));
+    ctx->tier = TIER_LOW;
     for( ulong i=0UL; i<TKAGNT_MAX_INS; i++ ) ctx->in_tier[i] = -1;
     ctx->in_tier[1] = TIER_LOW; ctx->in_tier[2] = TIER_MEDIUM;
     tk_mp_rx_init( &ctx->rx[1], TK_MP_DIR_RESULT,  g_rx + 1UL*TK_MP_MAX_MESSAGE_BYTES, TKAGNT_PARTIAL_TIMEOUT_NS );
@@ -246,7 +250,7 @@ static void
 test_admission_stages_the_model_request( void ) {
     tkagnt_ctx_t * ctx = &g_ctx; ctx_init( ctx );
     ulong prompt_len = 3UL*TK_MP_FRAG_PAYLOAD_MAX + 5UL;     /* a model request spanning four fragments */
-    admit( ctx, 11UL, TIER_LOW, prompt_len );
+    admit( ctx, 11UL, TIER_MEDIUM, prompt_len );  /* the request's tier does not choose the route */
 
     CHECK( ctx->admitted==1UL, "the request is admitted as ordinal 1" );
     tkagnt_run_t * r = tkagnt_run_at( ctx, 1UL );
@@ -270,16 +274,17 @@ test_denials_resolve_without_a_model_record( void ) {
     tkagnt_ctx_t * ctx = &g_ctx; ctx_init( ctx );
     install_prompt( 10UL );
 
-    admit( ctx, 1UL, 8 /* high: not configured */, 10UL );
+    TkAgentRequestMsg req = build_request( 1UL, TK_AGENT_REQ_EMBEDDING, TK_AGENT_TIER_NONE, 10UL );
+    deliver_request( ctx, &req );
     tkagnt_run_t * r = tkagnt_run_at( ctx, 1UL );
     CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_ABSENT_TIER && r->has_model_record==0, "an absent tier is denied at routing" );
     CHECK( r->slot==-1 && !ctx->slots[0].used, "a denied request stages nothing" );
 
-    /* A chat request that names no tier. */
-    TkAgentRequestMsg req = build_request( 2UL, TK_AGENT_REQ_CHAT, TK_AGENT_TIER_NONE, 10UL );
+    /* A request with an unsupported type. */
+    req = build_request( 2UL, 99U, TK_AGENT_TIER_NONE, 10UL );
     deliver_request( ctx, &req );
     r = tkagnt_run_at( ctx, 2UL );
-    CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_INVALID_REQUEST, "an unnamed tier is an invalid request" );
+    CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_INVALID_REQUEST, "an unsupported request type is invalid" );
 
     /* Unterminated string field in the scope. */
     req = build_request( 3UL, TK_AGENT_REQ_CHAT, TIER_LOW, 10UL );

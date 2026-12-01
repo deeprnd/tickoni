@@ -40,6 +40,7 @@ const stem_liveness = @import("stem_liveness");
 const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
 const metrics_scrape = @import("metrics_scrape");
+const capenv = @import("capability").envelope;
 
 const Supervisor = supervisor_mod.Supervisor;
 const model_instances = supervisor_mod.model_instances;
@@ -289,6 +290,7 @@ fn startWorkflowRunStale(
         .dispatch_template = template,
         .agent_prompts = run.built.prompts,
         .agent_tier = agentTierOf(specs),
+        .terminal_session = .{ .actor_id = 42, .role = .trading_ops_reviewer, .workflow = .trading_control },
         .model_configs = run.built.configs,
         .case_rng_seed = case_rng_seed,
     });
@@ -1655,7 +1657,7 @@ test "tkagnt_tile: an idle full workflow sends tkdiag no diagnostic fragment" {
 /// Diagnostic producers of investmentWorkflow(), all of which process an
 /// agent-request run: tkgate (the harness feeds its input), tkings, tknorm,
 /// tkdedu, tkcase, tkpoly, tkaudt, tkdisp, tkagnt and tkmodl.
-const workflow_diag_reporters: u64 = 10;
+const workflow_diag_reporters: u64 = 11;
 
 fn tkdiagSawEveryWorkflowProducer(body: []const u8) bool {
     return metrics_scrape.seriesValue(body, "tkdiag_tiles_reporting", "tkdiag") == workflow_diag_reporters;
@@ -1696,4 +1698,46 @@ test "tkagnt_tile: a frozen stem tile of the full workflow is classified stale a
     try stem_liveness.expectFrozenTileGoesStaleAlone(&run.sup, stem_liveness.indexOf(&run.sup, rt.tile_ids.tkagnt));
     try stem_liveness.expectEveryFrozenStemTileGoesStale(&run.sup);
     try expectNoCrash(&run.sup);
+}
+
+test "tkagnt_tile: full workflow order policy envelope uses tkterm session attribution" {
+    const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .low }};
+    const template = singleSource(.valid_replay, .low, .{});
+    var run: AgentRun = undefined;
+    // An open run lets this test inspect the first policy record directly.
+    try startWorkflowRunStale(&run, &specs, 0, template, 0, 0);
+    defer run.deinit();
+    const cfg = tiles.OrderStreamConfig{ .event_count = 1 };
+    const event = [_]ingest.TkEvent{ingest.orderEvent(cfg, 0)};
+    try run.harness.start(std.testing.allocator, &run.sup, .{ .events = &event }, 0);
+    const audit = try tileScratch(&run.sup, "tkaudt", 0);
+    var poll: u32 = 0;
+    while (poll < max_polls and c_abi.tkaudit.recordCount(audit) < 2) : (poll += 1)
+        util.process.sleepNanos(poll_ns);
+    try std.testing.expect(c_abi.tkaudit.recordCount(audit) >= 2);
+    try std.testing.expectEqual(record_policy_decision, c_abi.tkaudit.recordType(audit, 1));
+    const case_id = c_abi.tkaudit.recordCaseId(audit, 1);
+    const order = &event[0].body.order_intent;
+    var version_buf: [32]u8 = undefined;
+    const expected = capenv.id(.{
+        .capability = "trading_order.propose",
+        .actor_id = 42,
+        .actor_role = "trading_ops_reviewer",
+        .workflow = "trading_control",
+        .case_id = case_id,
+        .run_id = 0,
+        .environment = rt.manifest.testing.environment,
+        .policy_version = capenv.orderPolicyVersion(&version_buf, 0),
+        .scope = .{ .order = .{
+            .account_id = order.account_id,
+            .currency = order.currency,
+            .side = order.side,
+            .sector = order.sector,
+            .industry = order.industry,
+            .ticker = &order.ticker,
+            .notional_cents = order.notional_cents,
+        } },
+    });
+    try std.testing.expectEqual(expected, c_abi.tkaudit.recordCapabilityEnvelope(audit, 1));
+    try std.testing.expect(ingest.terminal_actor_id != 42);
 }

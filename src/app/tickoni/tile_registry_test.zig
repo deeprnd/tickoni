@@ -17,10 +17,11 @@ const tiles = @import("tiles");
 /// helpers below build from only these.
 const event_spine_tile_cnt = 8;
 
-test "registry has the 8 event spine tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders, tkgate and tkport" {
-    try std.testing.expectEqual(@as(usize, 16), entries.len);
-    try std.testing.expect(entries[event_spine_tile_cnt + 7].id.eql(tile_ids.tkport));
-    try std.testing.expect(entries[event_spine_tile_cnt + 6].id.eql(tile_ids.tkgate));
+test "registry has the 8 event spine tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders, tkterm, tkgate and tkport" {
+    try std.testing.expectEqual(@as(usize, 17), entries.len);
+    try std.testing.expect(entries[event_spine_tile_cnt + 8].id.eql(tile_ids.tkport));
+    try std.testing.expect(entries[event_spine_tile_cnt + 7].id.eql(tile_ids.tkgate));
+    try std.testing.expect(entries[event_spine_tile_cnt + 6].id.eql(tile_ids.tkterm));
     try std.testing.expect(entries[event_spine_tile_cnt].id.eql(tile_ids.tkmodl));
     try std.testing.expect(entries[event_spine_tile_cnt + 1].id.eql(tile_ids.tkagnt));
     try std.testing.expect(entries[event_spine_tile_cnt + 2].id.eql(tile_ids.tkdisp));
@@ -30,7 +31,7 @@ test "registry has the 8 event spine tiles followed by tkmodl, tkagnt, tkdisp, t
 }
 
 test "findById finds every registered tile" {
-    inline for (.{ "tkings", "tknorm", "tkdedu", "tkpoly", "tkaudt", "tkrepl", "metric", "tkdiag", "tkmodl", "tkagnt", "tkdisp", "tkcase", "tktool", "tkadpt", "tkgate", "tkport" }) |name| {
+    inline for (.{ "tkings", "tknorm", "tkdedu", "tkpoly", "tkaudt", "tkrepl", "metric", "tkdiag", "tkmodl", "tkagnt", "tkdisp", "tkcase", "tktool", "tkadpt", "tkgate", "tkport", "tkterm" }) |name| {
         const tile_id = tile_ids.lookup(name) orelse unreachable;
         try std.testing.expect(findById(tile_id) != null);
     }
@@ -43,7 +44,7 @@ test "exactly the tiles whose SHOULD_SHUTDOWN gates on the event count are event
     const gated = [_]rt.tile.TileId{
         tile_ids.tkgate, tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase,
         tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkdisp, tile_ids.tkagnt, tile_ids.tkmodl,
-        tile_ids.tkport,
+        tile_ids.tkport, tile_ids.tkterm,
     };
     for (entries) |e| {
         const expected = for (gated) |g| {
@@ -495,7 +496,7 @@ test "tkdiag is the diagnostic collector: no pipeline links, no output, CNC slot
 
 test "exactly the spine tiles and runtime tiles are diagnostic producers" {
     const spine_producers = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkcase };
-    const runtime_producers = [_]rt.tile.TileId{ tile_ids.tkmodl, tile_ids.tkagnt, tile_ids.tkdisp, tile_ids.tkgate, tile_ids.tkport };
+    const runtime_producers = [_]rt.tile.TileId{ tile_ids.tkmodl, tile_ids.tkagnt, tile_ids.tkdisp, tile_ids.tkgate, tile_ids.tkport, tile_ids.tkterm };
     for (&entries) |*e| {
         var is_spine_producer = false;
         for (spine_producers) |p| {
@@ -905,4 +906,15 @@ test "T10.15 cpu_placement.validate rejects CPU id not in available set" { // Si
     }
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channelsFromRegistry() };
     try std.testing.expectError(error.CpuUnavailable, rt.cpu_placement.validate(topo, &cpus));
+}
+
+test "ingress priority is tkterm, then tkgate, then tkings" {
+    const term = [_]rt.tile.TileDescriptor{
+        .{ .id = 0, .name = tile_ids.tkings },
+        .{ .id = 1, .name = tile_ids.tkgate },
+        .{ .id = 2, .name = tile_ids.tkterm },
+    };
+    try std.testing.expect(reg.ingressTile(.{ .tiles = &term, .channels = &.{} }).eql(tile_ids.tkterm));
+    try std.testing.expect(reg.ingressTile(.{ .tiles = term[0..2], .channels = &.{} }).eql(tile_ids.tkgate));
+    try std.testing.expect(reg.ingressTile(.{ .tiles = term[0..1], .channels = &.{} }).eql(tile_ids.tkings));
 }

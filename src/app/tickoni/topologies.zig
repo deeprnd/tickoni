@@ -58,10 +58,9 @@ fn ingestInput(workspace: []const u8) Channel {
     };
 }
 
-/// tkgate's input: the link from the terminal tile (the Qt CaseOps desktop
-/// application). No tile produces it yet (`rt.link.external_src`, Firedancer's
-/// permit_no_producers): the integration test harness stands in for the
-/// terminal tile until it exists.
+/// Externally fed input to the topology ingress tile. In the investment
+/// workflow the harness stands in for the UI and feeds tkterm; fixtures
+/// without tkterm feed tkgate directly.
 fn apiInput(api_idx: u32, workspace: []const u8) Channel {
     return .{
         .src_idx = rt.link.external_src,
@@ -126,11 +125,13 @@ const investment_tiles = [_]TileDescriptor{
     .{ .id = 13, .name = tile_ids.tkdiag },
     .{ .id = 14, .name = tile_ids.tkgate },
     .{ .id = 15, .name = tile_ids.tkport },
+    .{ .id = 16, .name = tile_ids.tkterm },
 };
 /// Index of tkgate in `investment_tiles`.
 const investment_api_idx: u32 = 14;
 /// Index of tkport in `investment_tiles`.
 const investment_port_idx: u32 = 15;
+const investment_term_idx: u32 = 16;
 
 /// ── Investment Topology Links ──
 /// One reliable shared-memory link of the full workflow, in the one workspace
@@ -200,7 +201,9 @@ const investment_channels = [_]Channel{
     diagLinkInvestment(8),
     apiOutput(investment_api_idx, 0, "wkinvest"),
     diagLinkInvestment(14),
-    apiInput(investment_api_idx, "wkinvest"),
+    investmentLink(investment_term_idx, investment_api_idx, 64, event_link_mtu),
+    diagLinkInvestment(investment_term_idx),
+    apiInput(investment_term_idx, "wkinvest"),
     diagLinkInvestment(investment_port_idx),
 };
 
@@ -218,10 +221,10 @@ fn diagLinkInvestment(src: u32) Channel {
     };
 }
 
-/// The full investment workflow: all 16 tiles, one process each, on reliable
+/// The full investment workflow: all 17 tiles, one process each, on reliable
 /// shared-memory links.
 ///
-///   events:    (terminal tile) -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
+///   events:    (UI stand-in) -> tkterm -> tkgate -> tkings -> tknorm -> tkdedu -> tkcase -> tkpoly -> tkaudt
 ///   portfolio: tkpoly -> tkport -> tkpoly (a buy's exposure query and reply)
 ///   dispatch:  tkpoly -> tkdisp -> tkagnt (agent request)
 ///   case:      tkcase -> tkaudt (case creation and completion records)
@@ -403,6 +406,26 @@ pub fn minimalWithApiProcess() Topology {
         .tiles = &minimal_with_api_tiles,
         .channels = &minimal_with_api_channels,
     };
+}
+
+/// Minimal terminal chain: external UI stand-in -> tkterm -> tkgate -> tkings
+/// -> tkaudt, with a metric observer.
+const minimal_with_term_tiles = [_]TileDescriptor{
+    .{ .id = 0, .name = tile_ids.tkterm },
+    .{ .id = 1, .name = tile_ids.tkgate },
+    .{ .id = 2, .name = tile_ids.tkings },
+    .{ .id = 3, .name = tile_ids.tkaudt },
+    .{ .id = 4, .name = tile_ids.metric },
+};
+const minimal_with_term_channels = [_]Channel{
+    apiOutput(0, 1, "wkinvest"),
+    apiOutput(1, 2, "wkinvest"),
+    .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = event_link_mtu, .reliability = .reliable, .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable },
+    apiInput(0, "wkinvest"),
+};
+
+pub fn minimalWithTermProcess() Topology {
+    return .{ .tiles = &minimal_with_term_tiles, .channels = &minimal_with_term_channels };
 }
 
 /// Minimal 4-tile topology for testing tknorm in the event pipeline:
@@ -849,7 +872,7 @@ test "investmentWorkflow wires tkrepl only as the replay side-channel: capsule f
     }
     try std.testing.expectEqual(@as(usize, 1), into);
     try std.testing.expectEqual(@as(usize, 1), out_of);
-    try std.testing.expectEqual(@as(usize, 36), topo.channels.len);
+    try std.testing.expectEqual(@as(usize, 38), topo.channels.len);
 }
 
 test "eventSpineProcess keeps tkrepl unlinked: no tkcase, no capsule to replay" {
@@ -862,7 +885,7 @@ test "eventSpineProcess keeps tkrepl unlinked: no tkcase, no capsule to replay" 
 test "investmentWorkflow includes tkmodl tktool tkadpt and passes validation" {
     const topo = investmentWorkflow();
     try topo.validate();
-    try std.testing.expectEqual(@as(usize, 16), topo.tiles.len);
+    try std.testing.expectEqual(@as(usize, 17), topo.tiles.len);
     try std.testing.expectEqualStrings(tile_ids.tkport.slice(), topo.tiles[investment_port_idx].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkmodl.slice(), topo.tiles[8].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tktool.slice(), topo.tiles[9].name.slice());
@@ -952,15 +975,16 @@ test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
     try std.testing.expect(topo.tiles[diag].name.eql(tile_ids.tkdiag));
     // Producers in topology order: tkings(0), tknorm(1), tkdedu(2), tkcase(3),
     // tkpoly(4), tkaudt(5), tkdisp(6), tkagnt(7), tkmodl(8) at channels 23..31,
-    // tkgate(14) at channel 33 (after apiOutput at 32), tkport(15) at 35.
-    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15 };
+    // tkgate(14) at channel 33 (after apiOutput at 32), tkport(15) at 37,
+    // tkterm(16) at 35 (after its output at 34).
+    const p_indices = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16 };
     const p_names = [_]*const rt.tile.TileId{
         &tile_ids.tkings, &tile_ids.tknorm, &tile_ids.tkdedu, &tile_ids.tkcase,
         &tile_ids.tkpoly, &tile_ids.tkaudt, &tile_ids.tkdisp, &tile_ids.tkagnt,
-        &tile_ids.tkmodl, &tile_ids.tkgate, &tile_ids.tkport,
+        &tile_ids.tkmodl, &tile_ids.tkgate, &tile_ids.tkport, &tile_ids.tkterm,
     };
     for (p_indices, 0..) |src, i| {
-        const ch_idx: usize = if (i == 9) 33 else if (i == 10) 35 else 23 + i;
+        const ch_idx: usize = if (i == 9) 33 else if (i == 10) 37 else if (i == 11) 35 else 23 + i;
         const ch = topo.channels[ch_idx];
         try std.testing.expectEqual(src, ch.src_idx);
         try std.testing.expect(topo.tiles[ch.src_idx].name.eql(p_names[i].*));
@@ -1135,7 +1159,7 @@ test "every topology with tkpoly has tkport, linked both ways, tkpoly's query la
     }
 }
 
-test "every product topology feeds tkgate from outside the tile graph, and tkgate alone feeds tkings" {
+test "every product topology feeds tkgate or tkterm from outside and tkgate alone feeds tkings" {
     const product = [_]Topology{ eventSpineProcess(), minimalWithApiProcess(), investmentWorkflow(), agentProcess(1), minimalWithToolProcess() };
     for (product) |topo| {
         var external: usize = 0;
@@ -1149,7 +1173,8 @@ test "every product topology feeds tkgate from outside the tile graph, and tkgat
             }
             if (ch.hasProducerTile()) continue;
             external += 1;
-            try std.testing.expect(topo.tiles[ch.dst_idx].name.eql(tile_ids.tkgate));
+            const ingress = if (topo.tiles.len == investment_tiles.len) tile_ids.tkterm else tile_ids.tkgate;
+            try std.testing.expect(topo.tiles[ch.dst_idx].name.eql(ingress));
             try std.testing.expect(ch.mtu >= @sizeOf(audit_mod.TkEvent));
         }
         try std.testing.expectEqual(@as(usize, 1), external);
@@ -1199,4 +1224,25 @@ test "investmentWorkflow declares the agent's request, result, audit and termina
     }
     // Content links carry a whole multipart fragment and every fragment fits the fd size.
     for (topo.channels) |ch| try std.testing.expect(ch.mtu <= audit_mod.TK_MP_FD_SZ_CEILING);
+}
+
+test "tkterm is the reliable ingress of the investment and isolation workflows" {
+    for ([_]Topology{ investmentWorkflow(), minimalWithTermProcess() }) |topo| {
+        try topo.validate();
+        var external: usize = 0;
+        var to_gate: usize = 0;
+        for (topo.channels) |ch| {
+            if (!ch.hasProducerTile()) {
+                external += 1;
+                try std.testing.expect(topo.tiles[ch.dst_idx].name.eql(tile_ids.tkterm));
+                try std.testing.expectEqual(rt.link.LinkReliability.reliable, ch.reliability);
+            } else if (topo.tiles[ch.src_idx].name.eql(tile_ids.tkterm) and topo.tiles[ch.dst_idx].name.eql(tile_ids.tkgate)) {
+                to_gate += 1;
+                try std.testing.expectEqual(rt.link.LinkReliability.reliable, ch.reliability);
+                try std.testing.expectEqual(event_link_mtu, ch.mtu);
+            }
+        }
+        try std.testing.expectEqual(@as(usize, 1), external);
+        try std.testing.expectEqual(@as(usize, 1), to_gate);
+    }
 }

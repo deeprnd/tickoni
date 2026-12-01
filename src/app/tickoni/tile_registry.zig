@@ -22,6 +22,9 @@ pub const CounterField = enum {
     api_published,
     /// tkgate: fragments dropped for their wire shape.
     api_wire_invalid,
+    term_forwarded,
+    term_stamped,
+    transport_dropped,
     produced,
     /// tkings: fragments dropped for their framing.
     ingest_invalid,
@@ -164,9 +167,12 @@ pub const Cardinality = enum {
     agent_fan,
 };
 
-/// The tile a topology's externally fed link enters: tkgate when the topology
-/// has one, otherwise tkings.
+/// The tile a topology's externally fed link enters: tkterm, then tkgate,
+/// then tkings, according to which tile the topology contains.
 pub fn ingressTile(topo: rt.topology.Topology) rt.tile.TileId {
+    for (topo.tiles) |t| {
+        if (t.name.eql(tile_ids.tkterm)) return tile_ids.tkterm;
+    }
     for (topo.tiles) |t| {
         if (t.name.eql(tile_ids.tkgate)) return tile_ids.tkgate;
     }
@@ -353,6 +359,18 @@ pub const entries = [_]TileEntry{
         .in_cnt = 1,
         .out_cnt = 1,
     },
+    .{
+        .id = tile_ids.tkterm,
+        .counters = &.{
+            .{ .idx = slot.TK_CNC_TKTERM_FORWARDED, .field = .term_forwarded },
+            .{ .idx = slot.TK_CNC_TKTERM_STAMPED, .field = .term_stamped },
+            .{ .idx = slot.TK_CNC_TKTERM_TRANSPORT_DROPPED, .field = .transport_dropped },
+        },
+        .in_cnt = 1,
+        .out_cnt = 1,
+        .diag = .producer,
+        .event_gated = true,
+    },
     // tkgate: the API tile in front of tkings. Its one input comes from the
     // terminal tile (fed from outside the tile graph until that tile exists);
     // its one output is tkings's input, a reliable link.
@@ -465,8 +483,8 @@ pub fn validateInstances(topo: rt.topology.Topology) !void {
 /// the topology wires, so only its pipeline links and outputs are compared.
 ///
 /// A link fed from outside the tile graph (`rt.link.external_src`) may enter
-/// only the topology's ingress boundary: tkgate where the topology has tkgate,
-/// otherwise tkings. That tile's one input it then is.
+/// only the topology's ingress boundary: tkterm, tkgate or tkings. It is that
+/// tile's one input.
 pub fn validate(topo: rt.topology.Topology) !void {
     try validateInstances(topo);
     const ingress = ingressTile(topo);

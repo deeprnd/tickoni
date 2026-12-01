@@ -2,9 +2,9 @@
 /// link that no tile produces (`rt.link.external_src`, Firedancer's
 /// permit_no_producers).
 ///
-/// In the product topologies that link is tkgate's input, and the harness stands
-/// in for the terminal tile (the Qt CaseOps app) that will publish user
-/// requests on it. In the isolation fixtures without tkgate it is tkings's
+/// In the investment workflow that link is tkterm's input, and the harness
+/// stands in for the future Qt UI. Other topologies feed tkgate or tkings
+/// directly. In the isolation fixtures without tkgate it is tkings's
 /// input, and the harness stands in for tkgate. It joins the link from the test
 /// process through the supervisor's workspace join, the way tkrepl replay
 /// will, and publishes one `TkEvent` fragment per event

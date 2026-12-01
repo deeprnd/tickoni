@@ -79,6 +79,7 @@ pub const ProcessConfig = struct {
     /// Required where the topology has tkagnt, refused elsewhere; a chat tier
     /// one of `model_configs` serves.
     agent_tier: ?rt.model_tier.TkAgntModelTier = null,
+    terminal_session: ?@import("terminal_session.zig").TerminalSession = null,
     /// Path to the tickoni-supervisor binary to self-exec per tile.
     /// Defaults to this process's own executable. Callers that are not that
     /// binary — such as `zig build integration-test`'s test runner — must set
@@ -103,6 +104,7 @@ pub const ProcessConfig = struct {
             .dispatch_template = self.dispatch_template,
             .agent_prompts = self.agent_prompts,
             .agent_tier = self.agent_tier,
+            .terminal_session = self.terminal_session,
         };
     }
 
@@ -830,6 +832,9 @@ pub const Supervisor = struct {
         api_published: u64 = 0,
         /// Fragments tkgate dropped for their wire shape (never reached tkings).
         api_wire_invalid: u64 = 0,
+        term_forwarded: u64 = 0,
+        term_stamped: u64 = 0,
+        transport_dropped: u64 = 0,
         // Spine counters (tkings → tknorm → tkdedu → tkpoly → tkaudt).
         produced: u64 = 0,
         /// Fragments tkings dropped for their framing (never entered the spine).
@@ -887,6 +892,9 @@ pub const Supervisor = struct {
                 .ingest_invalid => self.ingest_invalid = value,
                 .api_published => self.api_published = value,
                 .api_wire_invalid => self.api_wire_invalid = value,
+                .term_forwarded => self.term_forwarded = value,
+                .term_stamped => self.term_stamped = value,
+                .transport_dropped => self.transport_dropped = value,
                 .normalized => self.normalized = value,
                 .invalid => self.invalid = value,
                 .duplicates => self.duplicates = value,
@@ -1367,6 +1375,7 @@ test "the agent's starting tier is required where tkagnt runs, refused elsewhere
 
 test "the registry accepts the full investment workflow and the agent topologies" {
     try tile_registry.validate(topologies.investmentWorkflow());
+    try tile_registry.validate(topologies.minimalWithTermProcess());
     try tile_registry.validate(topologies.agentProcess(1));
     try tile_registry.validate(topologies.agentProcess(3));
 }
