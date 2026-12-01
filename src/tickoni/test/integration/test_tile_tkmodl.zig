@@ -123,7 +123,8 @@ const Fixtures = struct {
     }
 };
 
-/// Every slot names the instance's tier, so the requester routes it to tkmodl.
+/// Every slot names the instance's tier. tkagnt ignores it and serves the
+/// request at its own tier, which `pipelineConfig` sets to the same one.
 fn sourceOf(pattern: []const mrs.RequestKind) mrs.ModelRequestSource {
     var source = mrs.ModelRequestSource{ .shape = shape, .pattern_len = @intCast(pattern.len) };
     for (pattern, 0..) |kind, i| {
@@ -151,6 +152,9 @@ fn pipelineConfig(
         // tkdisp's dispatch template; every event here is an agent request.
         .dispatch_template = sourceOf(&.{.valid_replay}),
         .agent_prompts = prompts,
+        // tkagnt serves every chat request at its own tier, not the one the
+        // request names: the one instance's.
+        .agent_tier = instance_tier,
     };
 }
 

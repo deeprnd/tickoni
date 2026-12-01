@@ -13,6 +13,9 @@
 ///     request as its own request; either way the request's run id is the
 ///     event's source offset plus one, so each terminal result correlates back
 ///     to its event, in event order;
+///   * an allowed agent tier update reaches tkagnt in event order as a tier
+///     update request and is answered by one terminal result, with no model
+///     call;
 ///   * a run with nothing to dispatch still ends: tkdisp forwards the run-end
 ///     and stops on its own.
 ///
@@ -99,6 +102,7 @@ const DispRun = struct {
             .model_configs = configs,
             .dispatch_template = source,
             .agent_prompts = try mrs.prompts(source.shape, a),
+            .agent_tier = .low,
         });
         try self.feed.start(std.testing.allocator, &self.sup, .{ .events = events }, 0);
     }
@@ -217,6 +221,50 @@ test "tkdisp_integration: each event tkpoly allowed becomes one agent request, c
     try std.testing.expectEqual(@as(usize, records), c_abi.tkaudit.recordCount(try tileScratch(&run.sup, "tkaudt")));
 
     // Every request answered and the run-end forwarded: tkdisp stops on its own.
+    try run.waitDispStopped();
+}
+
+test "tkdisp_integration: an allowed agent tier update is forwarded in event order and answered once" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
+    const source = mrs.ModelRequestSource{};
+    var prompt_scratch: [256]u8 = undefined;
+    const low: u8 = @backingInt(rt.model_tier.TkAgntModelTier.low);
+    const events = [_]TkEvent{
+        ingest.agentRequestEvent(source, 0, prompt_scratch[0..source.shape.prompt_bytes]), // 0: a model run
+        ingest.agentTierUpdateEvent(.{ .tier = low }, 1), // 1: a tier update, no model call
+        ingest.agentRequestEvent(source, 2, prompt_scratch[0..source.shape.prompt_bytes]), // 2: a model run
+    };
+    var run: DispRun = undefined;
+    try run.start(&events);
+    defer run.deinit();
+    // Creation, one decision per event, a model and an agent record per
+    // request, one tier change record, completion.
+    const records = 1 + events.len + 2 * 2 + 1 + 1;
+    try run.wait(events.len, records);
+    try expectNoCrash(&run.sup);
+
+    const disp = try tileScratch(&run.sup, "tkdisp");
+    try std.testing.expectEqual(@as(u64, events.len), c_abi.tkdisp.scheduled(disp));
+    try std.testing.expectEqual(@as(u64, events.len), c_abi.tkdisp.resultCount(disp));
+    for (0..events.len) |k| {
+        const r = c_abi.tkdisp.result(disp, k);
+        try std.testing.expectEqual(@as(u64, k) + 1, r.run_id);
+        try std.testing.expectEqual(c_abi.trace_id.toInt(events[k].trace_id), c_abi.trace_id.toInt(r.trace_id));
+        try std.testing.expectEqual(@backingInt(Outcome.ok), r.outcome);
+        try std.testing.expectEqual(low, r.source_tier);
+    }
+    const update = c_abi.tkdisp.result(disp, 1);
+    try std.testing.expectEqual(c_abi.tkagnt.request_tier_update, update.request_type);
+    try std.testing.expectEqual(@as(u64, 0), update.proposal_hash);
+    try std.testing.expectEqual(@as(u32, 0), update.response_len);
+
+    // tkagnt made two model calls, not three, and kept serving `low`.
+    const agent = try tileScratch(&run.sup, "tkagnt");
+    try std.testing.expectEqual(@as(u64, 2), c_abi.tkagnt.dispatched(agent));
+    try std.testing.expectEqual(low, c_abi.tkagnt.currentTier(agent));
+    try std.testing.expectEqual(@as(usize, records), c_abi.tkaudit.recordCount(try tileScratch(&run.sup, "tkaudt")));
     try run.waitDispStopped();
 }
 

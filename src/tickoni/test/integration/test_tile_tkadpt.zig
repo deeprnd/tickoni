@@ -86,6 +86,7 @@ const AdptRun = struct {
             .model_configs = configs,
             .dispatch_template = source,
             .agent_prompts = try mrs.prompts(source.shape, a),
+            .agent_tier = .low,
         });
         if (event_count > 0) try self.feed.start(std.testing.allocator, &self.sup, .{ .agent_requests = source }, event_count);
     }

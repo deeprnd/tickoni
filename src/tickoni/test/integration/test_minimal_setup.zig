@@ -530,6 +530,7 @@ fn runAgentRequests(topo: rt.topology.Topology, names: []const rt.tile.TileId, e
         .model_configs = &model_configs,
         .dispatch_template = source,
         .agent_prompts = try mrs.prompts(source.shape, a),
+        .agent_tier = .low,
     });
     errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     // The harness writes into the shared workspace, so it stops before the run.

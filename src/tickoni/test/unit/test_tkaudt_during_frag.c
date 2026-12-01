@@ -394,6 +394,57 @@ test_agent_record_without_model_does_not_wait( void ) {
 }
 
 static void
+test_agent_tier_change_record_commits_and_is_hashed( void ) {
+    /* An applied tier update: tkagnt's RECORD_AGENT_TIER_CHANGE, with no model
+       record, commits like any agent record, and its tiers are in the hash. */
+    uint64_t hash[2];
+    for( int k=0; k<2; k++ ) {
+        tk_audit_ctx_t ctx; ordered_ctx_init( &ctx );
+        TkAgentAuditMsg a;
+        memset( &a, 0, sizeof(a) );
+        a.version          = TK_AGENT_WIRE_VERSION;
+        a.record_type      = RECORD_AGENT_TIER_CHANGE;
+        a.run_id           = 101UL;
+        a.agent_seq        = 1UL;
+        a.case_id          = 0xca5eUL;
+        a.payload.agent_tier_change.previous_tier = 6U;
+        a.payload.agent_tier_change.tier          = (uint8_t)( 7U + (uint)k );
+        memcpy( g_buf + ORD_CHUNK_M*CHUNK_BYTES, &a, sizeof(a) );
+        commit_frag( &ctx, ROLE_AGENT_IN, TK_LINK_SIG_AGENT_AUDIT, sizeof(a) );
+        CHECK( ctx.audit_count==1UL && ctx.agent_committed==1UL, "a tier change record commits alone" );
+        CHECK( ctx.audit_records[0].record_type==RECORD_AGENT_TIER_CHANGE, "it keeps its record type" );
+        CHECK( ctx.audit_records[0].agent_tier_change.previous_tier==6U &&
+               ctx.audit_records[0].agent_tier_change.tier==(uint8_t)( 7U + (uint)k ), "it carries both tiers" );
+        CHECK( ctx.audit_records[0].header.case_id==0xca5eUL, "it carries the run's case" );
+        hash[k] = ctx.audit_records[0].header.record_hash;
+    }
+    CHECK( hash[0]!=hash[1], "the new tier is hashed" );
+}
+
+static void
+test_agent_tier_update_decision_records_capability_and_role( void ) {
+    /* tkpoly's decision on an agent tier update: the capability as the
+       classification and, for a denial, the role as the failed dimension. */
+    for( int deny=0; deny<2; deny++ ) {
+        tk_audit_ctx_t ctx; ctx_init( &ctx );
+        TkEvent ev;
+        event_init( &ev );
+        ev.kind     = TK_EVENT_KIND_AGENT_TIER_UPDATE;
+        ev.decision = deny ? (uint8_t)POLICY_DENY : (uint8_t)POLICY_ALLOW;
+        memcpy( ev.decided_by, TILE_ID_TKPOLY, sizeof(ev.decided_by) );
+        ev.body.agent_tier_update.tier = 7U;
+        memcpy( g_buf + IN0_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
+        tk_audit_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN0_CHUNK0, TK_EVENT_SIZE, 0UL );
+        tk_audit_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+        CHECK( ctx.audit_count==1UL && ctx.audit_records[0].record_type==RECORD_POLICY_DECISION, "the decision record commits" );
+        CHECK( !strcmp( (char const *)ctx.audit_records[0].policy_decision.classification_code, TK_CAPABILITY_AGENT_TIER_UPDATE ),
+               "it names the capability" );
+        CHECK( !strcmp( (char const *)ctx.audit_records[0].policy_decision.failed_scope_dim, deny ? "actor_role" : "" ),
+               "a denial names the role; an allow names nothing" );
+    }
+}
+
+static void
 test_late_duplicate_and_out_of_order_are_refused( void ) {
     tk_audit_ctx_t ctx; ordered_ctx_init( &ctx );
     feed_agent( &ctx, 1, 0 );                 /* ordinal 1 committed with no model record */
@@ -1055,6 +1106,8 @@ main( void ) {
     test_chain_is_identical_across_arrival_orders();
     test_watermark_follows_the_commit();
     test_agent_record_without_model_does_not_wait();
+    test_agent_tier_change_record_commits_and_is_hashed();
+    test_agent_tier_update_decision_records_capability_and_role();
     test_late_duplicate_and_out_of_order_are_refused();
     test_hold_bound_is_enforced();
     test_unordered_mode_commits_on_arrival();

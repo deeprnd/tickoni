@@ -21,8 +21,12 @@
 ///     independent Zig codec re-derives byte for byte;
 ///   * prompts and responses larger than one fragment (and than the 16-bit fd
 ///     size) cross every link intact, and audit records carry hashes only;
-///   * a request for a tier that is not configured is an audited denial with no
-///     model call; a model denial is an audited denial with its reason;
+///   * the agent, not the request, picks the tier: every chat request is served
+///     at tkagnt's current tier, whatever tier it names; an allowed agent tier
+///     update switches the requests after it and commits an agent_tier_change
+///     record; a denied update changes nothing, and an update to a tier no
+///     instance serves is an audited denial with no model call;
+///   * a model denial is an audited denial with its reason;
 ///   * more requests than slots, link depth, or credits are back-pressured, never
 ///     dropped; an administrative HALT drains every accepted request.
 const std = @import("std");
@@ -58,6 +62,7 @@ const record_denial: u32 = 9;
 const record_case_creation: u32 = 13;
 const record_case_completion: u32 = 14;
 const record_replay_result: u32 = 11;
+const record_agent_tier_change: u32 = 15;
 
 const max_polls: u32 = 2000;
 const poll_ns: u64 = 5 * std.time.ns_per_ms;
@@ -66,6 +71,22 @@ const poll_ns: u64 = 5 * std.time.ns_per_ms;
 const decision_allow_replay: u8 = 1;
 
 const InstanceSpec = struct { kind_id: u8, tier: Tier };
+
+/// The tier tkagnt starts at in these runs: the first chat tier among the
+/// run's instances (every run configures one).
+fn agentTierOf(specs: []const InstanceSpec) Tier {
+    for (specs) |s| if (s.tier != .embedding) return s.tier;
+    unreachable;
+}
+
+/// The tier that serves the request at `offset` of a run that never changes
+/// tkagnt's tier: tkagnt's own for a chat request, whatever tier the request
+/// names, and the embedding tier for an embedding request.
+fn servingTier(source: mrs.ModelRequestSource, specs: []const InstanceSpec, offset: u64) u8 {
+    const named = source.tierAt(offset);
+    if (mrs.classOf(named) == .embedding) return named;
+    return @backingInt(agentTierOf(specs));
+}
 
 fn tileScratch(sup: *Supervisor, name: []const u8, kind_id: usize) !?*anyopaque {
     const topo = sup.getTopo() orelse return error.NoProcessState;
@@ -151,6 +172,31 @@ fn startAgentRunSeeded(
     source: mrs.ModelRequestSource,
     case_rng_seed: u64,
 ) !void {
+    try startAgentRunFeed(run, n, specs, event_count, source, case_rng_seed, .{ .agent_requests = source });
+}
+
+/// `startAgentRunSeeded` fed an explicit event list (`TieredStream`): every
+/// event counts toward the run, dispatched or not.
+fn startAgentRunEvents(
+    run: *AgentRun,
+    comptime n: usize,
+    specs: []const InstanceSpec,
+    events: []const ingest.TkEvent,
+    source: mrs.ModelRequestSource,
+    case_rng_seed: u64,
+) !void {
+    try startAgentRunFeed(run, n, specs, events.len, source, case_rng_seed, .{ .events = events });
+}
+
+fn startAgentRunFeed(
+    run: *AgentRun,
+    comptime n: usize,
+    specs: []const InstanceSpec,
+    event_count: u64,
+    source: mrs.ModelRequestSource,
+    case_rng_seed: u64,
+    feed: ingest.Feed,
+) !void {
     std.debug.assert(specs.len == n);
     run.harness = .{};
     run.tmp = util.tmpDir();
@@ -174,9 +220,10 @@ fn startAgentRunSeeded(
         // tkdisp needs its dispatch template even when only agent requests arrive.
         .dispatch_template = source,
         .agent_prompts = run.built.prompts,
+        .agent_tier = agentTierOf(specs),
         .case_rng_seed = case_rng_seed,
     });
-    try run.harness.start(std.testing.allocator, &run.sup, .{ .agent_requests = source }, event_count);
+    try run.harness.start(std.testing.allocator, &run.sup, feed, event_count);
 }
 
 /// Polls until every accepted request has its terminal result committed at
@@ -241,6 +288,7 @@ fn startWorkflowRunStale(
         .metric_port = run.metric_port,
         .dispatch_template = template,
         .agent_prompts = run.built.prompts,
+        .agent_tier = agentTierOf(specs),
         .model_configs = run.built.configs,
         .case_rng_seed = case_rng_seed,
     });
@@ -292,7 +340,7 @@ fn configured(specs: []const InstanceSpec, tier: u8) bool {
 
 fn expectedFor(source: mrs.ModelRequestSource, specs: []const InstanceSpec, offset: u64) Expect {
     const kind = source.kindAt(offset);
-    const tier = source.tierAt(offset);
+    const tier = servingTier(source, specs, offset);
     if (!configured(specs, tier)) {
         return .{ .outcome = .deny_absent_tier, .model_record = .none, .decision = 0, .source_tier = c_abi.tkagnt.tier_none, .kind = kind, .offset = offset };
     }
@@ -372,7 +420,7 @@ fn expectRun(
         const envelope_id = try ingest.agentEnvelopeId(source, offset, case_id);
         try std.testing.expect(envelope_id != 0);
         const fixture = mrs.fixtureIndexAt(offset, shape);
-        const class = mrs.classOf(source.tierAt(offset));
+        const class = mrs.classOf(servingTier(source, specs, offset));
 
         // Terminal result: admission order, exact identity and outcome.
         const r = c_abi.tkdisp.result(disp, @intCast(offset));
@@ -601,6 +649,10 @@ fn zigHashOfCommittedRecord(ev: c_abi.tkaudit.CAuditEvent) !u64 {
             .divergences = ev.unnamed_0.replay_result.divergences,
             .first_divergent_seq = ev.unnamed_0.replay_result.first_divergent_seq,
         } },
+        record_agent_tier_change => .{ .agent_tier_change = .{
+            .previous_tier = ev.unnamed_0.agent_tier_change.previous_tier,
+            .tier = ev.unnamed_0.agent_tier_change.tier,
+        } },
         else => return error.UnexpectedRecordType,
     };
     return audit_zig.computeRecordHash(.{ .header = ev.header, .payload = payload });
@@ -618,7 +670,7 @@ fn caseZigPayload(ev: c_abi.tkaudit.CAuditEvent) audit_zig.CaseCreationPayload {
 /// Re-hashes every committed record with the Zig codec and compares. Returns
 /// which record types the comparison covered, so a caller can assert that it
 /// exercised the types its run is meant to produce.
-const HashCoverage = struct { policy_decision: bool = false, model_call: bool = false, proposal: bool = false, denial: bool = false, case_creation: bool = false, case_completion: bool = false, replay_result: bool = false };
+const HashCoverage = struct { policy_decision: bool = false, model_call: bool = false, proposal: bool = false, denial: bool = false, case_creation: bool = false, case_completion: bool = false, replay_result: bool = false, agent_tier_change: bool = false };
 
 fn expectZigHashParity(sup: *Supervisor) !HashCoverage {
     const audit = try tileScratch(sup, "tkaudt", 0);
@@ -637,6 +689,7 @@ fn expectZigHashParity(sup: *Supervisor) !HashCoverage {
             record_case_creation => saw.case_creation = true,
             record_case_completion => saw.case_completion = true,
             record_replay_result => saw.replay_result = true,
+            record_agent_tier_change => saw.agent_tier_change = true,
             else => {},
         }
     }
@@ -770,10 +823,11 @@ test "tkagnt_tile: an embedding request returns its vector and is counted" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     const event_count: u64 = 4;
-    const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .embedding }};
+    // tkagnt needs a chat tier to start at; the `low` instance stays idle.
+    const specs = [_]InstanceSpec{ .{ .kind_id = 0, .tier = .embedding }, .{ .kind_id = 1, .tier = .low } };
     const source = singleSource(.valid_replay, .embedding, .{ .response_bytes = 4096 });
     var run: AgentRun = undefined;
-    try startAgentRun(&run, 1, &specs, event_count, source);
+    try startAgentRun(&run, 2, &specs, event_count, source);
     defer run.deinit();
     waitForRun(&run.sup, event_count);
     try expectNoCrash(&run.sup);
@@ -785,11 +839,14 @@ test "tkagnt_tile: an embedding request returns its vector and is counted" {
     try std.testing.expectEqual(@as(u32, 4096), c_abi.tkdisp.result(disp, 0).response_len);
 }
 
-test "tkagnt_tile: a sparse set of tiers serves its own requests and denies an absent tier without a model call" {
+test "tkagnt_tile: every chat request is served at the agent's tier, whatever tier it names" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     // Three configured instances: kind 0 classifier_fast, 1 embedding, 2 max.
-    // The stream cycles through those and `high`, which is not configured.
+    // The stream names those and `high`, which is not configured. tkagnt starts
+    // at classifier_fast and nothing changes it: the chat requests naming
+    // classifier_fast, max or high all go to classifier_fast, and the embedding
+    // requests to the embedding tier.
     const specs = [_]InstanceSpec{
         .{ .kind_id = 0, .tier = .classifier_fast },
         .{ .kind_id = 1, .tier = .embedding },
@@ -808,44 +865,235 @@ test "tkagnt_tile: a sparse set of tiers serves its own requests and denies an a
     try expectNoCrash(&run.sup);
 
     const ok = try expectRun(&run.sup, source, &specs, event_count);
-    try std.testing.expectEqual(@as(u64, 12), ok);
+    try std.testing.expectEqual(event_count, ok);
     _ = try expectZigHashParity(&run.sup);
 
-    // Only the served tiers were dispatched to; the absent-tier runs were
-    // denied at routing with no model record and no dispatch.
     const agent = try tileScratch(&run.sup, "tkagnt", 0);
-    try std.testing.expectEqual(@as(u64, 12), c_abi.tkagnt.dispatched(agent));
-    try std.testing.expectEqual(@as(u64, 4), c_abi.tkagnt.denied(agent));
-    // Each instance answered only its own tier's requests.
-    for (0..3) |k| {
+    try std.testing.expectEqual(event_count, c_abi.tkagnt.dispatched(agent));
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.denied(agent));
+    try std.testing.expectEqual(@as(u8, @backingInt(Tier.classifier_fast)), c_abi.tkagnt.currentTier(agent));
+    // classifier_fast served every chat request, embedding the embedding ones,
+    // and max (named by a quarter of the requests) none.
+    const processed = [_]u64{ 12, 4, 0 };
+    for (processed, 0..) |want, k| {
         const model = try tileScratch(&run.sup, "tkmodl", k);
-        try std.testing.expectEqual(@as(u64, 4), c_abi.tkmodl.ctxProcessed(model));
+        try std.testing.expectEqual(want, c_abi.tkmodl.ctxProcessed(model));
     }
 }
 
-test "tkagnt_tile: all eleven tiers run at once with per-instance attribution" {
+/// An explicit event stream that walks tkagnt through the tiers its requests
+/// name: before each chat request whose named tier is not tkagnt's current one,
+/// an allowed (policy_admin) agent tier update to it. tkings numbers the events
+/// in this order, so an event's run id is its position plus one; each event's
+/// trace id is its position's.
+const TieredStream = struct {
+    arena: std.heap.ArenaAllocator,
+    events: []ingest.TkEvent,
+    /// The tier that serves each event's run, by position.
+    serving: []u8,
+    is_update: []bool,
+    updates: u64,
+
+    fn init(backing: std.mem.Allocator, source: mrs.ModelRequestSource, specs: []const InstanceSpec, requests: u64) !TieredStream {
+        var arena = std.heap.ArenaAllocator.init(backing);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const cap: usize = @intCast(2 * requests);
+        const events = try a.alloc(ingest.TkEvent, cap);
+        const serving = try a.alloc(u8, cap);
+        const is_update = try a.alloc(bool, cap);
+        const scratch = try a.alloc(u8, source.shape.prompt_bytes);
+        var n: usize = 0;
+        var current: u8 = @backingInt(agentTierOf(specs));
+        var updates: u64 = 0;
+        var offset: u64 = 0;
+        while (offset < requests) : (offset += 1) {
+            const named = source.tierAt(offset);
+            const embedding = mrs.classOf(named) == .embedding;
+            if (!embedding and named != current) {
+                events[n] = ingest.agentTierUpdateEvent(.{ .tier = named, .idempotency_key = ingest.tier_update_key_base + updates }, n);
+                serving[n] = named;
+                is_update[n] = true;
+                current = named;
+                updates += 1;
+                n += 1;
+            }
+            events[n] = ingest.agentRequestEvent(source, offset, scratch);
+            events[n].trace_id = c_abi.trace_id.fromInt(ingest.traceIdAt(n));
+            serving[n] = if (embedding) named else current;
+            is_update[n] = false;
+            n += 1;
+        }
+        return .{ .arena = arena, .events = events[0..n], .serving = serving[0..n], .is_update = is_update[0..n], .updates = updates };
+    }
+
+    fn deinit(self: *TieredStream) void {
+        self.arena.deinit();
+    }
+};
+
+/// Asserts a `TieredStream` run: every event dispatched and answered once, in
+/// event order, each request by the tier the stream walked tkagnt to and each
+/// update applied; one agent_tier_change record per update; the chain intact
+/// and re-derived by the Zig codec. Returns the chain head.
+fn expectTieredRun(sup: *Supervisor, stream: *const TieredStream) !u64 {
+    const total: u64 = stream.events.len;
+    const agent = try tileScratch(sup, "tkagnt", 0);
+    const audit = try tileScratch(sup, "tkaudt", 0);
+    const disp = try tileScratch(sup, "tkdisp", 0);
+    try std.testing.expectEqual(total, c_abi.tkagnt.admitted(agent));
+    try std.testing.expectEqual(total, c_abi.tkagnt.terminalDone(agent));
+    try std.testing.expectEqual(total, c_abi.tkdisp.resultCount(disp));
+    try std.testing.expectEqual(total, c_abi.tkaudit.agentCommitted(audit));
+    try std.testing.expectEqual(total - stream.updates, c_abi.tkagnt.dispatched(agent));
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.denied(agent));
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.mismatched(agent));
+    try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.rejectedCount(audit));
+    try std.testing.expectEqual(stream.serving[stream.serving.len - 1], c_abi.tkagnt.currentTier(agent));
+    for (stream.serving, stream.is_update, 0..) |tier, update, p| {
+        const r = c_abi.tkdisp.result(disp, p);
+        try std.testing.expectEqual(@as(u64, p) + 1, r.run_id);
+        try std.testing.expectEqual(@backingInt(Outcome.ok), r.outcome);
+        try std.testing.expectEqual(tier, r.source_tier);
+        if (update) try std.testing.expectEqual(c_abi.tkagnt.request_tier_update, r.request_type);
+    }
+    var changes: u64 = 0;
+    const count = c_abi.tkaudit.recordCount(audit);
+    for (0..count) |i| {
+        if (c_abi.tkaudit.recordType(audit, i) == record_agent_tier_change) changes += 1;
+    }
+    try std.testing.expectEqual(stream.updates, changes);
+    const covered = try expectZigHashParity(sup);
+    try std.testing.expect(covered.agent_tier_change == (stream.updates > 0));
+    return c_abi.tkaudit.recordHash(audit, count - 1);
+}
+
+test "tkagnt_tile: all eleven tiers run, each reached by an agent tier update, with per-instance attribution" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     var specs: [11]InstanceSpec = undefined;
     for (&specs, 0..) |*s, k| s.* = .{ .kind_id = @intCast(k), .tier = @fromBackingInt(@intCast(k)) };
     var source = mrs.ModelRequestSource{ .pattern_len = 11 };
     for (0..11) |k| source.tiers[k] = @intCast(k);
-    const event_count: u64 = 33; // three per tier
+    const requests: u64 = 33; // three per tier
+    var stream = try TieredStream.init(std.testing.allocator, source, &specs, requests);
+    defer stream.deinit();
+    // Starting at classifier_fast, every chat tier after it needs an update:
+    // 9 in the first cycle (the embedding requests need none), 10 in each next.
+    try std.testing.expectEqual(@as(u64, 29), stream.updates);
     var run: AgentRun = undefined;
-    try startAgentRun(&run, 11, &specs, event_count, source);
+    try startAgentRunEvents(&run, 11, &specs, stream.events, source, 0);
     defer run.deinit();
-    waitForRun(&run.sup, event_count);
+    waitForRun(&run.sup, stream.events.len);
     try expectNoCrash(&run.sup);
 
-    const ok = try expectRun(&run.sup, source, &specs, event_count);
-    try std.testing.expectEqual(event_count, ok);
-    _ = try expectZigHashParity(&run.sup);
+    _ = try expectTieredRun(&run.sup, &stream);
     for (0..11) |k| {
         const model = try tileScratch(&run.sup, "tkmodl", k);
         try std.testing.expectEqual(@as(u64, 3), c_abi.tkmodl.ctxProcessed(model));
         try std.testing.expectEqual(@as(u64, 0), c_abi.tkmodl.ctxDropped(model));
     }
-    try std.testing.expectEqual(event_count, try watermark(&run.sup));
+    try std.testing.expectEqual(@as(u64, stream.events.len), try watermark(&run.sup));
+}
+
+test "tkagnt_tile: the agent picks the tier: an allowed update switches what follows, a denied or unserved one changes nothing" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    // Two instances, low and medium; tkagnt starts at low. Every request names
+    // `high`, which no instance serves: the name is ignored.
+    const specs = [_]InstanceSpec{ .{ .kind_id = 0, .tier = .low }, .{ .kind_id = 1, .tier = .medium } };
+    const source = singleSource(.valid_replay, .high, .{});
+    var scratch: [256]u8 = undefined;
+    const prompt = scratch[0..source.shape.prompt_bytes];
+    const key = ingest.tier_update_key_base;
+    const low: u8 = @backingInt(Tier.low);
+    const medium: u8 = @backingInt(Tier.medium);
+    const high: u8 = @backingInt(Tier.high);
+    var events = [_]ingest.TkEvent{
+        ingest.agentRequestEvent(source, 0, prompt), // 0: served at low
+        ingest.agentTierUpdateEvent(.{ .tier = medium, .idempotency_key = key }, 1), // 1: applied
+        ingest.agentRequestEvent(source, 1, prompt), // 2: served at medium
+        ingest.agentTierUpdateEvent(.{ .tier = high, .idempotency_key = key + 1 }, 3), // 3: refused by tkagnt: unserved
+        ingest.agentRequestEvent(source, 2, prompt), // 4: still medium
+        ingest.agentTierUpdateEvent(.{ .tier = low, .actor_role = ingest.ActorRole.trading_ops_reviewer.code(), .idempotency_key = key + 2 }, 5), // 5: denied by tkpoly
+        ingest.agentRequestEvent(source, 3, prompt), // 6: still medium
+    };
+    for (&events, 0..) |*ev, p| ev.trace_id = c_abi.trace_id.fromInt(ingest.traceIdAt(p));
+    // What reaches tkdisp, in order: every event but the one tkpoly denied.
+    const Want = struct { position: u64, outcome: Outcome, source_tier: u8, update: bool };
+    const want = [_]Want{
+        .{ .position = 0, .outcome = .ok, .source_tier = low, .update = false },
+        .{ .position = 1, .outcome = .ok, .source_tier = medium, .update = true },
+        .{ .position = 2, .outcome = .ok, .source_tier = medium, .update = false },
+        .{ .position = 3, .outcome = .deny_absent_tier, .source_tier = c_abi.tkagnt.tier_none, .update = true },
+        .{ .position = 4, .outcome = .ok, .source_tier = medium, .update = false },
+        .{ .position = 6, .outcome = .ok, .source_tier = medium, .update = false },
+    };
+
+    var run: AgentRun = undefined;
+    try startAgentRunEvents(&run, 2, &specs, &events, source, 0);
+    defer run.deinit();
+    waitForRun(&run.sup, want.len);
+    try expectNoCrash(&run.sup);
+
+    const agent = try tileScratch(&run.sup, "tkagnt", 0);
+    const disp = try tileScratch(&run.sup, "tkdisp", 0);
+    const audit = try tileScratch(&run.sup, "tkaudt", 0);
+    try std.testing.expectEqual(@as(u64, want.len), c_abi.tkagnt.admitted(agent));
+    try std.testing.expectEqual(@as(u64, want.len), c_abi.tkdisp.resultCount(disp));
+    try std.testing.expectEqual(medium, c_abi.tkagnt.currentTier(agent));
+    for (want, 0..) |w, k| {
+        const r = c_abi.tkdisp.result(disp, k);
+        try std.testing.expectEqual(w.position + 1, r.run_id);
+        try std.testing.expectEqual(@backingInt(w.outcome), r.outcome);
+        try std.testing.expectEqual(w.source_tier, r.source_tier);
+        try std.testing.expectEqual(w.update, r.request_type == c_abi.tkagnt.request_tier_update);
+    }
+    // Four model calls: one at low, three at medium; none for the updates.
+    try std.testing.expectEqual(@as(u64, 4), c_abi.tkagnt.dispatched(agent));
+    try std.testing.expectEqual(@as(u64, 1), c_abi.tkmodl.ctxProcessed(try tileScratch(&run.sup, "tkmodl", 0)));
+    try std.testing.expectEqual(@as(u64, 3), c_abi.tkmodl.ctxProcessed(try tileScratch(&run.sup, "tkmodl", 1)));
+
+    // The chain: creation, a decision per event, a model and an agent record per
+    // request, one agent record per dispatched update, completion.
+    const count = c_abi.tkaudit.recordCount(audit);
+    try std.testing.expectEqual(@as(usize, 1 + events.len + 2 * 4 + 2 + 1), count);
+    var changes: usize = 0;
+    var refusals: usize = 0;
+    var role_denials: usize = 0;
+    for (0..count) |i| {
+        var ev: c_abi.tkaudit.CAuditEvent = undefined;
+        c_abi.tkaudit.recordCopy(audit, i, &ev);
+        switch (ev.record_type) {
+            record_agent_tier_change => {
+                changes += 1;
+                try std.testing.expectEqual(low, ev.unnamed_0.agent_tier_change.previous_tier);
+                try std.testing.expectEqual(medium, ev.unnamed_0.agent_tier_change.tier);
+                // It applies tkpoly's decision and records none of its own.
+                try std.testing.expectEqual(@as(u64, 0), ev.header.capability_envelope_id);
+            },
+            record_denial => {
+                refusals += 1;
+                try std.testing.expectEqualStrings("agent_tier.update", std.mem.sliceTo(&ev.unnamed_0.denial.action_class, 0));
+                try std.testing.expectEqualStrings("tier", std.mem.sliceTo(&ev.unnamed_0.denial.failed_scope_dim, 0));
+                try std.testing.expectEqual(@as(u32, @backingInt(Outcome.deny_absent_tier)), ev.unnamed_0.denial.reason_code);
+            },
+            record_policy_decision => {
+                const d = ev.unnamed_0.policy_decision;
+                if (d.outcome != c_abi.tkaudit.POLICY_DENY) continue;
+                role_denials += 1;
+                try std.testing.expectEqualStrings("agent_tier.update", std.mem.sliceTo(&d.classification_code, 0));
+                try std.testing.expectEqualStrings("actor_role", std.mem.sliceTo(&d.failed_scope_dim, 0));
+                try std.testing.expect(ev.header.capability_envelope_id != 0);
+            },
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), changes);
+    try std.testing.expectEqual(@as(usize, 1), refusals);
+    try std.testing.expectEqual(@as(usize, 1), role_denials);
+    const covered = try expectZigHashParity(&run.sup);
+    try std.testing.expect(covered.agent_tier_change and covered.denial);
 }
 
 test "tkagnt_tile: a prompt and a response each above 65535 bytes cross every link intact" {
@@ -945,23 +1193,26 @@ test "tkagnt_tile: the same accepted requests and captures commit the same audit
         .{ .kind_id = 1, .tier = .medium },
         .{ .kind_id = 2, .tier = .high },
     };
+    // Agent tier updates walk tkagnt across the three instances, so requests to
+    // different models are in flight at once and answer in any order.
     var source = mrs.ModelRequestSource{ .pattern_len = 3 };
     source.tiers[0] = @backingInt(Tier.low);
     source.tiers[1] = @backingInt(Tier.medium);
     source.tiers[2] = @backingInt(Tier.high);
-    const event_count: u64 = 24;
+    const requests: u64 = 24;
+    var stream = try TieredStream.init(std.testing.allocator, source, &specs, requests);
+    defer stream.deinit();
 
     var heads: [2]u64 = undefined;
     var case_ids: [2]u64 = undefined;
     for (&heads, &case_ids) |*head, *case_id| {
         var run: AgentRun = undefined;
-        try startAgentRunSeeded(&run, 3, &specs, event_count, source, fixed_case_rng_seed);
+        try startAgentRunEvents(&run, 3, &specs, stream.events, source, fixed_case_rng_seed);
         defer run.deinit();
-        waitForRun(&run.sup, event_count);
+        waitForRun(&run.sup, stream.events.len);
         try expectNoCrash(&run.sup);
-        _ = try expectRun(&run.sup, source, &specs, event_count);
-        const audit = try tileScratch(&run.sup, "tkaudt", 0);
-        head.* = c_abi.tkaudit.recordHash(audit, c_abi.tkaudit.recordCount(audit) - 1);
+        head.* = try expectTieredRun(&run.sup, &stream);
+        for (0..3) |k| try std.testing.expectEqual(@as(u64, 8), c_abi.tkmodl.ctxProcessed(try tileScratch(&run.sup, "tkmodl", k)));
         case_id.* = c_abi.tkcase.scope(try tileScratch(&run.sup, "tkcase", 0)).case_id;
     }
     try std.testing.expect(heads[0] != 0);
@@ -1192,9 +1443,10 @@ test "tkagnt_tile: embedding governance denies a model or vector width the insta
         source.tiers[i] = @backingInt(Tier.embedding);
     }
     const event_count: u64 = 9;
-    const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .embedding }};
+    // tkagnt needs a chat tier to start at; the `low` instance stays idle.
+    const specs = [_]InstanceSpec{ .{ .kind_id = 0, .tier = .embedding }, .{ .kind_id = 1, .tier = .low } };
     var run: AgentRun = undefined;
-    try startAgentRun(&run, 1, &specs, event_count, source);
+    try startAgentRun(&run, 2, &specs, event_count, source);
     defer run.deinit();
     waitForRun(&run.sup, event_count);
     try expectNoCrash(&run.sup);

@@ -9,9 +9,9 @@
 /// process through the supervisor's workspace join, the way tkrepl replay
 /// will, and publishes one `TkEvent` fragment per event
 /// (shim/tk_event_wire.h), stamping what a producer owns: version, kind,
-/// source (tkgate), trace_id, idempotency_key and the actor attribution (a
-/// order intent's and a policy update's actor, role and workflow; none on an agent
-/// request, whose scope names its actor). tkgate and tkings check and frame
+/// source (tkgate), trace_id, idempotency_key and the actor attribution (an
+/// order intent's, a policy update's and an agent tier update's actor, role and
+/// workflow; none on an agent request, whose scope names its actor). tkgate and tkings check and frame
 /// the rest.
 ///
 /// Feeds:
@@ -171,6 +171,31 @@ pub fn policyUpdateEvent(req: PolicyRequest, offset: u64) TkEvent {
     ev.body.policy_update.max_order_notional_cents = req.max_order_notional_cents;
     ev.body.policy_update.max_ticker_bps = req.max_ticker_bps;
     ev.body.policy_update.max_sector_bps = req.max_sector_bps;
+    return ev;
+}
+
+/// Idempotency keys of agent tier updates start here, clear of orders
+/// (10_000 +), agent requests (1_000_000 +) and policy updates (2_000_000 +).
+pub const tier_update_key_base: u64 = 3_000_000;
+
+/// An agent tier update as the terminal would send it: the tier tkagnt serves
+/// chat requests at from this event on. The actor role and workflow are raw
+/// codes, so a test can send one tkpoly denies.
+pub const TierUpdateRequest = struct {
+    tier: u8,
+    actor_role: u8 = tkpoly.role_admin,
+    workflow: u8 = Workflow.policy_administration.code(),
+    /// Distinct per request: tkdedu drops a repeated (key, hash) pair.
+    idempotency_key: u64 = tier_update_key_base,
+};
+
+/// The agent tier update event at stream position `offset`.
+pub fn agentTierUpdateEvent(req: TierUpdateRequest, offset: u64) TkEvent {
+    var ev = envelope(tkpoly.kind_agent_tier_update, offset, req.idempotency_key);
+    ev.actor_id = terminal_actor_id;
+    ev.actor_role = req.actor_role;
+    ev.workflow = req.workflow;
+    ev.body.agent_tier_update.tier = req.tier;
     return ev;
 }
 
