@@ -21,3 +21,9 @@ const build_options = @import("build_options");
 /// false in production builds. Comptime-known, so `if (enabled)` compiles the
 /// branch out entirely when false.
 pub const enabled: bool = @import("builtin").is_test or build_options.TK_TEST_BUILD;
+
+/// True only under `-Dtk-gen-fixtures=true` (`just gen-audit-fixtures`): a test
+/// that owns a committed fixture rewrites it. Otherwise it compares against
+/// the committed file and fails on any difference, so a lane run never changes
+/// the tree.
+pub const gen_fixtures: bool = build_options.TK_GEN_FIXTURES;
