@@ -13,12 +13,28 @@
 #ifndef __TK_EVENT_FRAMING_H__
 #define __TK_EVENT_FRAMING_H__
 
+#include "util/rng/fd_rng.h"
+
 /* A trace id is absent when all of its bytes are zero. */
 static inline int
 tk_event_trace_id_is_zero( uint8_t const id[ TK_TRACE_ID_SZ ] ) {
     uint8_t any = 0;
     for( size_t i=0; i<TK_TRACE_ID_SZ; i++ ) any |= id[i];
     return !any;
+}
+
+/* Fill `id` with 16 random bytes from the RNG (two 64-bit draws),
+   retrying if the result is all-zero (astronomically unlikely).
+   Pure RNG-to-buffer operation: any tile that needs a trace id can call
+   it, not just tkgate. */
+static inline void
+fd_trace_id_fill_random( fd_rng_t * rng, uint8_t id[ TK_TRACE_ID_SZ ] ) {
+    do {
+        for( ulong w=0UL; w<TK_TRACE_ID_SZ/8UL; w++ ) {
+            ulong r = fd_rng_ulong( rng );
+            for( ulong b=0UL; b<8UL; b++ ) id[ 8UL*w+b ] = (uint8_t)( r >> ( 56UL - 8UL*b ) );
+        }
+    } while( FD_UNLIKELY( tk_event_trace_id_is_zero( id ) ) );
 }
 
 /* One source of actor attribution per event kind (tk_event_wire.h, "who

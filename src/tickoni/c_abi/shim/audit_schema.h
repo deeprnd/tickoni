@@ -53,6 +53,7 @@ _Static_assert( AUDIT_SCHEMA_VERSION==4, "AUDIT_HASH_K1 (audit_consts.h) and aud
 #define TILE_ID_TKADPT  "tkadpt"
 #define TILE_ID_TKEXEC  "tkexec"
 #define TILE_ID_TKGATE   "tkgate"
+#define TILE_ID_TKTERM   "tkterm"
 #define TILE_ID_METRIC  "metric"
 #define TILE_ID_TKDIAG  "tkdiag"
 #define TILE_ID_TKPORT  "tkport"

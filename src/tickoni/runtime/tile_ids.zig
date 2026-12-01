@@ -47,6 +47,8 @@ pub const tkexec: tile.TileId = .{ .bytes = "tkexec".* };
 pub const tkbrok: tile.TileId = .{ .bytes = "tkbrok".* };
 /// CaseOps gate tile — HTTP/WebSocket API for CaseOps.
 pub const tkgate: tile.TileId = .{ .bytes = "tkgate".* };
+/// Terminal tile — stamps session attribution before tkgate.
+pub const tkterm: tile.TileId = .{ .bytes = "tkterm".* };
 /// Metrics tile — collects and exposes runtime metrics.
 pub const metric: tile.TileId = .{ .bytes = "metric".* };
 /// Diagnostics tile — runtime diagnostics and health checks.
@@ -55,10 +57,10 @@ pub const tkdiag: tile.TileId = .{ .bytes = "tkdiag".* };
 pub const tkport: tile.TileId = .{ .bytes = "tkport".* };
 
 /// All known tile IDs, ordered by Firedancer tile index.
-pub const all: [18]tile.TileId = .{
+pub const all: [19]tile.TileId = .{
     tkings, tknorm, tkdedu, tkpoly, tkaudt, tkrepl, tkcase, tkdisp,
     tkagnt, tkmodl, tktool, tkadpt, tkexec, tkbrok, tkgate, metric,
-    tkdiag, tkport,
+    tkdiag, tkport, tkterm,
 };
 
 /// Which end of the committed-audit watermark a tile holds.

@@ -68,19 +68,6 @@ tkgate_wire_ok( TkEvent const * ev ) {
     return 1;
 }
 
-/* 16 random bytes, never all zero.  Two 64-bit draws (the bits
-   fd_rng_uint128 would return), written byte by byte so no target needs a
-   128-bit integer. */
-static void
-tkgate_trace_id_generate( fd_rng_t * rng, uint8_t id[ TK_TRACE_ID_SZ ] ) {
-    do {
-        for( ulong w=0UL; w<TK_TRACE_ID_SZ/8UL; w++ ) {
-            ulong r = fd_rng_ulong( rng );
-            for( ulong b=0UL; b<8UL; b++ ) id[ 8UL*w+b ] = (uint8_t)( r >> ( 56UL - 8UL*b ) );
-        }
-    } while( FD_UNLIKELY( tk_event_trace_id_is_zero( id ) ) );
-}
-
 /* DURING_FRAG: stage only (callback contract, stem_helpers.h).  A fragment
    whose chunk lies outside the input dcache is not read at all; one of the
    wrong size, or one that is not a whole message, is staged as invalid. */
@@ -108,7 +95,7 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         ctx->wire_invalid++;
     } else {
         TkEvent * ev = &ctx->stage;
-        if( tk_event_trace_id_is_zero( ev->trace_id ) ) tkgate_trace_id_generate( ctx->rng, ev->trace_id );
+        if( tk_event_trace_id_is_zero( ev->trace_id ) ) fd_trace_id_fill_random( ctx->rng, ev->trace_id );
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->published++;
     }
