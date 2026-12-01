@@ -9,7 +9,7 @@ Tickoni repository.
   <!-- badge:build:end -->
 
   <!-- badge:quality:start -->
-  <img alt="Quality" src="https://img.shields.io/badge/quality-unknown-lightgrey?style=flat-square" />
+  <img alt="Quality" src="https://img.shields.io/badge/quality-passing-brightgreen?style=flat-square" />
   <!-- badge:quality:end -->
 
   <!-- badge:security:start -->
@@ -31,7 +31,7 @@ Tickoni repository.
   <!-- badge:system:end -->
 
   <!-- badge:e2e:start -->
-  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-not%20wired-lightgrey?style=flat-square" />
+  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-unknown-lightgrey?style=flat-square" />
   <!-- badge:e2e:end -->
 </p>
 
@@ -50,7 +50,7 @@ guide. This file is intentionally separate for now so the current `justfile`
 command matrix can be documented without merging those two views.
 
 Both component E2E recipes currently return `@true`, so the E2E badge must
-remain neutral when their aggregate exits successfully. A failing aggregate
+remain `unknown` when their aggregate exits successfully. A failing aggregate
 may still show a failure. Use the named integration, system, or CI lane results
 for the coverage they actually provide.
 
