@@ -255,6 +255,11 @@ it nor the always-empty `isolation_tier`, so the same inputs chain identically
 on every platform. Changing its name or values is an audit schema change that
 needs approval.
 
+The same header carries the release `version`, the source commit
+(`release_digest`) and the deployment manifest's SHA-256 (`manifest_id`); the
+record hash covers all three. `start-process` requires `--manifest <path>`;
+`version-identity.md` defines the manifest and the release identity.
+
 ### Replay Capsules
 
 Replay capsules carry the original host platform. A different replay host is

@@ -340,13 +340,15 @@ external tooling.
 ### What it verifies
 
 1. **`tickoni --version` contract** — asserts the output starts with `Tickoni `
-   and contains all required fields: Build ID, Git, OS, Policy Schema, Replay
-   Schema, Compiler; and no tier line.
+   and contains all required fields: Build (`release` or `dev`), Build ID,
+   Commit (a full 40- or 64-hex commit id), OS, Policy Schema, Replay Schema,
+   Compiler; and no tier or manifest line (`version-identity.md`).
 
 2. **`tickoni doctor` contracts** — verifies both `--plain` and `--json` output.
    Plain output must contain `tickoni doctor — host report` and `OS: `, and no
    tier. JSON output must contain `os`, `arch`, `result`, and `checks` array,
-   and no `platform_tier`.
+   and no `platform_tier`. The `source_build` check reports the binary's own
+   build: `pass` for a release build, `warn` for a dev or dirty one.
 
 ### Cross-platform CI
 

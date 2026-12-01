@@ -1,243 +1,158 @@
-# Version Identity, Doctor, and Demo Manifest Preflight
+# Version Identity, Deployment Manifest, and Doctor
 
-**Story:** V2.21.S3
-**Epic:** V2.21
-**Status:** Decision record
+**Status:** Decision record. Current as of 2026-12-01
+(`doc/execution/plans/release-identity-and-manifest-story.md`).
+**History:** first written for V2.21.S3. That version's tiers, demo manifest
+and git-at-runtime source check are superseded. Tiers were retired by platform
+parity (`platform-tiers.md`; V2.10.S14 audit, MNT-08). The demo manifest was
+never built, and is replaced by the deployment manifest below.
 
-> **Superseded in part by platform parity.** Windows, macOS and Linux, on
-> x86_64 and ARM64, now have the same functionality (see
-> [`platform-tiers.md`](platform-tiers.md)). The `linux_full`, `macos_retail`
-> and `windows_retail` tiers and the `full` / `retail` / `degraded` isolation
-> tiers no longer describe capability differences; Linux-only features are
-> postponed to a future server-only version. Where this record uses tier values
-> (`--version` and `doctor` output, manifest `supported_runtime_tiers` /
-> `required_isolation_tier`, audit header `platform_tier` / `isolation_tier`),
-> read them as host-platform provenance only: they must not gate behavior or
-> imply degradation. Renaming or removing those fields changes public CLI,
-> manifest and audit schemas, and needs its own approved change. The CLI part
-> is done (V2.10.S14 maintainability audit, MNT-08): `--version` prints no tier
-> lines, and `doctor` prints, and `doctor --json` carries, the host OS and
-> architecture in place of `platform_tier`. The manifest and audit fields are
-> unchanged.
+Tickoni follows two industry rules:
 
-## 1. Version Source of Truth
+- **Build once, promote the same artifact.** A binary holds no environment. The
+  same release moves from development through staging to production, and each
+  deployment is tied to one approved release.
+- **Configuration as code.** The environment, and the release a deployment
+  approves, come from a versioned deployment manifest. The running system
+  records which manifest it ran under.
 
-**Decision:** Build-time environment variables, injected by `build.zig`.
+## 1. Release Identity
 
-- `BUILD_VERSION` — semver string (e.g. `0.1.1`), set from `git describe --tags` or
-  default `0.0.0-dev` when no tags exist.
-- `BUILD_GIT_SHA` — full SHA from `git rev-parse HEAD` at build time.
-- `BUILD_ID` — deterministic hash of source tree state (timestamp + git SHA + tag).
+Computed once, at build configure time, by `build-lib/lib/release.zig`. It
+feeds the Zig `version` module through build options, and from there every
+consumer, including the C tiles (section 3). Nothing restates it.
 
-These are compiled as `builtin.options` overrides via `build.zig` `addExecutable(options: .{ ... })`.
-No runtime dependency on git. Release builds carry the tag; local dev builds carry `-dev`.
+| Field | Source | Example |
+|---|---|---|
+| `version` | the release tag, as SemVer 2.0.0 | `0.1.3` |
+| `version` (dev build) | the next patch after the last `v*` tag, a `dev.<commits since the tag>` pre-release, and the commit as build metadata | `0.1.4-dev.2801+g09775eaf6` |
+| `commit` | `git rev-parse HEAD`, in full (40 hex; 64 in a SHA-256 repository) | `09775eaf6…` |
+| `dirty` | tracked files changed at build time; dev builds only | `0.1.4-dev.2801+g09775eaf6.dirty` |
+| `build kind` | `release` with `-Drelease=true`; otherwise `dev` | `release` |
+| `build id` | target triple, optimize mode, first 12 hex of the commit | `x86_64-linux-gnu-debug-09775eaf6a1b` |
 
-### Version output format (T5)
+A dev build at a tag with a clean tree carries the tag's version. A tag with a
+pre-release (`v1.0.0-rc.1`) gives dev builds `1.0.0-rc.1.dev.<n>+g<commit>`,
+which sorts after the tag. A repository with no `v*` tag gives
+`0.0.0-dev+g<commit>`.
 
-Command:
+Rules, each a build failure (fail closed):
 
-```bash
-tickoni --version
-```
+- **Release builds** (`-Drelease=true`) need HEAD exactly at a `v*` tag, and a
+  clean tree.
+- **Overrides** `-Dversion` and `-Dcommit` are for builds without git (a source
+  archive). They come together, and each is validated: strict SemVer 2.0.0, and
+  40 or 64 lowercase hex characters. With git present, an override that
+  disagrees with git is refused.
+- **Malformed input is refused.** Nothing defaults to `0`. A version longer
+  than 63 bytes is refused, because it must fit the audit header.
+- **The audit schema version** printed as Policy Schema and Replay Schema comes
+  from the build options. A unit test (`test-version`) checks that it equals
+  `AUDIT_SCHEMA_VERSION` in `audit_schema.h`.
 
-Expected output shape:
+The build id is not in the audit header: it differs by platform, and the chain
+must not.
 
-```
-Tickoni 0.1.1
-Build ID: tk-20260721-a3f2c9d
-Git: a3f2c9d1e8...
-OS: macOS ARM64
-Runtime Tier: macos_retail
-Isolation Tier: retail
-Policy Schema: 2
-Replay Schema: 2
-Demo Manifest: 1
-Compiler: clang 15.0.0
-```
+### `--version`
 
-Each line: `Key: Value`. Header line: `Tickoni <semver>`.
-
-## 2. Demo Manifest Format
-
-**Decision:** JSON file, loaded from a well-known path (`~/.tickoni/demos/<name>/manifest.json` or
-a CLI-specified path).
-
-### Required fields
-
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `min_tickoni_version` | string (semver) | Yes | Minimum Tickoni semver the manifest requires |
-| `supported_runtime_tiers` | array[string] | Yes | Subset of Tier enum labels |
-| `required_isolation_tier` | string | Yes | One of: `full`, `retail`, `degraded` |
-| `required_fixtures` | array[string] | Yes | Fixture identifiers/names to validate |
-| `replay_schema_version` | string (semver) | Yes | Must match installed replay schema |
-| `policy_schema_version` | string (semver) | Yes | Must match installed policy schema |
-| `expected_no_live_effect` | bool | Yes | Runtime must be in paper/sandbox mode |
-| `demo_manifest_version` | string (semver) | Yes | Manifest own version |
-
-### Parse error taxonomy
-
-- `missing_field` — JSON object lacks a required key
-- `invalid_semver` — semver field fails semver validation
-- `invalid_tier` — tier string not in `Tier` enum
-- `parse_error` — JSON syntax error
-
-All parse errors are fatal — no partial loading.
-
-## 3. Preflight Fail-Closed Rules
-
-Every check is independent. If **any** check fails:
-
-1. Print all failures to stderr.
-2. Exit with code 1.
-3. Produce **zero** audit events, **zero** proposal records, **zero** any side-effect.
-
-### Checks (ordered)
-
-1. **Version** — installed semver >= `min_tickoni_version`
-2. **Runtime tier** — `detectTier()` result is in `supported_runtime_tiers`
-3. **Isolation tier** — `detectIsolationTier()` matches `required_isolation_tier`
-4. **Replay schema** — installed replay schema version >= manifest's
-5. **Policy schema** — installed policy schema version >= manifest's
-6. **No live effect** — runtime confirms paper/sandbox mode (always true on macOS retail)
-7. **Fixtures** — every identifier in `required_fixtures` corresponds to an existing, readable file
-
-### Mismatch error format
+`tickoni --version` and `tickoni-supervisor --version` print:
 
 ```
-Preflight failure: runtime tier mismatch
-  Required: [linux_full, macos_retail]
-  Found: macos_retail (expected 'linux_full' for full runtime parity)
+Tickoni 0.1.4-dev.2801+g09775eaf6
+Build: dev
+Build ID: x86_64-linux-gnu-debug-09775eaf6a1b
+Commit: 09775eaf6a1b2c3d4e5f60718293a4b5c6d7e8f9
+OS: Linux x86_64
+Policy Schema: 3
+Replay Schema: 3
+Zig Compiler: 0.18.0-dev.624+b7f2c6d8f
+C Compiler: Clang 23.1.2
 ```
 
-## 4. `tickoni doctor` Design
+`Build:` is `release` or `dev`, and `dev (dirty)` for a dirty tree. There is
+no `Manifest:` line: the manifest is a runtime input of `start-process`, not a
+property of the binary.
 
-Command:
+## 2. Deployment Manifest
 
-```bash
-tickoni doctor --plain
-tickoni doctor --json
-```
+A JSON file (strict `std.json`; no new dependency) given to
+`tickoni-supervisor start-process <run-dir> --manifest <path>`. There is no
+default path and no environment-variable fallback: without `--manifest`, the
+process does not start.
 
-### Check categories
-
-Each category produces a `DoctorResult`: `{ name, status, message }` where status is `pass | warn | fail`.
-
-**OS/Environment checks:**
-- Host OS + version
-- Architecture + CPU features
-- Environment: container (cgroups), WSL2 (Linux on Windows), VM (hypervisor), or native
-
-**Tool checks:**
-- Zig compiler (which + version)
-- git (which + version)
-- make (which + version)
-
-**Fixture checks:**
-- Demo manifest files readable
-- Test fixture directory exists
-
-**Mode checks:**
-- Model/mock mode status
-- Local storage paths writable
-- Live execution disabled
-- Unsupported direct source builds (warn if built from non-tagged commit)
-
-### Output format
-
-Text (default):
-```
-tickoni doctor — host report
-  [PASS] OS: macOS 14.0 (Darwin 23.0.0)
-  [PASS] Architecture: ARM64 (Apple Silicon)
-  [PASS] Environment: native
-  [PASS] Zig: 0.12.0 (/usr/local/bin/zig)
-  [WARN] Git: not found — build metadata will be incomplete
-  [PASS] Storage: writable (/Users/user/.tickoni)
-  [PASS] Live execution: disabled
-  Platform tier: macos_retail
-```
-
-JSON (`tickoni doctor --json`):
 ```json
 {
-  "os": {"name": "macOS", "version": "14.0", "kernel": "Darwin 23.0.0"},
-  "arch": "ARM64",
-  "environment": "native",
-  "checks": [
-    {"name": "zig", "status": "pass", "message": "0.12.0"},
-    {"name": "git", "status": "warn", "message": "not found"}
-  ],
-  "platform_tier": "macos_retail",
-  "live_execution_disabled": true
+  "manifest_schema": 1,
+  "environment": "staging",
+  "release": "09775eaf6a1b2c3d4e5f60718293a4b5c6d7e8f9"
 }
 ```
 
-## 5. Audit/Replay Metadata
-
-**Decision:** Add optional fields to the existing `Header` struct. These are additive — they do not
-shift byte layout.
-
-New fields in `Header`:
-- `release_digest: [64]u8` — SHA256 hex digest of release (empty for dev builds)
-- `platform_tier: [20]u8` — one of: `linux_full`, `macos_retail`, `windows_retail`, `unsupported`
-- `isolation_tier: [12]u8` — one of: `full`, `retail`, `degraded`
-- `demo_manifest_id: [64]u8` — which manifest was loaded (empty if not running demo)
-
-These fields are always present but may be zero-filled for non-demo/non-release runs.
-
-## 6. File Layout
-
-```
-src/tickoni/
-  version.zig          — Version info: build_version, git_sha, build_id, output formatting
-  doctor/
-    checks.zig         — Individual check functions
-    output.zig         — Text/JSON output formatting
-  demo/
-    manifest.zig       — Manifest schema struct + JSON parser + loader
-    preflight.zig      — Preflight comparison logic + fail-closed enforcement
-  codec/
-    audit/
-      jsonl.zig        — Extended to serialize new Header fields
-schema/
-  audit/audit.zig      — Header struct extended with new fields
-```
-
-## 7. Dependency Graph
-
-```
-version.zig ──► tier.zig (already exists)
-doctor/checks.zig ──► tier.zig, version.zig
-demo/manifest.zig ──► (independent, std.json)
-demo/preflight.zig ──► version.zig, demo/manifest.zig, tier.zig
-schema/audit/audit.zig ──► (independent schema)
-CLI (tickoni/main.zig) ──► all modules
-```
-
-## 8. Security Considerations
-
-- `tickoni doctor` output MUST NOT leak secrets (paths may be shown but no credentials).
-- Preflight failures MUST be fail-closed — no partial artifact production.
-- Manifest parsing is from user-specified file — size limits and recursion limits apply.
-- Version info is read-only metadata — no runtime state mutation.
-- `BUILD_VERSION` comes from the build system, not from user input — safe.
-
-## 9. Testing Strategy
-
-- Unit tests: every function in every new module (hardcoded returns for scaffold).
-- CLI tests: `tickoni --version` output format, `tickoni doctor --plain`, and `tickoni doctor --json` output format.
-- Integration tests: valid manifest parse + preflight pass, invalid manifest parse fail,
-  preflight mismatch fail-closed (no artifacts).
-- Audit/replay tests: metadata fields present in JSONL output, replay includes metadata.
-
-## 10. Open Questions — RESOLVED
-
-| Question | Decision |
+| Field | Rule |
 |---|---|
-| Version source of truth | Build-time env vars (BUILD_VERSION, BUILD_GIT_SHA, BUILD_ID) injected by `build.zig` |
-| Manifest format | JSON (Zig `std.json` built-in, no external deps) |
-| Isolation tier derivation | Mapped from runtime tier: linux_full→full, macos_retail→retail, windows_retail→retail, unsupported→degraded |
-| Doctor check scope | Platform-relevant only — no Firedancer tile internals, no internal telemetry; command lives on `tickoni` |
-| Version semver format | Strict semver 2.0.0 validation (MAJOR.MINOR.PATCH-prerelease+metadata) |
-| Manifest file path | `~/.tickoni/demos/<name>/manifest.json` or CLI-specified `--manifest <path>` |
+| `manifest_schema` | integer; only `1` is accepted |
+| `environment` | `"development"`, `"staging"` or `"production"` |
+| `release` | the full commit this deployment approves. Required for staging and production; optional for development. When present, it must equal the binary's commit. |
+
+The supervisor loads the manifest once, before any workspace or tile exists.
+It refuses, naming the reason:
+
+- a file over 16 KiB, or invalid JSON;
+- an unknown or duplicate key;
+- a wrong type, or an unknown environment;
+- a missing required key;
+- a missing or mismatched release pin.
+
+The manifest's id is the SHA-256 of its exact bytes, as 64 lowercase hex
+characters. Child processes never read the file: the environment and the
+manifest id travel to them in `TopologySpec` and the tile configuration
+(section 3).
+
+## 3. Audit and Replay
+
+Every audit record tkaudt writes carries, in its header:
+
+| Field | Value | In the record hash |
+|---|---|---|
+| `version` | the release `version` | yes |
+| `release_digest` | the source `commit` | yes |
+| `manifest_id` | the manifest's SHA-256 (64 hex) | yes |
+| `platform_tier` | host platform, `<os>-<arch>` | no |
+| `isolation_tier` | empty | no |
+
+So the same inputs give the same chain on every platform for one release and
+one manifest, and a different chain under another release or manifest (owner
+decision, 2026-12-01). `release_digest` holds the source commit, not a binary
+digest, because binaries differ by platform. The release's provenance maps the
+commit to each artifact's SHA-256.
+
+The supervisor writes the release identity, the environment and the manifest
+id into `TopologySpec`. A child process refuses a spec whose release identity
+differs from its own: it would be a binary from another build. Each tile reads
+the values from its own `fd_topo_tile_t` configuration (`tile->tickoni`).
+
+Test oracles do not track the build. The Zig investment fixture chain models
+records with fixed identity values, so committed fixtures do not change with
+each commit.
+
+## 4. `tickoni doctor`
+
+`tickoni doctor` (text) and `tickoni doctor --json` report the host OS and
+architecture, the tool checks, the storage, model and live-execution checks,
+and the build:
+
+- `source_build`: `pass` for a release build; `warn` for a dev build, and for a
+  dirty tree. This reads the binary's own identity. It no longer runs
+  `git describe` in the working directory, which described that directory, not
+  the binary.
+
+`doctor` output must not leak secrets: paths may be shown, credentials never.
+
+## 5. Security Considerations
+
+- Release identity comes from the build system and git, not from user input.
+  Overrides are validated, and refused when they contradict git.
+- The manifest is untrusted input: the read is bounded and the parse strict,
+  and every failure stops the process before it has any side effect.
+- No identity or configuration value falls back to a default in production
+  code.
