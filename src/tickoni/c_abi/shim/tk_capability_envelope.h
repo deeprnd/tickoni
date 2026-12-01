@@ -17,9 +17,15 @@
      policy_version str
      budget_id    str
      scope kind   u8   (TK_CAPENV_SCOPE_*), then that kind's fields:
-       payment    account_id u32, currency u8, amount_cents i64
        model      account_id u64, model_id str
-       policy     op u8, currency u8, limit_cents i64
+       policy     op u8, currency u8, max_order_notional_cents i64,
+                  max_ticker_bps u16, max_sector_bps u16
+       order      account_id u32, currency u8, side u8, sector u8,
+                  industry u8, ticker str, notional_cents i64
+
+   Encoding version 2 (wire version 4): the order scope replaced the payment
+   scope (kind 1, retired) and the policy scope gained the two concentration
+   limits.
 
    Integers are fixed-width little-endian, whatever the host.  A str is a u8
    length followed by the bytes up to the field's first NUL (or the whole
@@ -65,9 +71,11 @@ typedef struct {
     TkCapEnvStr budget_id;
     uint8_t     scope_kind;            /* TK_CAPENV_SCOPE_* */
     union {
-        struct { uint32_t account_id; uint8_t currency; int64_t amount_cents; } payment;
         struct { uint64_t account_id; TkCapEnvStr model_id; }                  model;
-        struct { uint8_t op; uint8_t currency; int64_t limit_cents; }          policy;
+        struct { uint8_t op; uint8_t currency; int64_t max_order_notional_cents;
+                 uint16_t max_ticker_bps; uint16_t max_sector_bps; }             policy;
+        struct { uint32_t account_id; uint8_t currency; uint8_t side; uint8_t sector;
+                 uint8_t industry; TkCapEnvStr ticker; int64_t notional_cents; } order;
     } scope;
 } TkCapabilityEnvelope;
 
@@ -76,20 +84,20 @@ typedef struct {
    the model scope's account id. */
 #define TK_CAPENV_ENCODING_MAX ( (sizeof(TK_CAPENV_TAG)-1UL) + 1UL + 6UL*256UL + 3UL*8UL + 1UL + 1UL + 8UL )
 
-/* "payment.v<v>", NUL-padded to 32 bytes: the version string of tkpoly's
-   payment policy at version `v`.  tkpoly hashes it into a payment or policy
-   update envelope, and tkaudt writes it into the record header, from this one
-   definition. */
-#define TK_PAYMENT_POLICY_VERSION_SZ 32UL
-_Static_assert( sizeof(((AuditHeader *)0)->policy_version)==TK_PAYMENT_POLICY_VERSION_SZ,
-                "the payment policy version fills the audit header's policy_version" );
+/* "trading_order.v<v>", NUL-padded to 32 bytes: the version string of tkpoly's
+   trading order policy at version `v`.  tkpoly hashes it into an order intent
+   or policy update envelope, and tkaudt writes it into the record header, from
+   this one definition. */
+#define TK_ORDER_POLICY_VERSION_SZ 32UL
+_Static_assert( sizeof(((AuditHeader *)0)->policy_version)==TK_ORDER_POLICY_VERSION_SZ,
+                "the order policy version fills the audit header's policy_version" );
 static inline void
-tk_payment_policy_version( uint8_t out[ TK_PAYMENT_POLICY_VERSION_SZ ], uint32_t v ) {
-    static char const prefix[] = TK_PAYMENT_POLICY_VERSION_PREFIX;
+tk_order_policy_version( uint8_t out[ TK_ORDER_POLICY_VERSION_SZ ], uint32_t v ) {
+    static char const prefix[] = TK_ORDER_POLICY_VERSION_PREFIX;
     char digits[10];
     ulong n = 0UL;
     do { digits[n++] = (char)( '0' + (int)( v % 10U ) ); v /= 10U; } while( v );
-    memset( out, 0, TK_PAYMENT_POLICY_VERSION_SZ );
+    memset( out, 0, TK_ORDER_POLICY_VERSION_SZ );
     memcpy( out, prefix, sizeof(prefix)-1UL );
     for( ulong i=0UL; i<n; i++ ) out[ sizeof(prefix)-1UL+i ] = (uint8_t)digits[ n-1UL-i ];
 }
@@ -137,12 +145,12 @@ tk_workflow_name( uint8_t workflow ) {
 
 /* ─── Builders: one per event kind ─── */
 
-/* The fields a payment and a policy update share: the event's actor, by code
+/* The fields an order intent and a policy update share: the event's actor, by code
    and name, its case, no run and no budget.  `policy_version` must outlive
    the envelope. */
 static inline void
 tk_capenv_event_common( TkCapabilityEnvelope * e, TkEvent const * ev, char const * capability,
-                        uint8_t environment, uint8_t const policy_version[ TK_PAYMENT_POLICY_VERSION_SZ ] ) {
+                        uint8_t environment, uint8_t const policy_version[ TK_ORDER_POLICY_VERSION_SZ ] ) {
     memset( e, 0, sizeof(*e) );
     e->capability     = tk_capenv_cstr( capability );
     e->actor_id       = ev->actor_id;
@@ -151,30 +159,39 @@ tk_capenv_event_common( TkCapabilityEnvelope * e, TkEvent const * ev, char const
     e->case_id        = ev->case_id;
     e->run_id         = 0UL;
     e->environment    = environment;
-    e->policy_version = tk_capenv_str( policy_version, TK_PAYMENT_POLICY_VERSION_SZ );
+    e->policy_version = tk_capenv_str( policy_version, TK_ORDER_POLICY_VERSION_SZ );
     e->budget_id      = tk_capenv_str( "", 0UL );
 }
 
-/* A payment, decided under the payment policy version string `policy_version`. */
+/* An order intent, decided under the trading order policy version string
+   `policy_version`.  `ev` must outlive the envelope (the ticker is a view). */
 static inline void
-tk_capenv_from_payment( TkCapabilityEnvelope * e, TkEvent const * ev, uint8_t environment,
-                        uint8_t const policy_version[ TK_PAYMENT_POLICY_VERSION_SZ ] ) {
-    tk_capenv_event_common( e, ev, TK_CAPABILITY_PAYMENT_RETRY_PROPOSE, environment, policy_version );
-    e->scope_kind                   = (uint8_t)TK_CAPENV_SCOPE_PAYMENT;
-    e->scope.payment.account_id     = ev->body.payment.account_id;
-    e->scope.payment.currency       = ev->body.payment.currency;
-    e->scope.payment.amount_cents   = ev->body.payment.amount_cents;
+tk_capenv_from_order_intent( TkCapabilityEnvelope * e, TkEvent const * ev, uint8_t environment,
+                             uint8_t const policy_version[ TK_ORDER_POLICY_VERSION_SZ ] ) {
+    TkEventOrderIntent const * o = &ev->body.order_intent;
+    tk_capenv_event_common( e, ev, TK_CAPABILITY_TRADING_ORDER_PROPOSE, environment, policy_version );
+    e->scope_kind                 = (uint8_t)TK_CAPENV_SCOPE_ORDER;
+    e->scope.order.account_id     = o->account_id;
+    e->scope.order.currency       = o->currency;
+    e->scope.order.side           = o->side;
+    e->scope.order.sector         = o->sector;
+    e->scope.order.industry       = o->industry;
+    e->scope.order.ticker         = tk_capenv_str( o->ticker, TK_ORDER_TICKER_SZ );
+    e->scope.order.notional_cents = o->notional_cents;
 }
 
 /* A policy update, decided under the policy version before it. */
 static inline void
 tk_capenv_from_policy_update( TkCapabilityEnvelope * e, TkEvent const * ev, uint8_t environment,
-                              uint8_t const policy_version[ TK_PAYMENT_POLICY_VERSION_SZ ] ) {
+                              uint8_t const policy_version[ TK_ORDER_POLICY_VERSION_SZ ] ) {
+    TkEventPolicyUpdate const * u = &ev->body.policy_update;
     tk_capenv_event_common( e, ev, TK_CAPABILITY_POLICY_MODIFY, environment, policy_version );
-    e->scope_kind               = (uint8_t)TK_CAPENV_SCOPE_POLICY;
-    e->scope.policy.op          = ev->body.policy_update.op;
-    e->scope.policy.currency    = ev->body.policy_update.currency;
-    e->scope.policy.limit_cents = ev->body.policy_update.limit_cents;
+    e->scope_kind                            = (uint8_t)TK_CAPENV_SCOPE_POLICY;
+    e->scope.policy.op                       = u->op;
+    e->scope.policy.currency                 = u->currency;
+    e->scope.policy.max_order_notional_cents = u->max_order_notional_cents;
+    e->scope.policy.max_ticker_bps           = u->max_ticker_bps;
+    e->scope.policy.max_sector_bps           = u->max_sector_bps;
 }
 
 /* An agent request's scope.  The case and run are passed in: tkpoly hashes the
@@ -232,11 +249,6 @@ tk_capability_envelope_encode( TkCapabilityEnvelope const * e, uint8_t out[ TK_C
     off = tk_capenv_put_str( out, off, e->budget_id );
     off = tk_capenv_put_u64( out, off, e->scope_kind, 1UL );
     switch( e->scope_kind ) {
-    case TK_CAPENV_SCOPE_PAYMENT:
-        off = tk_capenv_put_u64( out, off, e->scope.payment.account_id, 4UL );
-        off = tk_capenv_put_u64( out, off, e->scope.payment.currency, 1UL );
-        off = tk_capenv_put_u64( out, off, (uint64_t)e->scope.payment.amount_cents, 8UL );
-        break;
     case TK_CAPENV_SCOPE_MODEL:
         off = tk_capenv_put_u64( out, off, e->scope.model.account_id, 8UL );
         off = tk_capenv_put_str( out, off, e->scope.model.model_id );
@@ -244,7 +256,18 @@ tk_capability_envelope_encode( TkCapabilityEnvelope const * e, uint8_t out[ TK_C
     case TK_CAPENV_SCOPE_POLICY:
         off = tk_capenv_put_u64( out, off, e->scope.policy.op, 1UL );
         off = tk_capenv_put_u64( out, off, e->scope.policy.currency, 1UL );
-        off = tk_capenv_put_u64( out, off, (uint64_t)e->scope.policy.limit_cents, 8UL );
+        off = tk_capenv_put_u64( out, off, (uint64_t)e->scope.policy.max_order_notional_cents, 8UL );
+        off = tk_capenv_put_u64( out, off, e->scope.policy.max_ticker_bps, 2UL );
+        off = tk_capenv_put_u64( out, off, e->scope.policy.max_sector_bps, 2UL );
+        break;
+    case TK_CAPENV_SCOPE_ORDER:
+        off = tk_capenv_put_u64( out, off, e->scope.order.account_id, 4UL );
+        off = tk_capenv_put_u64( out, off, e->scope.order.currency, 1UL );
+        off = tk_capenv_put_u64( out, off, e->scope.order.side, 1UL );
+        off = tk_capenv_put_u64( out, off, e->scope.order.sector, 1UL );
+        off = tk_capenv_put_u64( out, off, e->scope.order.industry, 1UL );
+        off = tk_capenv_put_str( out, off, e->scope.order.ticker );
+        off = tk_capenv_put_u64( out, off, (uint64_t)e->scope.order.notional_cents, 8UL );
         break;
     default:
         break;   /* no scope fields */

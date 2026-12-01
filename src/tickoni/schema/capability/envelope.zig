@@ -23,16 +23,16 @@ const str_max: usize = 255;
 pub const encoding_max: usize = tag.len + 1 + 6 * (1 + str_max) + 3 * 8 + 1 + 1 + 8;
 
 pub const ScopeKind = enum(u8) {
-    payment = c.TK_CAPENV_SCOPE_PAYMENT,
     model = c.TK_CAPENV_SCOPE_MODEL,
     policy = c.TK_CAPENV_SCOPE_POLICY,
+    order = c.TK_CAPENV_SCOPE_ORDER,
 };
 
 /// The domain scope of the event's kind.
 pub const Scope = union(ScopeKind) {
-    payment: struct { account_id: u32, currency: u8, amount_cents: i64 },
     model: struct { account_id: u64, model_id: []const u8 },
-    policy: struct { op: u8, currency: u8, limit_cents: i64 },
+    policy: struct { op: u8, currency: u8, max_order_notional_cents: i64, max_ticker_bps: u16, max_sector_bps: u16 },
+    order: struct { account_id: u32, currency: u8, side: u8, sector: u8, industry: u8, ticker: []const u8, notional_cents: i64 },
 };
 
 /// One request envelope. String fields are taken up to their first NUL and
@@ -50,10 +50,10 @@ pub const Envelope = struct {
     scope: Scope,
 };
 
-/// "payment.v<v>": tkpoly's payment policy at version `v`
-/// (tk_payment_policy_version).
-pub fn paymentPolicyVersion(buf: *[32]u8, v: u32) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}{d}", .{ c.TK_PAYMENT_POLICY_VERSION_PREFIX, v }) catch unreachable;
+/// "trading_order.v<v>": tkpoly's trading order policy at version `v`
+/// (tk_order_policy_version).
+pub fn orderPolicyVersion(buf: *[32]u8, v: u32) []const u8 {
+    return std.fmt.bufPrint(buf, "{s}{d}", .{ c.TK_ORDER_POLICY_VERSION_PREFIX, v }) catch unreachable;
 }
 
 fn field(s: []const u8) []const u8 {
@@ -99,11 +99,6 @@ pub fn encode(e: Envelope, buf: *[encoding_max]u8) []const u8 {
     w.str(e.budget_id);
     w.int(u8, @backingInt(@as(ScopeKind, e.scope)));
     switch (e.scope) {
-        .payment => |p| {
-            w.int(u32, p.account_id);
-            w.int(u8, p.currency);
-            w.int(i64, p.amount_cents);
-        },
         .model => |m| {
             w.int(u64, m.account_id);
             w.str(m.model_id);
@@ -111,7 +106,18 @@ pub fn encode(e: Envelope, buf: *[encoding_max]u8) []const u8 {
         .policy => |p| {
             w.int(u8, p.op);
             w.int(u8, p.currency);
-            w.int(i64, p.limit_cents);
+            w.int(i64, p.max_order_notional_cents);
+            w.int(u16, p.max_ticker_bps);
+            w.int(u16, p.max_sector_bps);
+        },
+        .order => |o| {
+            w.int(u32, o.account_id);
+            w.int(u8, o.currency);
+            w.int(u8, o.side);
+            w.int(u8, o.sector);
+            w.int(u8, o.industry);
+            w.str(o.ticker);
+            w.int(i64, o.notional_cents);
         },
     }
     return buf[0..w.len];
@@ -139,17 +145,21 @@ extern fn tkpoly_envelope_id(ev: *const c.TkEvent, environment: u8, policy_versi
 
 const usd: u8 = c.TK_CURRENCY_USD;
 
-fn paymentEnvelope() Envelope {
+const side_buy: u8 = c.TK_ORDER_SIDE_BUY;
+const sector_it: u8 = c.TK_GICS_SECTOR_INFORMATION_TECHNOLOGY;
+const industry_semis: u8 = c.TK_GICS_INDUSTRY_SEMICONDUCTORS_AND_SEMICONDUCTOR_EQUIPMENT;
+
+fn orderEnvelope() Envelope {
     return .{
-        .capability = "payment_retry.propose",
+        .capability = "trading_order.propose",
         .actor_id = 7,
-        .actor_role = "payment_exception_investigator",
-        .workflow = "payment_exception",
+        .actor_role = "trading_ops_reviewer",
+        .workflow = "trading_control",
         .case_id = 0x1122334455667788,
         .run_id = 0,
         .environment = .development,
-        .policy_version = "payment.v3",
-        .scope = .{ .payment = .{ .account_id = 42, .currency = usd, .amount_cents = 123_456 } },
+        .policy_version = "trading_order.v3",
+        .scope = .{ .order = .{ .account_id = 42, .currency = usd, .side = side_buy, .sector = sector_it, .industry = industry_semis, .ticker = "NVDA", .notional_cents = 123_456 } },
     };
 }
 
@@ -177,8 +187,8 @@ fn policyEnvelope() Envelope {
         .case_id = 0,
         .run_id = 0,
         .environment = .production,
-        .policy_version = "payment.v0",
-        .scope = .{ .policy = .{ .op = c.TK_POLICY_OP_CREATE, .currency = usd, .limit_cents = 100_000 } },
+        .policy_version = "trading_order.v0",
+        .scope = .{ .policy = .{ .op = c.TK_POLICY_OP_CREATE, .currency = usd, .max_order_notional_cents = 100_000, .max_ticker_bps = 500, .max_sector_bps = 2_000 } },
     };
 }
 
@@ -187,17 +197,18 @@ test "known-answer vectors, one per scope kind" {
     // Firedancer's SipHash-1-3 test vectors), not by this code: a change here
     // is a change to every committed envelope id, so it needs a new encoding
     // version, not a new constant.
-    try t.expectEqual(@as(u64, 0x6a5c244817374792), id(paymentEnvelope()));
-    try t.expectEqual(@as(u64, 0xf528796f4f469fae), id(modelEnvelope()));
-    try t.expectEqual(@as(u64, 0xfa1b870975f0800a), id(policyEnvelope()));
+    // Encoding version 2 under audit key k1 = 4 (audit schema version 4).
+    try t.expectEqual(@as(u64, 0x5ef54ca6dc2081fa), id(orderEnvelope()));
+    try t.expectEqual(@as(u64, 0x0dfb1af0621365df), id(modelEnvelope()));
+    try t.expectEqual(@as(u64, 0x11dd20c560ee9b07), id(policyEnvelope()));
     var buf: [encoding_max]u8 = undefined;
-    try t.expectEqual(@as(usize, 132), encode(paymentEnvelope(), &buf).len);
+    try t.expectEqual(@as(usize, 134), encode(orderEnvelope(), &buf).len);
     try t.expectEqual(@as(usize, 149), encode(modelEnvelope(), &buf).len);
-    try t.expectEqual(@as(usize, 107), encode(policyEnvelope(), &buf).len);
+    try t.expectEqual(@as(usize, 117), encode(policyEnvelope(), &buf).len);
 }
 
 test "the same scope gives the same id" {
-    try t.expectEqual(id(paymentEnvelope()), id(paymentEnvelope()));
+    try t.expectEqual(id(orderEnvelope()), id(orderEnvelope()));
     // A string is read up to its first NUL, as C reads a fixed-width field.
     var padded = modelEnvelope();
     padded.actor_role = "trading_ops_reviewer\x00\x00junk";
@@ -240,16 +251,28 @@ test "every field changes the id" {
     e.scope.model.model_id = "fixture.other";
     try t.expect(id(e) != base);
 
-    const pay = id(paymentEnvelope());
-    var p = paymentEnvelope();
-    p.scope.payment.account_id += 1;
-    try t.expect(id(p) != pay);
-    p = paymentEnvelope();
-    p.scope.payment.currency = c.TK_CURRENCY_EUR;
-    try t.expect(id(p) != pay);
-    p = paymentEnvelope();
-    p.scope.payment.amount_cents += 1;
-    try t.expect(id(p) != pay);
+    const ord = id(orderEnvelope());
+    var p = orderEnvelope();
+    p.scope.order.account_id += 1;
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.currency = c.TK_CURRENCY_EUR;
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.side = c.TK_ORDER_SIDE_SELL;
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.sector = c.TK_GICS_SECTOR_MULTI_SECTOR;
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.industry = c.TK_GICS_INDUSTRY_SOFTWARE;
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.ticker = "AMD";
+    try t.expect(id(p) != ord);
+    p = orderEnvelope();
+    p.scope.order.notional_cents += 1;
+    try t.expect(id(p) != ord);
 
     const pol = id(policyEnvelope());
     var q = policyEnvelope();
@@ -259,7 +282,13 @@ test "every field changes the id" {
     q.scope.policy.currency = c.TK_CURRENCY_EUR;
     try t.expect(id(q) != pol);
     q = policyEnvelope();
-    q.scope.policy.limit_cents += 1;
+    q.scope.policy.max_order_notional_cents += 1;
+    try t.expect(id(q) != pol);
+    q = policyEnvelope();
+    q.scope.policy.max_ticker_bps += 1;
+    try t.expect(id(q) != pol);
+    q = policyEnvelope();
+    q.scope.policy.max_sector_bps += 1;
     try t.expect(id(q) != pol);
 }
 
@@ -274,10 +303,10 @@ test "a string boundary cannot be moved between fields" {
     try t.expect(id(a) != id(b));
 }
 
-test "payment policy version string" {
+test "trading order policy version string" {
     var buf: [32]u8 = undefined;
-    try t.expectEqualStrings("payment.v0", paymentPolicyVersion(&buf, 0));
-    try t.expectEqualStrings("payment.v4294967295", paymentPolicyVersion(&buf, std.math.maxInt(u32)));
+    try t.expectEqualStrings("trading_order.v0", orderPolicyVersion(&buf, 0));
+    try t.expectEqualStrings("trading_order.v4294967295", orderPolicyVersion(&buf, std.math.maxInt(u32)));
 }
 
 // ─── Parity with the C implementation (tk_capability_envelope.h) ───
@@ -297,35 +326,41 @@ fn setText(dst: []u8, s: []const u8) void {
     @memcpy(dst[0..s.len], s);
 }
 
-test "parity: a payment's id is the C id, for every role and workflow" {
+fn orderEvent() c.TkEvent {
+    var ev = eventBase(c.TK_EVENT_KIND_ORDER_INTENT);
+    ev.actor_id = 7;
+    ev.actor_role = ActorRole.trading_ops_reviewer.code();
+    ev.workflow = Workflow.trading_control.code();
+    const o = &ev.body.order_intent;
+    o.account_id = 42;
+    o.currency = usd;
+    o.side = side_buy;
+    o.sector = sector_it;
+    o.industry = industry_semis;
+    o.notional_cents = 123_456;
+    @memcpy(o.ticker[0..4], "NVDA");
+    return ev;
+}
+
+test "parity: an order intent's id is the C id, for every role and workflow" {
     for (std.enums.values(ActorRole)) |role| {
         for (std.enums.values(Workflow)) |wf| {
-            var ev = eventBase(c.TK_EVENT_KIND_PAYMENT);
-            ev.actor_id = 7;
+            var ev = orderEvent();
             ev.actor_role = role.code();
             ev.workflow = wf.code();
-            ev.body.payment.account_id = 42;
-            ev.body.payment.currency = usd;
-            ev.body.payment.amount_cents = 123_456;
             var pv: [32]u8 = undefined;
-            var e = paymentEnvelope();
+            var e = orderEnvelope();
             e.actor_role = @tagName(role);
             e.workflow = @tagName(wf);
-            e.policy_version = paymentPolicyVersion(&pv, 3);
+            e.policy_version = orderPolicyVersion(&pv, 3);
             try t.expectEqual(id(e), tkpoly_envelope_id(&ev, Environment.development.code(), 3));
         }
     }
 }
 
-test "parity: the payment known-answer vector through C" {
-    var ev = eventBase(c.TK_EVENT_KIND_PAYMENT);
-    ev.actor_id = 7;
-    ev.actor_role = ActorRole.payment_exception_investigator.code();
-    ev.workflow = Workflow.payment_exception.code();
-    ev.body.payment.account_id = 42;
-    ev.body.payment.currency = usd;
-    ev.body.payment.amount_cents = 123_456;
-    try t.expectEqual(@as(u64, 0x6a5c244817374792), tkpoly_envelope_id(&ev, Environment.development.code(), 3));
+test "parity: the order known-answer vector through C" {
+    const ev = orderEvent();
+    try t.expectEqual(@as(u64, 0x5ef54ca6dc2081fa), tkpoly_envelope_id(&ev, Environment.development.code(), 3));
 }
 
 test "parity: a policy update's id is the C id" {
@@ -336,8 +371,10 @@ test "parity: a policy update's id is the C id" {
     ev.workflow = Workflow.policy_administration.code();
     ev.body.policy_update.op = c.TK_POLICY_OP_CREATE;
     ev.body.policy_update.currency = usd;
-    ev.body.policy_update.limit_cents = 100_000;
-    try t.expectEqual(@as(u64, 0xfa1b870975f0800a), tkpoly_envelope_id(&ev, Environment.production.code(), 0));
+    ev.body.policy_update.max_order_notional_cents = 100_000;
+    ev.body.policy_update.max_ticker_bps = 500;
+    ev.body.policy_update.max_sector_bps = 2_000;
+    try t.expectEqual(@as(u64, 0x11dd20c560ee9b07), tkpoly_envelope_id(&ev, Environment.production.code(), 0));
     for (std.enums.values(Environment)) |env| {
         var e = policyEnvelope();
         e.environment = env;
@@ -382,9 +419,7 @@ test "parity: a kind tkpoly does not decide has no envelope" {
 }
 
 test "parity: the excluded event fields do not move the C id" {
-    var ev = eventBase(c.TK_EVENT_KIND_PAYMENT);
-    ev.actor_role = ActorRole.policy_admin.code();
-    ev.workflow = Workflow.payment_exception.code();
+    const ev = orderEvent();
     const base = tkpoly_envelope_id(&ev, Environment.development.code(), 1);
     var other = ev;
     other.idempotency_key = 5;
@@ -394,7 +429,11 @@ test "parity: the excluded event fields do not move the C id" {
     other.global_ordinal = 4;
     other.decision = c.POLICY_DENY;
     other.duplicate = 1;
-    other.body.payment.malformed = 1;
-    other.body.payment.policy_version = 12; // tkpoly's stamp; the version is passed in
+    other.body.order_intent.malformed = 1;
+    other.body.order_intent.policy_version = 12; // tkpoly's stamp; the version is passed in
+    other.body.order_intent.failed_scope = c.TK_ORDER_SCOPE_TICKER_CONCENTRATION;
+    other.body.order_intent.account_value_cents = 5;
+    other.body.order_intent.ticker_exposure_cents = 6;
+    other.body.order_intent.sector_exposure_cents = 7;
     try t.expectEqual(base, tkpoly_envelope_id(&other, Environment.development.code(), 1));
 }

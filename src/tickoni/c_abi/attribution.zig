@@ -34,8 +34,8 @@ pub const Workflow = enum(u8) {
     }
 };
 
-/// The capability a payment asks for.
-pub const payment_capability: []const u8 = c.TK_CAPABILITY_PAYMENT_RETRY_PROPOSE;
+/// The capability an order intent asks for.
+pub const order_capability: []const u8 = c.TK_CAPABILITY_TRADING_ORDER_PROPOSE;
 /// The capability a policy update asks for.
 pub const policy_capability: []const u8 = c.TK_CAPABILITY_POLICY_MODIFY;
 
@@ -50,6 +50,6 @@ test "every role and workflow has a nonzero code below the C count, so a zeroed 
 }
 
 test "the capability names an event kind fixes" {
-    try std.testing.expectEqualStrings("payment_retry.propose", payment_capability);
+    try std.testing.expectEqualStrings("trading_order.propose", order_capability);
     try std.testing.expectEqualStrings("policy.modify", policy_capability);
 }

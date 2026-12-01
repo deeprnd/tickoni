@@ -5,11 +5,11 @@
 /// and fixture/replay code cannot drift on these identifiers by retyping them.
 pub const investment_actor_role = "trading_ops_reviewer";
 pub const investment_workflow = "trading_control";
-pub const investment_capability = "trading_order.propose";
+pub const investment_capability = order_capability;
 
-/// The capabilities a payment and a policy update ask for (the event kind
-/// fixes them; values from shim/tk_event_wire.h).
-pub const payment_capability = @import("c_abi").attribution.payment_capability;
+/// The capabilities an order intent and a policy update ask for (the event
+/// kind fixes them; values from shim/tk_event_wire.h).
+pub const order_capability = @import("c_abi").attribution.order_capability;
 pub const policy_capability = @import("c_abi").attribution.policy_capability;
 
 /// The request capability envelope and its id (Zig mirror of
