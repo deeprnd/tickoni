@@ -56,8 +56,8 @@ pub const Channel = struct {
 };
 
 test "WorkspaceName parse and slice round-trip" {
-    const w = try WorkspaceName.parse("tkpay0");
-    try std.testing.expectEqualStrings("tkpay0", w.slice());
+    const w = try WorkspaceName.parse("wkinvest");
+    try std.testing.expectEqualStrings("wkinvest", w.slice());
     try std.testing.expect(!w.isEmpty());
 }
 

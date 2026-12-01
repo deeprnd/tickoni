@@ -51,12 +51,14 @@ pub const tkgate: tile.TileId = .{ .bytes = "tkgate".* };
 pub const metric: tile.TileId = .{ .bytes = "metric".* };
 /// Diagnostics tile — runtime diagnostics and health checks.
 pub const tkdiag: tile.TileId = .{ .bytes = "tkdiag".* };
+/// Portfolio tile — holds the portfolio and answers tkpoly's exposure queries.
+pub const tkport: tile.TileId = .{ .bytes = "tkport".* };
 
 /// All known tile IDs, ordered by Firedancer tile index.
-pub const all: [17]tile.TileId = .{
+pub const all: [18]tile.TileId = .{
     tkings, tknorm, tkdedu, tkpoly, tkaudt, tkrepl, tkcase, tkdisp,
     tkagnt, tkmodl, tktool, tkadpt, tkexec, tkbrok, tkgate, metric,
-    tkdiag,
+    tkdiag, tkport,
 };
 
 /// Which end of the committed-audit watermark a tile holds.
