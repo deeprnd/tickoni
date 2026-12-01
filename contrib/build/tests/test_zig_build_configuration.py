@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -95,6 +96,36 @@ def test_linux_x86_shim_flags_match_firedancer_machine_profiles():
 
     assert '"-DFD_HAS_X86=1"' not in fallback_section
     assert '"-DFD_HAS_AVX=1"' not in fallback_section
+
+
+@pytest.mark.skipif(shutil.which("zig") is None, reason="requires zig")
+@pytest.mark.skipif(not (REPO_ROOT / ".git").exists(), reason="requires git")
+def test_release_identity_is_read_from_git_on_every_configure(tmp_path):
+    # zig caches the configure phase keyed on build scripts and arguments only.
+    # The release identity comes from git, so a cached configure would stamp
+    # binaries with the commit of an earlier configure (ReleaseMismatch between
+    # a test binary and the supervisor it spawns). The second run must still
+    # ask git.
+    zig_version = subprocess.run(
+        ["zig", "version"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    argv = [
+        "zig",
+        "build",
+        "--cache-dir",
+        str(tmp_path / "cache"),
+        f"-Dzig-version={zig_version}",
+        "-l",
+        "--verbose",
+    ]
+    env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(tmp_path / "cache"))
+
+    for _ in range(2):
+        result = subprocess.run(
+            argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "rev-parse HEAD" in result.stderr
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires a native Windows path")

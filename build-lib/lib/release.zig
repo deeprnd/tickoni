@@ -219,7 +219,15 @@ fn trimmed(s: []const u8) []const u8 {
 /// What git reports for the build root, or null when the source has no git
 /// repository. A repository git cannot read is a build failure: the identity
 /// cannot be verified.
+///
+/// It poisons zig's configure cache. That cache keys only on the build
+/// scripts and arguments, so git state (HEAD, tags, a dirty tree) is invisible
+/// to it: without this, a build after a commit reuses the identity of its last
+/// configure. Each argument set (`-Dtest=true` or not) then carries a different
+/// stale commit, and a test binary refuses the supervisor it spawns
+/// (`ReleaseMismatch`).
 pub fn fromGit(b: *std.Build) ?Git {
+    b.graph.poisonCache();
     const root = b.root.toString(b.allocator) catch @panic("OOM");
     const dot_git = b.root.joinString(b.allocator, ".git") catch @panic("OOM");
     var threaded = std.Io.Threaded.init_single_threaded;
