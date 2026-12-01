@@ -175,7 +175,7 @@ fn id(comptime s: []const u8) rt.tile.TileId {
 // Registry.
 // ---------------------------------------------------------------------------
 
-/// Supported Phase 0 tiles. A configured topology may contain a subset in
+/// Supported runtime tiles. A configured topology may contain a subset in
 /// any order; launch and validation look up entries by tile identity.
 pub const entries = [_]TileEntry{
     .{

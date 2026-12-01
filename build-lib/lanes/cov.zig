@@ -1,7 +1,7 @@
 /// Coverage test lane strategy — spec-driven, using canonical Shared/Tm types.
 ///
-/// CovShared/CovTm (Phase 0) have been replaced by the canonical
-/// `modules.Shared` and `test_modules.TestModules` types (Phase 5).
+/// CovShared/CovTm from the initial extraction have been replaced by the
+/// canonical `modules.Shared` and `test_modules.TestModules` types.
 const std = @import("std");
 const lane = @import("../lane.zig");
 const shims = @import("../lib/shims.zig");

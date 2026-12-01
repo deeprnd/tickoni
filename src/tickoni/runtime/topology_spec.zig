@@ -226,7 +226,7 @@ test "TopologySpec carries the run identity across the file round trip, and refu
     try std.testing.expectError(error.TopologySpecMalformed, TopologySpec.readFromFile(std.testing.io, tmp.dir, "no_env.spec"));
 }
 
-test "TopologySpec round-trips through a file for the linear Phase 0 chain" {
+test "TopologySpec round-trips through a file for the linear payment chain" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 

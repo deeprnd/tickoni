@@ -12,20 +12,20 @@ const TileEntry = reg.TileEntry;
 const CounterField = reg.CounterField;
 const tiles = @import("tiles");
 
-/// Number of leading registry entries that form the Phase 0 payment pipeline
+/// Number of leading registry entries that form the payment pipeline
 /// plus observers; tkmodl and tkagnt follow them. The positional topology
 /// helpers below build from only these.
-const phase0_tile_cnt = 8;
+const payment_runtime_tile_cnt = 8;
 
-test "registry has the 8 Phase 0 tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders and tkgate" {
+test "registry has the 8 payment runtime tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders and tkgate" {
     try std.testing.expectEqual(@as(usize, 15), entries.len);
-    try std.testing.expect(entries[phase0_tile_cnt + 6].id.eql(tile_ids.tkgate));
-    try std.testing.expect(entries[phase0_tile_cnt].id.eql(tile_ids.tkmodl));
-    try std.testing.expect(entries[phase0_tile_cnt + 1].id.eql(tile_ids.tkagnt));
-    try std.testing.expect(entries[phase0_tile_cnt + 2].id.eql(tile_ids.tkdisp));
-    try std.testing.expect(entries[phase0_tile_cnt + 3].id.eql(tile_ids.tkcase));
-    try std.testing.expect(entries[phase0_tile_cnt + 4].id.eql(tile_ids.tktool));
-    try std.testing.expect(entries[phase0_tile_cnt + 5].id.eql(tile_ids.tkadpt));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 6].id.eql(tile_ids.tkgate));
+    try std.testing.expect(entries[payment_runtime_tile_cnt].id.eql(tile_ids.tkmodl));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 1].id.eql(tile_ids.tkagnt));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 2].id.eql(tile_ids.tkdisp));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 3].id.eql(tile_ids.tkcase));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 4].id.eql(tile_ids.tktool));
+    try std.testing.expect(entries[payment_runtime_tile_cnt + 5].id.eql(tile_ids.tkadpt));
 }
 
 test "findById finds every registered tile" {
@@ -109,7 +109,7 @@ test "counter schema matches known field meanings" {
     try std.testing.expectEqual(CounterField.invalid, tkrnorm.counters[1].field);
 }
 
-test "expected link cardinality matches the linear Phase 0 chain" {
+test "expected link cardinality matches the linear payment chain" {
     const tkings = findById(tile_ids.tkings).?;
     try std.testing.expectEqual(@as(u8, 1), tkings.in_cnt);
     try std.testing.expectEqual(@as(u8, 1), tkings.out_cnt);
@@ -125,7 +125,7 @@ test "expected link cardinality matches the linear Phase 0 chain" {
 
 fn descriptorsFromRegistry() [8]rt.tile.TileDescriptor {
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
     return descriptors;
 }
 
@@ -137,7 +137,7 @@ fn ingestInput() rt.link.Channel {
     return .{ .src_idx = rt.link.external_src, .dst_idx = 0, .depth = 64, .mtu = 512, .workspace_name = test_wksp };
 }
 
-/// Channels matching the real linear Phase 0 chain: (external)->tkings(0)
+/// Channels matching the real linear payment chain: (external)->tkings(0)
 /// ->tknorm(1)->tkdedu(2)->tkpoly(3)->tkaudt(4); tkrepl/metric/tkdiag(5,6,7)
 /// have none.
 fn channelsFromRegistry() [7]rt.link.Channel {
@@ -676,7 +676,7 @@ test "validate rejects topology with empty tile name" { // Overwrite tile 0 with
 
 test "validate topology rejects duplicate CPU exclusive placement" { // Two tiles with the same exclusive CPU id should fail topo.validate().
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 0 } };
     }
     // Give all tiles the same exclusive CPU — topology.validate() will reject.
@@ -686,7 +686,7 @@ test "validate topology rejects duplicate CPU exclusive placement" { // Two tile
 
 test "validate topology rejects shared placement without explicit shared mode" {
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 0 } };
     }
     // Two tiles with exclusive=0 should conflict.
@@ -789,7 +789,7 @@ test "T10.15 validate topology rejects CPU id at upper u16 boundary" { // A tile
     // This test verifies that topology.validate() passes through to the
     // runtime validate() which rejects out-of-range ids.
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             // Give tkings an extreme CPU id that exceeds the CpuSet capacity.
             // cpu_placement.validateStatic() doesn't check range (that's the
@@ -815,7 +815,7 @@ test "T10.15 cpu_placement.validate rejects extreme CPU id as malformed" { // Th
         break :blk a;
     }; // CPU 0-1023 available
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 65535 } };
         } else {
@@ -841,7 +841,7 @@ test "T10.15 validate rejects a channel with an empty workspace name" {
 // (no CPU pinning, no conflict), while exclusive on the same CPU fails.
 test "T10.15 validate accepts floating placement mode" {
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .floating };
     }
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channelsFromRegistry() };
@@ -852,7 +852,7 @@ test "T10.15 validate accepts floating placement mode" {
 // colliding on the same CPU must be rejected by topology.validate().
 test "T10.15 validate rejects exclusive and shared colliding on same CPU" {
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 2 } };
         } else {
@@ -872,7 +872,7 @@ test "T10.15 cpu_placement.validate rejects CPU id not in available set" { // Si
     @memset(&cpus, 0);
     cpus[0] = 1; // only CPU 0
     var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    for (entries[0..payment_runtime_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             // Pin tkings to CPU 1, which is not in the available set.
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 1 } };

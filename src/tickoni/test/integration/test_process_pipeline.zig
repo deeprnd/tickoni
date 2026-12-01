@@ -111,7 +111,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     // 30 allowed + 1 denied + 1 duplicate = 32 audited. See the equivalent
     // thread-mode assertions in
     // src/app/tickoni/supervisor.zig's "Supervisor starts and stops
-    // Phase 0 pipeline without crashes" test for the shared expectation
+    // payment pipeline without crashes" test for the shared expectation
     // shape (there event_count=16; here 32 to also exercise the deny
     // case at offset 7).
     try std.testing.expectEqual(@as(u64, 32 + policy_events), metrics.produced);

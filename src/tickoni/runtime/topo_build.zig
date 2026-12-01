@@ -63,7 +63,7 @@ const topo_alloc_align: std.mem.Alignment = .fromByteUnits(128);
 const cpu_idx_floating: usize = std.math.maxInt(usize);
 
 /// mcache/dcache/fseq object ids for one channel — fseq is a per-(tile,
-/// in-link) object in fd_topob's model, not per-link, but Phase 0's
+/// in-link) object in fd_topob's model, not per-link, but the payment topology's
 /// linear chain has exactly one consumer per channel, so this is still a
 /// clean 1:1 mapping from Topology.channels' index.
 pub const LinkObjIds = struct {
@@ -464,7 +464,7 @@ fn testIdentity() run_identity.RunIdentity {
     return run_identity.RunIdentity.init("0.0.0-test", "0123456789abcdef0123456789abcdef01234567", @import("manifest.zig").testing) catch unreachable;
 }
 
-test "build produces a topology for the linear Phase 0 chain" {
+test "build produces a topology for the linear payment chain" {
     const tiles = [_]tile_mod.TileDescriptor{
         testTile(0, tile_ids.tkings.slice()),
         testTile(1, tile_ids.tknorm.slice()),
