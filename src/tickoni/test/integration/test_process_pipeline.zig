@@ -34,7 +34,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -49,7 +49,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
-        // Duplicate injection is opt-in (ProcessPipelineConfig.duplicate
+        // Duplicate injection is opt-in (ProcessConfig.duplicate
         // defaults to null), so the duplicates == 1 expectation below has to
         // request it explicitly: offset 3 reuses offset 1's idempotency_key
         // and account_id, which gives them the same stableEventHash.
@@ -101,7 +101,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     }
 
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     // Matches src/tickoni/tiles/payment_pipeline/runtime.zig's
     // syntheticPayment for event_count=32 with the default policy limit and
@@ -139,7 +139,7 @@ test "process_pipeline_integration: stopProcess prefers clean exit over transien
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -183,7 +183,7 @@ test "process_pipeline_integration: stopProcess prefers clean exit over transien
     }
 
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);

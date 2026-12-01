@@ -149,7 +149,7 @@ pub const Harness = struct {
     /// the feed's events only.
     pub fn startWithPreamble(self: *Harness, allocator: std.mem.Allocator, sup: *Supervisor, preamble: []const TkEvent, feed: Feed, event_count: u64) !void {
         std.debug.assert(self.thread == null);
-        const state = sup.process_state orelse return error.NoProcessState;
+        const wksp = sup.mainWorkspace() orelse return error.NoProcessState;
         const handles = sup.linkHandles(try ingestInputChannel(sup.topo)) orelse return error.NoProcessState;
         const scratch_len: usize = switch (feed) {
             .agent_requests => |s| s.shape.prompt_bytes,
@@ -168,7 +168,7 @@ pub const Harness = struct {
             .scratch = try allocator.alloc(u8, scratch_len),
         };
         errdefer allocator.free(self.scratch);
-        self.producer = try rt.link.Producer.join(state.wksp, handles);
+        self.producer = try rt.link.Producer.join(wksp, handles);
         errdefer self.producer.leave();
         self.thread = try std.Thread.spawn(.{}, run, .{self});
     }
@@ -226,7 +226,7 @@ pub fn ingestInputChannel(topo: rt.topology.Topology) !usize {
 }
 
 /// Test-only payment injection options, the producer's side of the old
-/// `ProcessPipelineConfig.duplicate` / `.inject_malformed`.
+/// `ProcessConfig.duplicate` / `.inject_malformed`.
 pub const PaymentOptions = struct {
     duplicate: ?tiles.DuplicateConfig = null,
     inject_malformed: bool = false,
@@ -247,11 +247,11 @@ pub fn hasPolicyTile(topo: rt.topology.Topology) bool {
 /// event where the topology has tkpoly and `opts` asks for one (which adds one
 /// to the run's event count: the supervisor gates on `config.event_count + 1`).
 /// Call `feed.finish()` before `sup.stopProcess`.
-pub fn startPaymentRun(sup: *Supervisor, feed: *Harness, config: supervisor_mod.ProcessPipelineConfig, opts: PaymentOptions) !void {
+pub fn startPaymentRun(sup: *Supervisor, feed: *Harness, config: supervisor_mod.ProcessConfig, opts: PaymentOptions) !void {
     const create = opts.policy_limit_cents != null and hasPolicyTile(sup.topo);
     var run = config;
     if (create and config.event_count != 0) run.event_count += 1;
-    try sup.startPaymentPipelineProcess(std.testing.io, run);
+    try sup.startProcess(std.testing.io, run);
     if (config.event_count == 0) return;
     const limit = opts.policy_limit_cents orelse default_policy_limit_cents;
     const policy = [_]TkEvent{policyUpdateEvent(.{ .op = tkpoly.op_create, .limit_cents = limit }, 0)};

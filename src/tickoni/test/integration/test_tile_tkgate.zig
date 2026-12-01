@@ -49,14 +49,14 @@ const Run = struct {
         self.sup = try Supervisor.initForTest(std.testing.allocator, topologies.minimalWithApiProcess());
         errdefer self.sup.deinit();
         self.feed = .{};
-        try self.sup.startPaymentPipelineProcess(std.testing.io, .{
+        try self.sup.startProcess(std.testing.io, .{
             .run_dir = run_dir,
             .event_count = events.len,
             .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
             .workspace_name = util.nextWorkspaceName(&self.workspace_buf),
             .metric_port = util.nextMetricPort(),
         });
-        errdefer self.sup.stopProcess(std.testing.io) catch |err|
+        errdefer self.sup.stopProcess() catch |err|
             std.log.err("tkgate: stopProcess errdefer failed: {any}", .{err});
         if (events.len != 0) try self.feed.start(std.testing.allocator, &self.sup, .{ .events = events }, 0);
     }
@@ -76,7 +76,7 @@ const Run = struct {
 
     fn stop(self: *Run) void {
         self.feed.finish();
-        self.sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        self.sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     }
 
     fn deinit(self: *Run) void {

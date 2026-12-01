@@ -28,7 +28,7 @@ const Supervisor = supervisor_mod.Supervisor;
 fn startIdlePipeline(sup: *Supervisor, run_dir: []const u8) !void {
     var workspace_buf: [16]u8 = undefined;
     // Idle (event_count 0): no events, so no producer on tkings's input.
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
@@ -53,7 +53,7 @@ test "stem_heartbeat: every stem tile reaches CNC RUN and advances its heartbeat
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -77,7 +77,7 @@ test "stem_heartbeat: a frozen tkdiag is classified stale and no other stem tile
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -115,7 +115,7 @@ test "stem_heartbeat: an idle stem tile sleeps instead of spinning on a core" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -165,7 +165,7 @@ test "stem_heartbeat: a sleeping idle stem tile keeps its heartbeat for the whol
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -190,7 +190,7 @@ test "stem_heartbeat: every stem tile of the pipeline is classified stale when f
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);

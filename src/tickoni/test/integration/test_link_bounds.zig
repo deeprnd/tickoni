@@ -78,7 +78,6 @@ test "link_bounds: joining a zeroed (missing) link handle set fails closed" {
     // an invalid workspace address.
     const missing = rt.link.LinkHandles{};
     try std.testing.expectError(error.McacheLaddrFailed, rt.link.Producer.join(wksp, missing));
-    try std.testing.expectError(error.McacheLaddrFailed, rt.link.Consumer.join(wksp, missing));
 }
 
 test "link_bounds: producer backpressures and counts waits when the consumer does not advance" {

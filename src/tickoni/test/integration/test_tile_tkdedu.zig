@@ -97,7 +97,7 @@ test "tkdedu_integration: stem tile processes all events" {
     }
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
     }
@@ -117,7 +117,7 @@ test "tkdedu_integration: pipeline completes without crashes or hangs" {
     const topo = topologies.minimalWithDeduProcess();
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("defer teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("defer teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -166,7 +166,7 @@ test "tkdedu_integration: pipeline completes without crashes or hangs" {
 
     // Task 12 assertion 3: clean shutdown — all tiles reach .stopped.
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
     }
@@ -186,7 +186,7 @@ test "tkdedu_integration: CNC HALT stops tile cleanly" {
     const topo = topologies.minimalWithDeduProcess();
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("defer teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("defer teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -215,7 +215,7 @@ test "tkdedu_integration: CNC HALT stops tile cleanly" {
 
     // Signal stop — verifies SHOULD_SHUTDOWN / CNC HALT path.
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("CNC HALT stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("CNC HALT stop: {any}", .{err});
     for (sup.monitor()) |h| {
         try std.testing.expect(h.state != .crashed);
     }
@@ -246,7 +246,7 @@ test "tkdedu_integration: sequential runs on same workspace" {
     while (i < runs) : (i += 1) {
         var sup = try Supervisor.initForTest(std.testing.allocator, topologies.minimalWithDeduProcess());
         defer {
-            sup.stopProcess(std.testing.io) catch |err| std.log.err("defer teardown stop: {any}", .{err});
+            sup.stopProcess() catch |err| std.log.err("defer teardown stop: {any}", .{err});
             sup.deinit();
         }
 
@@ -284,7 +284,7 @@ test "tkdedu_integration: sequential runs on same workspace" {
         }
 
         feed.finish();
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         for (sup.monitor()) |h| {
             try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         }
@@ -312,7 +312,7 @@ test "tkdedu_integration: the final event is published (event_count = 1)" {
     const topo = topologies.minimalWithDeduProcess();
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("defer teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("defer teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -383,7 +383,7 @@ test "tkdedu_integration: self-exits on event-count exhaustion" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("defer teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("defer teardown stop: {any}", .{err});
         sup.deinit();
     }
 

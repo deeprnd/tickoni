@@ -94,7 +94,7 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     try std.testing.expect(metrics.metric_boot_timestamp >= 1_000_000_000_000_000_000);
     try std.testing.expect(metrics.metric_snapshots > 0);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);

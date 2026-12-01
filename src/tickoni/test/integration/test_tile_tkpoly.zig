@@ -10,7 +10,7 @@ const topologies = @import("topologies");
 const util = @import("util");
 
 const Supervisor = supervisor_mod.Supervisor;
-const ProcessPipelineConfig = supervisor_mod.ProcessPipelineConfig;
+const ProcessConfig = supervisor_mod.ProcessConfig;
 
 /// One run: the supervisor's configuration plus the producer's test-only
 /// payment injection. The harness feeds tkings (its only source); no tile is
@@ -25,7 +25,7 @@ const RunConfig = struct {
     duplicate: ?@import("tiles").DuplicateConfig = null,
     inject_malformed: bool = false,
 
-    fn process(self: RunConfig) ProcessPipelineConfig {
+    fn process(self: RunConfig) ProcessConfig {
         return .{
             .run_dir = self.run_dir,
             .event_count = self.event_count,
@@ -173,7 +173,7 @@ test "tkpoly_integration: equality at the signed limit allows" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -202,7 +202,7 @@ test "tkpoly_integration: signed amount above limit denies" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -234,7 +234,7 @@ test "tkpoly_integration: malformed decision has precedence and keeps tknorm att
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -268,7 +268,7 @@ test "tkpoly_integration: duplicate has precedence over an amount denial" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -303,7 +303,7 @@ test "tkpoly_integration: combined branch evidence preserves sequence and chain"
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -349,7 +349,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly after fina
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -368,10 +368,10 @@ test "tkpoly_integration: positive event count naturally stops tkpoly after fina
     try std.testing.expectEqual(rt.tile.TileState.stopped, sup.monitor()[policyTileIndex(&sup)].state);
 }
 
-// P4.2 — Load the signed policy limit for the policy child.
+// P4.2 — The policy create event reaches the policy child.
 // N=4, limit=1001: offsets 0/1 (amount 1000/1001) allowed, offsets 2/3 (amount
-// 1002/1003) denied.  Proves the payment_pipeline.config handoff reaches a
-// real child process and that the signed limit setter is applied.
+// 1002/1003) denied.  Proves the harness's policy create event reaches a real
+// child process and that tkpoly applies the limit it carries.
 test "tkpoly_integration: non-default limit in child allows 1000/1001 denies 1002/1003" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
@@ -384,7 +384,7 @@ test "tkpoly_integration: non-default limit in child allows 1000/1001 denies 100
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -443,7 +443,7 @@ test "tkpoly_integration: configuration does not leak between runs" {
 
     // Full teardown: stop, deinit, clean up
     feed.finish();
-    sup1.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    sup1.stopProcess() catch |err| @panic(@errorName(err));
     sup1.deinit();
 
     // --- Run 2: limit=999, N=4 → 0 allowed / 4 denied ---
@@ -477,7 +477,7 @@ test "tkpoly_integration: configuration does not leak between runs" {
     try assertNoCrash(&sup2);
 
     feed2.finish();
-    sup2.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    sup2.stopProcess() catch |err| @panic(@errorName(err));
     sup2.deinit();
 }
 
@@ -500,7 +500,7 @@ test "tkpoly_integration: malformed-only self-exit" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -543,7 +543,7 @@ test "tkpoly_integration: duplicate-final self-exit" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -595,7 +595,7 @@ test "tkpoly_integration: bounded credit turnover N=128" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -626,7 +626,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly at N=1" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -669,7 +669,7 @@ test "tkpoly_integration: administrative HALT with zero event count" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -694,7 +694,7 @@ test "tkpoly_integration: administrative HALT with zero event count" {
 
     // Send CNC HALT — verifies SHOULD_SHUTDOWN honors HALT.
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    sup.stopProcess() catch |err| @panic(@errorName(err));
 
     // Policy must reach .stopped cleanly (not crashed).
     const final_state = sup.monitor()[policyTileIndex(&sup)].state;
@@ -729,7 +729,7 @@ test "tkpoly_integration: final counters survive child reaping" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -797,7 +797,7 @@ test "tkpoly_integration: final counters survive reaping — single allow" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -842,7 +842,7 @@ test "tkpoly_integration: final counters survive reaping — single deny" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -902,7 +902,7 @@ fn runAndCaptureChain(run_dir: []const u8, config: RunConfig) ![chain_len]ChainE
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1032,7 +1032,7 @@ fn expectNoPolicy(metrics: Supervisor.ProcessMetricSnapshot) !void {
 
 fn startEvents(sup: *Supervisor, feed: *Harness, run_dir: []const u8, events: []const TkEvent) !void {
     var workspace_buf: [16]u8 = undefined;
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = events.len,
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
@@ -1071,7 +1071,7 @@ test "tkpoly_policy: with no policy every payment is denied" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1106,7 +1106,7 @@ test "tkpoly_policy: create sets the limit the next payments are held to" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1124,7 +1124,7 @@ test "tkpoly_policy: create sets the limit the next payments are held to" {
     try std.testing.expectEqual(@as(u64, 1), metrics.policy_version);
     try assertNoCrash(&sup);
     try expectPolicyRecord(&sup, 0, c_abi.tkaudit.POLICY_ALLOW, 1, "policy_update.create", "");
-    try expectPolicyRecord(&sup, 3, c_abi.tkaudit.POLICY_DENY, 0, "", "");
+    try expectPolicyRecord(&sup, 3, c_abi.tkaudit.POLICY_DENY, 1, "", "");
 }
 
 test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-all" {
@@ -1143,7 +1143,7 @@ test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1182,7 +1182,7 @@ test "tkpoly_policy: only the policy_admin role may change the policy" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1216,7 +1216,7 @@ test "tkpoly_policy: create needs no policy, update and delete need one" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1247,7 +1247,7 @@ test "tkpoly_policy: a repeated policy update is dropped as a duplicate and appl
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1280,7 +1280,7 @@ test "tkpoly_policy: a malformed policy update is dropped by tknorm and changes 
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1317,7 +1317,7 @@ test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -1358,7 +1358,7 @@ test "tkpoly_policy: each currency is held to its own limit (SEC-23)" {
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};

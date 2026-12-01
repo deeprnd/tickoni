@@ -34,7 +34,10 @@ fn connectWithTimeout(
     while (attempt < 100) : (attempt += 1) {
         if (std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp })) |stream| {
             return stream;
-        } else |_| {}
+        } else |_| {
+            // A refused connect means the mock server is not listening yet;
+            // retry until the bound, then the test fails on ConnectionTimeout.
+        }
         util.process.sleepNanos(50 * std.time.ns_per_ms);
     }
     return error.ConnectionTimeout;

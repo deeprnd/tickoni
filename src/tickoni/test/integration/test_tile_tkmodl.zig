@@ -139,7 +139,7 @@ fn pipelineConfig(
     event_count: u64,
     configs: []const model_instances.InstanceConfig,
     prompts: []const []const u8,
-) supervisor_mod.ProcessPipelineConfig {
+) supervisor_mod.ProcessConfig {
     return .{
         .run_dir = run_dir,
         .event_count = event_count,
@@ -163,7 +163,7 @@ const Run = struct {
     fn deinit(self: *Run) void {
         // The harness writes into the shared workspace: stop it first.
         self.harness.finish();
-        self.sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        self.sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         self.sup.deinit();
         self.fx.deinit();
         self.tmp.cleanup();
@@ -183,7 +183,7 @@ fn startRun(run: *Run, fx: Fixtures, event_count: u64, source: mrs.ModelRequestS
     run.sup = try Supervisor.initForTest(std.testing.allocator, topologies.agentProcess(1));
     errdefer run.sup.deinit();
     var ws_buf: [16]u8 = undefined;
-    try run.sup.startPaymentPipelineProcess(
+    try run.sup.startProcess(
         std.testing.io,
         pipelineConfig(run_dir, &ws_buf, event_count, (&run.fx.config)[0..1], run.fx.prompts),
     );
@@ -432,7 +432,7 @@ test "tkmodl_tile: an administrative HALT with zero event count stops every tile
     try std.testing.expectEqual(@as(u64, 0), c_abi.tkmodl.ctxProcessed(model));
 
     run.harness.finish();
-    run.sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    run.sup.stopProcess() catch |err| @panic(@errorName(err));
     // stopProcess detaches the workspace, so scratch is not read past this
     // point; the committed count was asserted above, before the HALT.
     for (run.sup.monitor()) |h| try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -452,7 +452,7 @@ test "tkmodl_tile: an instance with no configuration refuses the run before any 
     var ws_buf: [16]u8 = undefined;
     try std.testing.expectError(
         error.ModelConfigMissing,
-        sup.startPaymentPipelineProcess(
+        sup.startProcess(
             std.testing.io,
             pipelineConfig(run_dir, &ws_buf, 4, &.{}, &.{}),
         ),

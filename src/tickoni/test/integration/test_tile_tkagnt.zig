@@ -123,7 +123,7 @@ const AgentRun = struct {
     fn deinit(self: *AgentRun) void {
         // The harness writes into the shared workspace: stop it first.
         self.harness.finish();
-        self.sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        self.sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         self.sup.deinit();
         self.built.deinit();
         self.tmp.cleanup();
@@ -163,7 +163,7 @@ fn startAgentRunSeeded(
     run.sup = try Supervisor.initForTest(std.testing.allocator, topologies.agentProcess(n));
     var ws_buf: [16]u8 = undefined;
     const workspace_name = util.nextWorkspaceName(&ws_buf);
-    try run.sup.startPaymentPipelineProcess(std.testing.io, .{
+    try run.sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -230,7 +230,7 @@ fn startWorkflowRunStale(
     run.metric_port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
     const workspace_name = util.nextWorkspaceName(&ws_buf);
-    try run.sup.startPaymentPipelineProcess(std.testing.io, .{
+    try run.sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = event_count,
         .heartbeat_stale_after_ns = stale_after_ns,
@@ -1003,7 +1003,7 @@ test "tkagnt_tile: an administrative HALT with nothing in flight stops every til
     try std.testing.expectEqual(@as(u64, 0), c_abi.tkagnt.admitted(agent));
 
     run.harness.finish();
-    run.sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    run.sup.stopProcess() catch |err| @panic(@errorName(err));
     for (run.sup.monitor()) |h| try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
 }
 

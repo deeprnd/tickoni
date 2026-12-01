@@ -154,7 +154,7 @@ test "tkaudt_integration: Audit record allocation and counting stub" {
     }
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
     }
@@ -180,7 +180,7 @@ test "tkaudt_integration: Hash chain verification" {
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer sup.deinit();
     var stopped = false;
-    defer if (!stopped) sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     const event_count: u64 = DEFAULT_EVENT_COUNT;
     const metric_port = util.nextMetricPort();
@@ -250,7 +250,7 @@ test "tkaudt_integration: Hash chain verification" {
 
     // 4. The stem tile remains running until the supervisor sends HALT.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     stopped = true;
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -279,7 +279,7 @@ test "tkaudt_integration: the final event is committed (event_count = 1)" {
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer sup.deinit();
     var stopped = false;
-    defer if (!stopped) sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     const event_count: u64 = 1;
     const metric_port = util.nextMetricPort();
@@ -319,7 +319,7 @@ test "tkaudt_integration: the final event is committed (event_count = 1)" {
     }
 
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     stopped = true;
 }
 
@@ -341,7 +341,7 @@ test "tkaudt_integration: committed record count matches the audited counter" {
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer sup.deinit();
     var stopped = false;
-    defer if (!stopped) sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     const event_count: u64 = DEFAULT_EVENT_COUNT;
     const metric_port = util.nextMetricPort();
@@ -374,6 +374,95 @@ test "tkaudt_integration: committed record count matches the audited counter" {
     try std.testing.expectEqual(@as(usize, @intCast(metrics.audited)), record_count);
 
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
+    stopped = true;
+}
+
+// ===========================================================================
+// Test: a payment record names the policy it was decided under (MNT-02)
+// ===========================================================================
+
+/// The host platform tkaudt writes into every record's `platform_tier`:
+/// `<os>-<arch>`, lower case.
+fn hostPlatform() []const u8 {
+    const os = switch (builtin.target.os.tag) {
+        .linux => "linux",
+        .macos => "macos",
+        .windows => "windows",
+        else => "unknown",
+    };
+    const arch = switch (builtin.target.cpu.arch) {
+        .x86_64 => "x86_64",
+        .aarch64 => "arm64",
+        else => "unknown",
+    };
+    return os ++ "-" ++ arch;
+}
+
+fn expectRecordPolicy(scratch: ?*anyopaque, idx: usize, version: u32, policy_version: []const u8) !void {
+    try std.testing.expectEqual(version, c_abi.tkaudit.recordRuleId(scratch, idx));
+    var ev: c_abi.tkaudit.CAuditEvent = undefined;
+    c_abi.tkaudit.recordCopy(scratch, idx, &ev);
+    try std.testing.expectEqualStrings(policy_version, std.mem.sliceTo(&ev.header.policy_version, 0));
+    try std.testing.expectEqualStrings(hostPlatform(), std.mem.sliceTo(&ev.header.platform_tier, 0));
+    try std.testing.expectEqualStrings("", std.mem.sliceTo(&ev.header.isolation_tier, 0));
+}
+
+test "tkaudt_integration: a payment record names the payment policy version it was decided under, and the host platform" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    const policy = ingest.policyUpdateEvent;
+    const key = ingest.policy_key_base;
+    const events = [_]ingest.TkEvent{
+        ingest.paymentEvent(.{ .event_count = 1_000 }, 0), // no policy yet: version 0
+        policy(.{ .op = c_abi.tkpoly.op_create, .limit_cents = 100_000, .idempotency_key = key }, 1_000),
+        ingest.paymentEvent(.{ .event_count = 1_000 }, 1), // version 1
+        policy(.{ .op = c_abi.tkpoly.op_update, .limit_cents = 200_000, .idempotency_key = key + 1 }, 1_001),
+        ingest.paymentEvent(.{ .event_count = 1_000 }, 2), // version 2
+    };
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    defer sup.deinit();
+    var stopped = false;
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+
+    var ws_buf: [16]u8 = undefined;
+    try sup.startProcess(std.testing.io, .{
+        .run_dir = run_dir,
+        .event_count = events.len,
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .metric_port = util.nextMetricPort(),
+    });
+    var feed: Harness = .{};
+    defer feed.finish();
+    try feed.start(std.testing.allocator, &sup, .{ .events = &events }, 0);
+
+    var poll: u32 = 0;
+    while (poll < MAX_POLL) : (poll += 1) {
+        if (sup.snapshotProcessMetrics().audited >= events.len) break;
+        util.process.sleepNanos(POLL_INTERVAL);
+    }
+    const metrics = sup.snapshotProcessMetrics();
+    try std.testing.expectEqual(@as(u64, events.len), metrics.audited);
+    try std.testing.expectEqual(@as(u64, 2), metrics.policy_version);
+    for (sup.monitor()) |h| try std.testing.expect(h.state != .crashed);
+
+    const scratch = try auditScratch(&sup);
+    try std.testing.expectEqual(@as(usize, events.len), try auditRecordCount(&sup));
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, 0));
+    try expectRecordPolicy(scratch, 0, 0, "payment.v0");
+    try expectRecordPolicy(scratch, 1, 1, "payment.v1"); // the create
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 2));
+    try expectRecordPolicy(scratch, 2, 1, "payment.v1");
+    try expectRecordPolicy(scratch, 3, 2, "payment.v2"); // the update
+    try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 4));
+    try expectRecordPolicy(scratch, 4, 2, "payment.v2");
+
+    feed.finish();
+    try sup.stopProcess();
     stopped = true;
 }

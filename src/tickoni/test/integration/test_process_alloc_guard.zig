@@ -2,10 +2,9 @@
 /// test runs its tiles under the guard (src/app/tickoni/alloc_guard.zig);
 /// a passing suite only means something if the guard actually fires. Here
 /// one tile commits a single post-init violation of each kind right after
-/// the guard arms, and must die by SIGABRT while the rest of the run is
-/// unaffected. Linux (glibc) test builds only, where the guard is linked.
+/// the guard arms, and must die by abort() while the rest of the run is
+/// unaffected. Runs on every OS: the guard is linked into every test build.
 const std = @import("std");
-const builtin = @import("builtin");
 const rt = @import("runtime");
 const tile_ids = rt.tile_ids;
 const supervisor_mod = @import("supervisor");
@@ -22,7 +21,7 @@ const SelfTest = rt.launch_spec.AllocGuardSelfTest;
 const policy_events: u64 = 1;
 
 /// tkrepl is off the payment spine, so the run completes without it.
-const victim_idx: u32 = 5;
+const victim: rt.tile.TileIdentity = .{ .name = tile_ids.tkrepl };
 
 fn expectGuardKillsTile(mode: SelfTest) !void {
     var tmp = util.tmpDir();
@@ -32,9 +31,9 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     const run_dir = path_buf[0..len];
 
     const topo = topologies.paymentPipelineProcess();
-    try std.testing.expectEqualStrings(tile_ids.tkrepl.slice(), topo.tiles[victim_idx].name.slice());
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
+    const victim_idx = sup.positionOf(victim).?;
 
     const port = util.nextMetricPort();
     const event_count: u64 = 8;
@@ -45,8 +44,7 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
         .event_count = event_count,
-        .alloc_guard_self_test_tile_idx = victim_idx,
-        .alloc_guard_self_test = mode,
+        .faults = &.{.{ .tile = victim, .alloc_guard_self_test = mode }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -63,15 +61,14 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     const metrics = sup.snapshotProcessMetrics();
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
-    const victim = sup.monitor()[victim_idx];
-    try std.testing.expectEqual(rt.tile.TileState.crashed, victim.state);
-    try std.testing.expectEqual(rt.tile.CrashReason.signal, victim.crashed_because);
-    try std.testing.expectEqual(
-        rt.tile.ProcessObservation{ .signaled = @backingInt(std.posix.SIG.ABRT) },
-        victim.observation.?,
-    );
+    const victim_handle = sup.monitor()[victim_idx];
+    try std.testing.expectEqual(rt.tile.TileState.crashed, victim_handle.state);
+    // The guard aborts the process; how an abort looks is the OS's
+    // (rt.tile.abort_observation).
+    try std.testing.expectEqual(rt.tile.abort_crash_reason, victim_handle.crashed_because);
+    try std.testing.expectEqual(rt.tile.abort_observation, victim_handle.observation.?);
     for (sup.monitor(), 0..) |h, i| {
         if (i == victim_idx) continue;
         try std.testing.expect(h.state != .crashed);
@@ -80,16 +77,13 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
 }
 
 test "alloc_guard: a post-init libc malloc aborts the tile" {
-    if (!(builtin.os.tag == .linux and builtin.abi.isGnu())) return error.SkipZigTest;
     try expectGuardKillsTile(.libc_malloc);
 }
 
 test "alloc_guard: a post-init mmap aborts the tile" {
-    if (!(builtin.os.tag == .linux and builtin.abi.isGnu())) return error.SkipZigTest;
     try expectGuardKillsTile(.mmap);
 }
 
 test "alloc_guard: a post-init Zig allocation aborts the tile" {
-    if (!(builtin.os.tag == .linux and builtin.abi.isGnu())) return error.SkipZigTest;
     try expectGuardKillsTile(.zig_allocator);
 }

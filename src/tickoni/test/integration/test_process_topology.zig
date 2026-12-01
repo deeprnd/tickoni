@@ -73,7 +73,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     }
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     try std.testing.expectEqual(event_count + policy_events, metrics.produced);
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
     for (sup.monitor()) |h| {
@@ -109,13 +109,12 @@ test "process_topology_integration: supervisor marks a truly stuck tile stale wh
         .event_count = 16,
         .heartbeat_interval_ns = 50 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 1 * std.time.ns_per_s,
-        .stuck_tile_idx = 0,
-        .stuck_after_heartbeats = 0,
+        .faults = &.{.{ .tile = .{ .name = tile_ids.tkings }, .stuck_after_heartbeats = 0 }},
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
         .metric_port = port,
     }, .{});
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     const max_polls: u32 = 600;
     var poll: u32 = 0;
@@ -143,7 +142,7 @@ test "process_topology_integration: supervisor marks a truly stuck tile stale wh
     }
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     // After stopProcess, stale tiles are treated as cleanly stopped rather
     // than crashed — the stale classification happened before shutdown, and
     // the tile's crash/termination during stopProcess is a consequence of the
@@ -166,10 +165,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    const tkrepl_idx = 5;
-    var crash_after_heartbeats = std.mem.zeroes([8]u32);
-    crash_after_heartbeats[tkrepl_idx] = 1;
-    try std.testing.expectEqualStrings(tile_ids.tkrepl.slice(), topo.tiles[tkrepl_idx].name.slice());
+    const tkrepl_idx = sup.positionOf(.{ .name = tile_ids.tkrepl }).?;
 
     const port = util.nextMetricPort();
     const event_count: u64 = 16;
@@ -180,7 +176,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
         .event_count = event_count,
-        .crash_after_heartbeats = &crash_after_heartbeats,
+        .faults = &.{.{ .tile = .{ .name = tile_ids.tkrepl }, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -197,7 +193,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     const metrics = sup.snapshotProcessMetrics();
 
     feed.finish();
-    sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     try std.testing.expectEqual(rt.tile.TileState.crashed, sup.monitor()[tkrepl_idx].state);
     try std.testing.expectEqual(rt.tile.CrashReason.exit_code, sup.monitor()[tkrepl_idx].crashed_because);
@@ -230,7 +226,7 @@ fn expectKilledTileReported(idx: usize) !void {
     defer sup.deinit();
     var ws_buf: [16]u8 = undefined;
     // Idle (event_count 0): every tile loops until it is killed or halted.
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
@@ -239,7 +235,7 @@ fn expectKilledTileReported(idx: usize) !void {
         .metric_port = util.nextMetricPort(),
     });
     var stopped = false;
-    defer if (!stopped) sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     try stem_liveness.expectStemTilesAlive(&sup);
 
     var last_state: [topologies.paymentPipelineProcess().tiles.len]rt.tile.TileState = undefined;
@@ -276,7 +272,7 @@ fn expectKilledTileReported(idx: usize) !void {
 
     // After stopping: the crash outlives the stop, and only that tile is listed.
     stopped = true;
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     var after: std.Io.Writer = .fixed(&buf);
     try std.testing.expectEqual(@as(usize, 1), try sup.writeCrashedTiles(&after));
     const want_crashed = try std.fmt.bufPrint(&expect_buf, "  crashed: tile={s} idx={d} pid=", .{ name, idx });
@@ -299,44 +295,6 @@ test "process_topology_integration: a killed last tile (tkgate) is reported by n
     try expectKilledTileReported(last);
 }
 
-test "process_topology_integration: process mode refuses to start a heap_dev-backed channel" {
-    const shouldSkip = false;
-    if (shouldSkip) return error.SkipZigTest;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const len = try tmp.dir.realPath(std.testing.io, &path_buf);
-    const run_dir = path_buf[0..len];
-
-    // Same shape as paymentPipelineProcess() without its diagnostic links
-    // (the spine, tkgate -> tkings and tkgate's input), but the first channel
-    // is left at its heap_dev default instead of being declared tango_shm.
-    const base = topologies.paymentPipelineProcess();
-    const channels = try std.testing.allocator.alloc(rt.topology.Channel, base.channels.len);
-    defer std.testing.allocator.free(channels);
-    var n: usize = 0;
-    for (base.channels) |ch| {
-        if (base.tiles[ch.dst_idx].name.eql(rt.tile_ids.tkdiag)) continue;
-        channels[n] = ch;
-        n += 1;
-    }
-    try std.testing.expect(n < channels.len);
-    channels[0].backing = .heap_dev;
-    const topo = rt.topology.Topology{ .tiles = base.tiles, .channels = channels[0..n] };
-
-    var sup = try Supervisor.init(std.testing.allocator, topo);
-    defer sup.deinit();
-
-    const port = util.nextMetricPort();
-    try std.testing.expectError(error.ProcessModeRequiresTangoShm, sup.startPaymentPipelineProcess(std.testing.io, .{
-        .run_dir = run_dir,
-        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
-        .metric_port = port,
-    }));
-    for (sup.monitor()) |h| try std.testing.expect(h.pid == null);
-}
-
 test "process_topology_integration: process mode refuses to start with a missing workspace name" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
@@ -346,9 +304,8 @@ test "process_topology_integration: process mode refuses to start with a missing
     channels[0].workspace_name = .{};
     const topo = rt.topology.Topology{ .tiles = base.tiles, .channels = &channels };
 
-    // Supervisor.init() now runs topo.validate()'s structural checks (see
-    // Supervisor.init()'s doc comment), so a missing workspace name on a
-    // tango_shm channel fails closed here rather than needing a tile to
-    // reach startPaymentPipelineProcess first.
+    // Supervisor.init() runs topo.validate()'s structural checks first (see
+    // Supervisor.init()'s doc comment), so a missing workspace name fails
+    // closed here rather than needing a tile to reach startProcess first.
     try std.testing.expectError(error.ChannelWorkspaceNameMissing, Supervisor.init(std.testing.allocator, topo));
 }

@@ -148,8 +148,7 @@ test "metric topology finalizes exact scratch requirements identically" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&parent_ws),
-        0,
-        0,
+        .{},
     );
     defer parent.deinit(std.testing.allocator);
 
@@ -160,13 +159,12 @@ test "metric topology finalizes exact scratch requirements identically" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&child_ws),
-        0,
-        0,
+        .{},
     );
     defer child.deinit(std.testing.allocator);
 
     var metric_name_buf: [8]u8 = undefined;
-    const required = c_abi.topob.tickoniTileScratchRequirements(util.toZ(&metric_name_buf, tile_ids.metric.slice()));
+    const required = try c_abi.topob.tickoniTileScratchRequirements(util.toZ(&metric_name_buf, tile_ids.metric.slice()), 0);
     try std.testing.expect(required.alignment > 1);
     try std.testing.expect(required.footprint > 1);
 
@@ -223,8 +221,7 @@ test "every scratch-owning tile object is laid out at its required alignment" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&wksp_name),
-        0,
-        0,
+        .{},
     );
     defer built.deinit(std.testing.allocator);
 
@@ -237,7 +234,7 @@ test "every scratch-owning tile object is laid out at its required alignment" {
     for (topologies.paymentPipelineProcess().tiles) |t| {
         var name_buf: [8]u8 = undefined;
         const name_z = util.toZ(&name_buf, t.name.slice());
-        const required = c_abi.topob.tickoniTileScratchRequirements(name_z);
+        const required = try c_abi.topob.tickoniTileScratchRequirements(name_z, 0);
         if (required.footprint <= 1) continue;
 
         try std.testing.expect(required.alignment > 1);
@@ -273,18 +270,15 @@ test "both scratch footprint accessors report one value per tile" {
 
     // tickoniTileScratchFootprint is a footprint-only view of
     // tickoniTileScratchRequirements, and the C side delegates rather than
-    // re-deriving. They used to compute the value independently, and for the
-    // metric tile — whose reservation is wrapped in fd_scratch_smem_footprint
-    // — the two expressions only coincide while the raw footprint happens to
-    // already be a multiple of 128. The topology is laid out from the
-    // requirements value alone, so a drift here is a silent mismatch between
-    // what a caller reads and what the workspace actually reserved.
+    // re-deriving. They used to compute the value independently, and a
+    // drift between them is a silent mismatch between what a caller reads
+    // and what the workspace actually reserved.
     for (topologies.paymentPipelineProcess().tiles) |t| {
         var name_buf: [8]u8 = undefined;
         const name_z = util.toZ(&name_buf, t.name.slice());
         try std.testing.expectEqual(
-            c_abi.topob.tickoniTileScratchRequirements(name_z).footprint,
-            c_abi.topob.tickoniTileScratchFootprint(name_z),
+            (try c_abi.topob.tickoniTileScratchRequirements(name_z, 0)).footprint,
+            c_abi.topob.tickoniTileScratchFootprint(name_z, 0),
         );
     }
 }
@@ -302,7 +296,7 @@ test "metric topology preserves descriptor identity, CNC ownership, CPU placemen
     };
     const topology = runtime.topology.Topology{ .tiles = &tiles, .channels = &channels };
     var ws_buf: [16]u8 = undefined;
-    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), 0, 0);
+    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), .{});
     defer built.deinit(std.testing.allocator);
 
     var name_buf: [8]u8 = undefined;
@@ -343,7 +337,7 @@ test "metric_tile_integration: topology with metric builds and starts" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -384,7 +378,7 @@ test "metric_tile_integration: topology with metric builds and starts" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +401,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -482,7 +476,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -501,7 +495,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -538,7 +532,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +552,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -602,7 +596,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -627,7 +621,7 @@ test "metric_tile_integration: workspace join completeness" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -679,7 +673,7 @@ test "metric_tile_integration: workspace join completeness" {
     // Verify the metric tile didn't crash.
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -698,7 +692,7 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -728,7 +722,7 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -775,7 +769,7 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     const topo = topologies.paymentPipelineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -870,7 +864,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
 
         var sup = try Supervisor.init(std.testing.allocator, topo);
         defer {
-            sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+            sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
             sup.deinit();
         }
 
@@ -991,7 +985,7 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
 
     var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
     const port = util.nextMetricPort();
@@ -1047,7 +1041,7 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
 
     var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
     const port = util.nextMetricPort();
@@ -1076,7 +1070,7 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
 // without it (it used to be ignored, then caught only by a debug assert).
 // ---------------------------------------------------------------------------
 
-test "metric_tile_integration: a metric_in workspace that cannot be created fails the start closed" {
+test "metric_tile_integration: a workspace that cannot be created fails the start closed" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
@@ -1086,8 +1080,10 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    // Make the stale-workspace cleanup unable to remove metric_in and the
-    // exclusive create fail, as any create failure (EEXIST, EIO, ENOSPC) would.
+    // Make the stale-workspace cleanup unable to remove one of the topology's
+    // workspaces (metric_in) and its exclusive create fail, as any create
+    // failure (EEXIST, EIO, ENOSPC) would. The supervisor creates every
+    // workspace through one loop, so any of them failing fails the start.
     var held_name_buf: [runtime.topo_build.concrete_workspace_name_cap]u8 = undefined;
     const held_name = try runtime.topo_build.concreteWorkspaceName(&held_name_buf, std.mem.span(c_abi.wksp.wksp_name_metric_in));
     const run_dir_z = try std.testing.allocator.dupeSentinel(u8, run_dir, 0);
@@ -1102,7 +1098,7 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
     defer sup.deinit();
     var ws_buf: [16]u8 = undefined;
-    try std.testing.expectError(error.MetricInWkspCreateFailed, sup.startPaymentPipelineProcess(std.testing.io, .{
+    try std.testing.expectError(error.WkspCreateFailed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 1,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -1111,4 +1107,5 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     }));
     // Nothing was started.
     try std.testing.expect(sup.process_state == null);
+    for (sup.monitor()) |h| try std.testing.expect(h.pid == null);
 }

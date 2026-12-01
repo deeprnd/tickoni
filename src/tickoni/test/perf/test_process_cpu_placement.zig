@@ -43,7 +43,7 @@ fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u
 
     const start_ns = util.process.monotonicNanos();
     const port = util.nextMetricPort();
-    try sup.startPaymentPipelineProcess(io, topo, .{
+    try sup.startProcess(io, topo, .{
         .run_dir = run_dir,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -59,7 +59,7 @@ fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u
 
     const metrics = sup.snapshotProcessMetrics();
     const elapsed_ns = std.math.cast(u64, util.process.monotonicNanos() - start_ns) orelse return error.DurationOverflow;
-    sup.stopProcess(io) catch @panic("unresolved child");
+    sup.stopProcess() catch @panic("unresolved child");
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);

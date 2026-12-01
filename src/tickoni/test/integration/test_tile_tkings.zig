@@ -22,7 +22,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
 
     var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var workspace_buf: [16]u8 = undefined;
@@ -44,7 +44,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     try std.testing.expectEqual(rt.tile.TileState.running, sup.monitor()[ingest_idx].state);
     try std.testing.expectEqual(@as(u64, 0), sup.snapshotProcessMetrics().produced);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     try std.testing.expectEqual(rt.tile.TileState.stopped, sup.monitor()[ingest_idx].state);
 }
 
@@ -85,7 +85,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.minimalProcess());
     defer sup.deinit();
     var workspace_buf: [16]u8 = undefined;
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = events.len,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -96,7 +96,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     try feed.start(std.testing.allocator, &sup, .{ .events = &events }, 0);
     defer {
         feed.finish();
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     }
 
     const audit = try tileScratch(&sup, "tkaudt");

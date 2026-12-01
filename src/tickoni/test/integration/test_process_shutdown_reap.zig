@@ -27,7 +27,11 @@ const topologies = @import("topologies");
 const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
-const ProcessPipelineConfig = supervisor_mod.ProcessPipelineConfig;
+const ProcessConfig = supervisor_mod.ProcessConfig;
+
+/// The tiles these tests fault, named by identity, never by position.
+const tkrepl: rt.tile.TileIdentity = .{ .name = rt.tile_ids.tkrepl };
+const tkings: rt.tile.TileIdentity = .{ .name = rt.tile_ids.tkings };
 
 // ---------------------------------------------------------------------------
 // Helper: spawn a pipeline and wait for it to complete normally
@@ -37,7 +41,7 @@ fn spawnPipeline(
     sup: *Supervisor,
     feed: *Harness,
     io: std.Io,
-    config: ProcessPipelineConfig,
+    config: ProcessConfig,
 ) !void {
     _ = io;
     try ingest.startPaymentRun(sup, feed, config, .{});
@@ -60,9 +64,7 @@ test "shutdown_reap: non-zero exit before force-phase reap is preserved as crash
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    // Tile 5 (tkrepl) will self-exit(1) after exactly 1 heartbeat.
-    var crash_after: [8]u32 = std.mem.zeroes([8]u32);
-    crash_after[5] = 1;
+    // tkrepl will self-exit(1) after exactly 1 heartbeat.
 
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
@@ -71,14 +73,14 @@ test "shutdown_reap: non-zero exit before force-phase reap is preserved as crash
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 16,
-        .crash_after_heartbeats = &crash_after,
+        .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     });
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     // Let the tile crash and metrics advance past the crash point.
     // Must actively reap exited children so the supervisor can update the
@@ -95,27 +97,27 @@ test "shutdown_reap: non-zero exit before force-phase reap is preserved as crash
     try std.testing.expect(sup.hasCrashed());
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
     try std.testing.expectEqual(
         rt.tile.CrashReason.exit_code,
-        sup.monitor()[5].crashed_because,
+        sup.monitor()[sup.positionOf(tkrepl).?].crashed_because,
     );
 
     // Now call stopProcess: the crashed tile must NOT be overwritten
     // by the force-phase reap. Its state should remain .crashed.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
     try std.testing.expectEqual(
         rt.tile.CrashReason.exit_code,
-        sup.monitor()[5].crashed_because,
+        sup.monitor()[sup.positionOf(tkrepl).?].crashed_because,
     );
-    try std.testing.expectEqual(@as(u8, 1), sup.monitor()[5].exit_code);
+    try std.testing.expectEqual(@as(u8, 1), sup.monitor()[sup.positionOf(tkrepl).?].exit_code);
 
     // Siblings must not be corrupted by the crash.
     var sibling_crash_count: usize = 0;
@@ -175,7 +177,7 @@ test "shutdown_reap: child exits between running-check and kill → was_forced=f
     // Now call stopProcess: the force-phase will find all children already
     // reaped (or exiting) and classify them with was_forced=false.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     // All tiles should be .stopped (clean) since none were forced.
     for (sup.monitor()) |h| {
@@ -203,9 +205,7 @@ test "shutdown_reap: pre-existing crash survives stopProcess" {
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    // Tile 0 (tking) exits after 1 heartbeat — it crashes before stopProcess.
-    var crash_after: [8]u32 = std.mem.zeroes([8]u32);
-    crash_after[0] = 1;
+    // tkings exits after 1 heartbeat — it crashes before stopProcess.
 
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
@@ -214,14 +214,14 @@ test "shutdown_reap: pre-existing crash survives stopProcess" {
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 16,
-        .crash_after_heartbeats = &crash_after,
+        .faults = &.{.{ .tile = tkings, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     });
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     // Wait for crash detection. Must actively reap exited children so the
     // supervisor can update the handle state to .crashed.
@@ -236,22 +236,22 @@ test "shutdown_reap: pre-existing crash survives stopProcess" {
     try std.testing.expect(sup.hasCrashed());
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[0].state,
+        sup.monitor()[sup.positionOf(tkings).?].state,
     );
 
     // stopProcess: the pre-existing crashed handle must NOT be overwritten
     // by the force-phase reap or stale-recovery path.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
-    // Tile 0 must remain .crashed — not silently overwritten to .stopped.
+    // tkings must remain .crashed — not silently overwritten to .stopped.
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[0].state,
+        sup.monitor()[sup.positionOf(tkings).?].state,
     );
     try std.testing.expectEqual(
         rt.tile.CrashReason.exit_code,
-        sup.monitor()[0].crashed_because,
+        sup.monitor()[sup.positionOf(tkings).?].crashed_because,
     );
 }
 
@@ -303,7 +303,7 @@ test "shutdown_reap: externally reaped child classified as .unknown not .exited_
     // should be handled by the .detached arm, which leaves them as
     // unknown (no known exit reason).
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     // After stopProcess, tiles that were reaped before the force phase
     // should be .stopped (the supervisor's graceful path), but tiles that
@@ -337,7 +337,7 @@ test "shutdown_reap: final timeout reap classifies still-running child as .unkno
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    // Tile 0 freezes after its first heartbeat (stuck_tile_idx=0) — it will never
+    // tkings freezes after its first heartbeat (a stuck fault) — it will never
     // exit during the grace period, forcing the final timeout reap path.
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
@@ -348,33 +348,32 @@ test "shutdown_reap: final timeout reap classifies still-running child as .unkno
         .event_count = 16,
         .heartbeat_interval_ns = 50 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 2 * std.time.ns_per_s,
-        .stuck_tile_idx = 0,
-        .stuck_after_heartbeats = 0,
+        .faults = &.{.{ .tile = tkings, .stuck_after_heartbeats = 0 }},
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     });
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     // Wait for the stuck tile to be classified as stale.
     const max_polls: u32 = 600;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         sup.refreshProcessHealth();
-        if (sup.monitor()[0].state == rt.tile.TileState.stale) break;
+        if (sup.monitor()[sup.positionOf(tkings).?].state == rt.tile.TileState.stale) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
     try std.testing.expectEqual(
         rt.tile.TileState.stale,
-        sup.monitor()[0].state,
+        sup.monitor()[sup.positionOf(tkings).?].state,
     );
 
     // stopProcess: the stuck tile will be force-killed, then waitProcess
     // will eventually reap it. The final timeout reap should classify it
     // correctly (force_terminated if the kill succeeded, unknown if not).
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     // The stale tile should be .stopped (the stale-recovery path treats
     // pre-existing stale tiles as cleanly stopped).
@@ -404,11 +403,9 @@ test "shutdown_reap: HALT concurrent with tile failure retains crash evidence" {
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    // Tile 5 exits after 1 heartbeat — it crashes before stopProcess
+    // tkrepl exits after 1 heartbeat — it crashes before stopProcess
     // sends HALT. This tests the scenario where a tile failure races
     // with the shutdown sequence.
-    var crash_after: [8]u32 = std.mem.zeroes([8]u32);
-    crash_after[5] = 1;
 
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
@@ -417,14 +414,14 @@ test "shutdown_reap: HALT concurrent with tile failure retains crash evidence" {
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 16,
-        .crash_after_heartbeats = &crash_after,
+        .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     });
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     // Wait for crash detection. Must actively reap exited children so the
     // supervisor can update the handle state to .crashed.
@@ -440,29 +437,29 @@ test "shutdown_reap: HALT concurrent with tile failure retains crash evidence" {
     try std.testing.expect(sup.hasCrashed());
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
 
     // stopProcess: the crash must survive. The tile identity and raw
     // failure must be retained in diagnostics independently of the
     // derived state.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
     try std.testing.expectEqual(
         rt.tile.CrashReason.exit_code,
-        sup.monitor()[5].crashed_because,
+        sup.monitor()[sup.positionOf(tkrepl).?].crashed_because,
     );
-    try std.testing.expectEqual(@as(u8, 1), sup.monitor()[5].exit_code);
+    try std.testing.expectEqual(@as(u8, 1), sup.monitor()[sup.positionOf(tkrepl).?].exit_code);
 
     // Verify the tile PID is still tracked in diagnostics (not dropped).
     // The supervisor's updateHandleForOutcome guard (if self.handles[i].state == .crashed) return;
     // prevents overwriting a pre-existing crash.
-    const h = sup.monitor()[5];
+    const h = sup.monitor()[sup.positionOf(tkrepl).?];
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
         h.state,
@@ -486,10 +483,8 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
-    // Tile 5 exits after 1 heartbeat — it will crash during the grace
+    // tkrepl exits after 1 heartbeat — it will crash during the grace
     // period, before stopProcess sends HALT to any tile.
-    var crash_after: [8]u32 = std.mem.zeroes([8]u32);
-    crash_after[5] = 1;
 
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
@@ -498,14 +493,14 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 16,
-        .crash_after_heartbeats = &crash_after,
+        .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     });
-    errdefer sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
     // Wait for crash detection. Must actively reap exited children so the
     // supervisor can update the handle state to .crashed.
@@ -520,7 +515,7 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     try std.testing.expect(sup.hasCrashed());
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
 
     // stopProcess: reapExitedChildrenNoHang() will find the already-exited
@@ -528,14 +523,14 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     // (no kill was attempted). outcomeFromTerm(.exited(1), false) must
     // return .exited_code(1), which updateHandleForOutcome preserves.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     try std.testing.expectEqual(
         rt.tile.TileState.crashed,
-        sup.monitor()[5].state,
+        sup.monitor()[sup.positionOf(tkrepl).?].state,
     );
     try std.testing.expectEqual(
         rt.tile.CrashReason.exit_code,
-        sup.monitor()[5].crashed_because,
+        sup.monitor()[sup.positionOf(tkrepl).?].crashed_because,
     );
 }

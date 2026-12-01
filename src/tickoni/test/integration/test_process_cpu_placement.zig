@@ -3,7 +3,7 @@
 /// processes pinned to the same CPU — proving shared-core placement means
 /// shared CPU assignment, not a shared process or address space — and the
 /// pipeline still completes correctly. Runs through real
-/// startPaymentPipelineProcess/cpu.validate(), not a mock.
+/// startProcess/cpu.validate(), not a mock.
 const std = @import("std");
 const rt = @import("runtime");
 const tile_ids = rt.tile_ids;
@@ -87,7 +87,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
 
     const metrics = sup.snapshotProcessMetrics();
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     try std.testing.expectEqual(event_count + policy_events, metrics.produced);
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
@@ -128,7 +128,7 @@ test "process_cpu_placement_integration: a malformed (out-of-range) cpu id fails
     defer sup.deinit();
 
     const port = util.nextMetricPort();
-    try std.testing.expectError(error.CpuIdMalformed, sup.startPaymentPipelineProcess(std.testing.io, .{
+    try std.testing.expectError(error.CpuIdMalformed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = "bogus",
@@ -258,7 +258,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
         floating_seen_pids[i] = pid;
     }
     feed.finish();
-    floating_sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    floating_sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (floating_sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);
@@ -304,7 +304,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
         shared_seen_pids[i] = pid;
     }
     feed2.finish();
-    shared_sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    shared_sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (shared_sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);

@@ -71,7 +71,7 @@ test "tkdiag_integration: stem tkdiag keeps running until the supervisor halts i
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -91,7 +91,7 @@ test "tkdiag_integration: stem tkdiag keeps running until the supervisor halts i
 
     // CNC HALT is the only thing that stops it.
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     try std.testing.expectEqual(rt.tile.TileState.stopped, sup.monitor()[diag_idx].state);
     try assertNoCrash(&sup);
 }
@@ -131,7 +131,7 @@ test "tkdiag_integration: pipeline completes and tkdiag receives a diagnostic fr
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var feed: Harness = .{};
@@ -182,7 +182,7 @@ test "tkdiag_integration: a frozen tkdiag never stalls the event path, and catch
             std.log.err("tkdiag_integration: thawTile({s}) failed: {any}", .{
                 sup.topo.tiles[diag_idx].name.slice(), err,
             });
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var workspace_buf: [16]u8 = undefined;
@@ -230,7 +230,7 @@ const watch_polls: u32 = 2000;
 fn startIdle(sup: *Supervisor, run_dir: []const u8) !void {
     var workspace_buf: [16]u8 = undefined;
     // Idle (event_count 0): no events, so no producer on tkings's input.
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
@@ -272,7 +272,7 @@ test "tkdiag_integration: a killed tile is counted as crashed, and nothing else 
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdle(&sup, run_dir);
@@ -302,7 +302,7 @@ test "tkdiag_integration: replay_checked in tkrepl's CNC ends tkdiag; HALT is st
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdle(&sup, run_dir);
@@ -354,7 +354,7 @@ test "tkdiag_integration: a replay that did not match is still a finished replay
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdle(&sup, run_dir);
