@@ -492,12 +492,57 @@ test "a policy update's hash is its request: not what tkpoly stamps, not padding
     try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
 }
 
+fn agentTierUpdateFixture(tier: u8) TkEvent {
+    var ev = makeFixture();
+    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE;
+    ev.body = std.mem.zeroes(@TypeOf(ev.body));
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+    ev.workflow = audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION;
+    ev.body.agent_tier_update.tier = tier;
+    return ev;
+}
+
+test "tknorm validates an agent tier update's shape: a chat tier and zero padding" {
+    var tier: u8 = 0;
+    while (tier < audit_mod.TK_AGENT_TIER_COUNT) : (tier += 1) {
+        const ok = tier != audit_mod.TK_AGENT_TIER_EMBEDDING;
+        try std.testing.expectEqual(ok, eventValid(&agentTierUpdateFixture(tier)));
+    }
+    for ([_]u8{ audit_mod.TK_AGENT_TIER_COUNT, audit_mod.TK_AGENT_TIER_NONE }) |bad| {
+        try std.testing.expect(!eventValid(&agentTierUpdateFixture(bad)));
+    }
+    var padded = agentTierUpdateFixture(7);
+    padded.body.agent_tier_update._pad[6] = 1;
+    try std.testing.expect(!eventValid(&padded));
+    // The role is tkpoly's to judge: a non-admin update is still well formed.
+    var other_role = agentTierUpdateFixture(7);
+    other_role.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    try std.testing.expect(eventValid(&other_role));
+}
+
+test "an agent tier update's hash is its kind, idempotency key and tier" {
+    const base = agentTierUpdateFixture(7);
+    var stamped = base;
+    stamped.trace_id = trace_id.fromInt(9);
+    stamped.source_offset = 4;
+    stamped.case_id = 3;
+    try std.testing.expectEqual(eventHash(&base), eventHash(&stamped));
+    try std.testing.expect(eventHash(&base) != eventHash(&agentTierUpdateFixture(8)));
+    var key = base;
+    key.idempotency_key +%= 1;
+    try std.testing.expect(eventHash(&base) != eventHash(&key));
+    // Same bytes under another kind hash differently.
+    var as_order = base;
+    as_order.kind = audit_mod.TK_EVENT_KIND_ORDER_INTENT;
+    try std.testing.expect(eventHash(&base) != eventHash(&as_order));
+}
+
 test "no kind's hash covers the event-level actor id, role or workflow (D2)" {
     // A retried request from the same source still deduplicates.
     var agent = makeFixture();
     agent.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
     agent.body = std.mem.zeroes(@TypeOf(agent.body));
-    for ([_]TkEvent{ makeFixture(), policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1), agent }) |base| {
+    for ([_]TkEvent{ makeFixture(), policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1), agentTierUpdateFixture(7), agent }) |base| {
         var other = base;
         other.actor_id = 99;
         other.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;

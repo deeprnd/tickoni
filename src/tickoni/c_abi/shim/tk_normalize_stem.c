@@ -202,6 +202,15 @@ tknorm_event_hash( TkEvent const * ev ) {
         tknorm_fnv_u64( &h, (uint64_t)u->max_sector_bps, 2 );
         return h;
     }
+    if( ev->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE ) {
+        /* The request's one field; the padding is the producer's and must be
+           zero (tknorm_event_valid). */
+        uint8_t kind = ev->kind;
+        tknorm_fnv_bytes( &h, &kind, 1UL );
+        tknorm_fnv_u64( &h, ev->idempotency_key, 8 );
+        tknorm_fnv_u64( &h, (uint64_t)ev->body.agent_tier_update.tier, 1 );
+        return h;
+    }
     TkEventOrderIntent const * o = &ev->body.order_intent;
     uint8_t kind = ev->kind;
     tknorm_fnv_bytes( &h, &kind, 1UL );
@@ -254,6 +263,15 @@ tknorm_event_valid( TkEvent const * ev ) {
         if( u->op==TK_POLICY_OP_DELETE )
             return u->max_order_notional_cents==0 && u->max_ticker_bps==0U && u->max_sector_bps==0U;
         return 0;
+    }
+    if( ev->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE ) {
+        /* Shape only: a chat tier and zero padding, so equivalent requests hash
+           alike.  Whether the actor may change it is tkpoly's decision, and
+           whether an instance serves it is tkagnt's. */
+        TkEventAgentTierUpdate const * t = &ev->body.agent_tier_update;
+        if( !tk_agent_tier_is_chat( t->tier ) )                          return 0;
+        for( ulong i=0UL; i<sizeof(t->_pad); i++ ) if( t->_pad[i] )      return 0;
+        return 1;
     }
     return 0;
 }
