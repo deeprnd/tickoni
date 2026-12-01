@@ -20,10 +20,9 @@ extern fn tk_get_norm_run_scratch_align() ?*anyopaque;
 extern fn tk_get_norm_run_scratch_footprint() ?*anyopaque;
 extern fn tk_get_norm_run_privileged_init() ?*anyopaque;
 extern fn tk_get_norm_run_unprivileged_init() ?*anyopaque;
-extern fn tknorm_tile_scratch_footprint() usize;
+extern fn tknorm_tile_scratch_footprint(event_count: u64) usize;
 extern fn tknorm_tile_scratch_align() usize;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
-extern fn tknorm_set_event_count(event_count: usize) void;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub const TkEvent = @import("audit_mod").TkEvent;
 
@@ -82,13 +81,7 @@ pub fn getNormRunUnprivilegedInit() ?*anyopaque {
 
 /// Returns the scratch footprint (in bytes) for the tknorm tile.
 pub fn normScratchFootprint() usize {
-    return tknorm_tile_scratch_footprint();
-}
-
-/// Sets the event_count for the tknorm stem tile's shutdown gate.
-/// Called by topo_build.build() before any topology queries.
-pub fn setEventCount(event_count: u64) void {
-    tknorm_set_event_count(@intCast(event_count));
+    return tknorm_tile_scratch_footprint(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +119,7 @@ test "tknorm scratch align — describes the context block, not fd_stem's stack 
 test "tknorm scratch align — footprint is a whole number of alignment units" {
     try std.testing.expectEqual(
         @as(usize, 0),
-        tknorm_tile_scratch_footprint() % tknorm_tile_scratch_align(),
+        tknorm_tile_scratch_footprint(0) % tknorm_tile_scratch_align(),
     );
 }
 
@@ -136,14 +129,14 @@ test "tknorm tile identity — init callbacks are non-null" {
 }
 
 test "tknorm scratch footprint — returns deterministic value > 1" {
-    const footprint = tknorm_tile_scratch_footprint();
+    const footprint = tknorm_tile_scratch_footprint(0);
     try std.testing.expect(footprint > 1);
-    try std.testing.expectEqual(footprint, tknorm_tile_scratch_footprint());
+    try std.testing.expectEqual(footprint, tknorm_tile_scratch_footprint(0));
 }
 
 test "tknorm scratch footprint — topob wrapper matches direct call" {
-    const direct = tknorm_tile_scratch_footprint();
-    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tknorm");
+    const direct = tknorm_tile_scratch_footprint(0);
+    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tknorm", 0);
     try std.testing.expectEqual(direct, via_topob);
 }
 
@@ -210,7 +203,7 @@ test "FNV-1a payment hash matches expected value from fixture" {
     // Fields: idempotency_key=1 (u64), account_id=2 (u32), amount_cents=100
     // (i64->u64), currency code (u8, TK_CURRENCY_USD); seed 0
     // (AUDIT_INITIAL_HASH), little-endian.
-    // The same order as runtime.zig:stableEventHash.
+    // The same order as tiles/payment_pipeline/synthetic_payments.zig:stableEventHash.
     const fixture = makeFixture();
     var h: u64 = 0;
     fnv(&h, 1, 8);

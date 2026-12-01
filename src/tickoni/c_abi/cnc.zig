@@ -52,6 +52,11 @@ pub const Cnc = opaque {};
 // Extern declarations — require -lfd_tango at link time
 // ---------------------------------------------------------------------------
 
+/// Every tile's CNC app slot numbers (shim/tk_cnc_app.h, through
+/// translate-c): the C publisher, tile_registry.zig and any reader of another
+/// tile's CNC name a slot the same way.
+pub const app_slot = @import("audit_mod");
+
 extern fn tk_cnc_align() usize;
 extern fn tk_cnc_footprint(app_sz: usize) usize;
 extern fn tk_cnc_new(shmem: *anyopaque, app_sz: usize, cnc_type: u64, now: i64) ?*anyopaque;

@@ -47,10 +47,6 @@ typedef struct {
 
 #define TKINGS_CTX_ALIGN alignof(tkings_ctx_t)
 
-static uint64_t tkings_event_count_param;
-
-void tkings_set_event_count( uint64_t event_count ) { tkings_event_count_param = event_count; }
-
 /* The canonical framing of a whole-fragment TkEvent: the shared envelope
    checks (tk_event_framing.h) and a trace id.  A pure function of the staged
    copy. */
@@ -111,6 +107,10 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
             ev->body.policy_update.result          = (uint8_t)TK_POLICY_RESULT_NONE;
             ev->body.policy_update.applied_version = 0U;
         }
+        if( ev->kind==TK_EVENT_KIND_PAYMENT ) {
+            ev->body.payment.policy_version = 0U;
+            memset( ev->body.payment._pad1, 0, sizeof(ev->body.payment._pad1) );
+        }
 
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->produced++;
@@ -126,8 +126,8 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         end.body.run_end.next_ordinal = ctx->produced;
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, &end, sizeof(end) );
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->produced );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->invalid );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKINGS_PRODUCED, ctx->produced );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKINGS_INVALID, ctx->invalid );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
     if( !ctx->stage_gate_end )
         stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->produced + ctx->invalid, ctx->invalid, 0UL );
@@ -169,7 +169,7 @@ tkings_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     /* Its input link is tkings's only source. */
     if( FD_UNLIKELY( tile->in_cnt!=1UL ) )
         FD_LOG_ERR(( "tkings: exactly one input link, found %lu", tile->in_cnt ));
-    ctx->event_count = tkings_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
     for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
         fd_topo_tile_t const * producer = &topo->tiles[t];
         for( ulong o=0UL; o<producer->out_cnt; o++ )

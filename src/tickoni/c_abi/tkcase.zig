@@ -23,10 +23,8 @@ pub const State = enum(u8) {
 
 const run_desc = stem_run.RunDescriptor("case", TopoRunTile);
 
-extern fn tkcase_tile_scratch_footprint() usize;
+extern fn tkcase_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkcase_tile_scratch_align() usize;
-extern fn tkcase_set_event_count(event_count: usize) void;
-extern fn tkcase_set_rng_seed(seed: usize) void;
 extern fn tkcase_consumed(scratch: ?*anyopaque) usize;
 extern fn tkcase_forwarded(scratch: ?*anyopaque) usize;
 extern fn tkcase_case_audit_emitted(scratch: ?*anyopaque) usize;
@@ -34,7 +32,7 @@ extern fn tkcase_capsule_count(scratch: ?*anyopaque) usize;
 extern fn tkcase_capsule_hash(scratch: ?*anyopaque) usize;
 extern fn tkcase_scope_copy(scratch: ?*anyopaque, dst: *anyopaque, dst_sz: usize) void;
 extern fn tkcase_capsule_copy(scratch: ?*anyopaque, idx: usize, dst: *anyopaque, dst_sz: usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub fn getRunName() [*:0]const u8 {
     return run_desc.name();
@@ -44,26 +42,14 @@ pub fn getRunTile() ?*TopoRunTile {
     return run_desc.tile();
 }
 
-pub fn scratchFootprint() usize {
-    return tkcase_tile_scratch_footprint();
+/// The tile's scratch footprint in a run of `event_count` events: the capsule
+/// holds every event of the run (0 selects the default capsule).
+pub fn scratchFootprint(event_count: u64) usize {
+    return tkcase_tile_scratch_footprint(event_count);
 }
 
 pub fn scratchAlign() usize {
     return tkcase_tile_scratch_align();
-}
-
-/// The run's event count: the shutdown gate, the event that closes the case,
-/// and the capsule size. Part of the workspace layout: topo_build.build() sets
-/// it before any footprint query.
-pub fn setEventCount(event_count: u64) void {
-    tkcase_set_event_count(@intCast(event_count));
-}
-
-/// Seeds the case-id generator for this process; 0 (the default) seeds it
-/// from the tile's tick counter. Children set it from TopologySpec before the
-/// tile runs.
-pub fn setRngSeed(seed: u64) void {
-    tkcase_set_rng_seed(@intCast(seed));
 }
 
 /// Events tkcase has committed from its input.
@@ -117,24 +103,19 @@ test "tkcase identity — name is TILE_ID_TKCASE with non-null callbacks" {
 }
 
 test "tkcase scratch — the capsule holds every event of the run, aligned, topob parity" {
-    defer setEventCount(0);
     for ([_]u64{ 1, 6, 64 }) |n| {
-        setEventCount(n);
-        const footprint = scratchFootprint();
+        const footprint = scratchFootprint(n);
         try std.testing.expect(footprint >= n * @sizeOf(Event));
         try std.testing.expectEqual(@as(usize, 0), footprint % scratchAlign());
         try std.testing.expectEqual(@as(usize, 0), scratchAlign() % @alignOf(Event));
-        try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkcase"));
+        try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkcase", n));
     }
     // One more event is exactly one more capsule entry.
-    setEventCount(6);
-    const six = scratchFootprint();
-    setEventCount(7);
-    try std.testing.expect(scratchFootprint() >= six + @sizeOf(Event));
+    const six = scratchFootprint(6);
+    try std.testing.expect(scratchFootprint(7) >= six + @sizeOf(Event));
     // No event gate: the default capsule, still deterministic.
-    setEventCount(0);
-    try std.testing.expectEqual(scratchFootprint(), scratchFootprint());
-    try std.testing.expect(scratchFootprint() > 64 * @sizeOf(Event));
+    try std.testing.expectEqual(scratchFootprint(0), scratchFootprint(0));
+    try std.testing.expect(scratchFootprint(0) > 64 * @sizeOf(Event));
 }
 
 test "tkcase wire contract — scope and lifecycle record sizes" {

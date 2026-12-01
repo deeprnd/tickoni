@@ -16,9 +16,8 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("policy", TopoRunTile);
 
-extern fn tkpoly_tile_scratch_footprint() usize;
+extern fn tkpoly_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkpoly_tile_scratch_align() usize;
-extern fn tkpoly_set_event_count(event_count: u64) void;
 extern fn tkpoly_policy_helper(
     decision: u8,
     is_duplicate: c_int,
@@ -43,7 +42,7 @@ extern fn tkpoly_policy_update_helper(
     result: *u8,
 ) u8;
 extern fn tkpoly_upstream_verdict_preserved(decision: u8) c_int;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 // ---------------------------------------------------------------------------
 // Public Zig wrappers.
@@ -86,21 +85,13 @@ pub fn getPolicyRunUnprivilegedInit() ?*anyopaque {
 
 /// Returns the scratch footprint (in bytes) for the tkpoly tile.
 pub fn policyScratchFootprint() usize {
-    return tkpoly_tile_scratch_footprint();
+    return tkpoly_tile_scratch_footprint(0);
 }
 
 /// Returns the alignment (in bytes) of the tkpoly tile's scratch object —
 /// the block holding the context and the output message.
 pub fn policyScratchAlign() usize {
     return tkpoly_tile_scratch_align();
-}
-
-/// Sets the event count for this process.
-///
-/// This value gates the tile's shutdown when it processes N events.
-/// The supervisor and every child must pass the identical value.
-pub fn setEventCount(event_count: u64) void {
-    tkpoly_set_event_count(event_count);
 }
 
 /// Evaluates the preserved tkpoly outcome chain without mutating tile state.
@@ -234,7 +225,7 @@ test "tkpoly scratch align — footprint is a whole number of alignment units" {
     // alignment leaves the next object's offset depending on the slack.
     try std.testing.expectEqual(
         @as(usize, 0),
-        tkpoly_tile_scratch_footprint() % tkpoly_tile_scratch_align(),
+        tkpoly_tile_scratch_footprint(0) % tkpoly_tile_scratch_align(),
     );
 }
 
@@ -244,14 +235,14 @@ test "tkpoly tile identity — init callbacks are non-null" {
 }
 
 test "tkpoly scratch footprint — returns deterministic value > 1" {
-    const footprint = tkpoly_tile_scratch_footprint();
+    const footprint = tkpoly_tile_scratch_footprint(0);
     try std.testing.expect(footprint > 1);
-    try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint());
+    try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint(0));
 }
 
 test "tkpoly scratch footprint — topob wrapper matches direct call" {
-    const direct = tkpoly_tile_scratch_footprint();
-    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkpoly");
+    const direct = tkpoly_tile_scratch_footprint(0);
+    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkpoly", 0);
     try std.testing.expectEqual(direct, via_topob);
 }
 
@@ -260,9 +251,8 @@ test "tkpoly scratch footprint — fixed across behavior configuration" {
     const alignment = policyScratchAlign();
 
     for ([_]u64{ 0, 1, 32 }) |event_count| {
-        setEventCount(event_count);
-        try std.testing.expectEqual(footprint, policyScratchFootprint());
-        try std.testing.expectEqual(@as(usize, 0), policyScratchFootprint() % alignment);
+        try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint(event_count));
+        try std.testing.expectEqual(@as(usize, 0), tkpoly_tile_scratch_footprint(event_count) % alignment);
     }
 }
 

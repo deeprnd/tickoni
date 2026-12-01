@@ -272,15 +272,6 @@ tknorm_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return footprint;
 }
 
-/* ─── Event count setter (set by topo_build.build() before topology queries) ─── */
-
-static ulong tknorm_event_count_param = 0UL;
-
-void
-tknorm_set_event_count( ulong event_count ) {
-    tknorm_event_count_param = event_count;
-}
-
 /* ─── Callbacks ─── */
 
 static void
@@ -303,12 +294,10 @@ tknorm_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     ulong ctx_end = fd_ulong_align_up( (ulong)ctx + sizeof(tknorm_ctx_t), alignof(TkEvent) );
     ctx->output_msg = (TkEvent *)ctx_end;
 
-    /* Event count for shutdown gating.
-       Set by topo_build.build() via tknorm_set_event_count() —
-       same C-param pattern as tkdedu to avoid the env var anti-pattern:
-       getenv() in privileged_init reads each child's own environment,
-       which can differ from the supervisor's. */
-    ctx->event_count = tknorm_event_count_param;
+    /* Event count for shutdown gating, from the tile's own configuration
+       (tk_tile_configure, from TopologySpec), never the environment, which
+       can differ between the supervisor and a child. */
+    ctx->event_count = tile->tickoni.event_count;
 
     FD_LOG_NOTICE(( "tknorm: privileged init ctx=%p output=%p",
                     ctx, ctx->output_msg ));
@@ -444,9 +433,9 @@ tknorm_after_frag( tknorm_ctx_t *      ctx,
     stk_link_out_publish(&ctx->out[out_idx], stem, out_idx, TK_LINK_SIG_EVENT, ctx->output_msg, ctx->stage_sz);
 
     /* Publish the two registry-owned counters (tile_registry.zig maps
-       app[0]=normalized, app[1]=invalid for tknorm). */
-    stk_publish_counter(ctx->cnc, 0UL, ctx->normalized);
-    stk_publish_counter(ctx->cnc, 1UL, ctx->invalid);
+       tk_cnc_app.h names tknorm's slots). */
+    stk_publish_counter(ctx->cnc, TK_CNC_TKNORM_NORMALIZED, ctx->normalized);
+    stk_publish_counter(ctx->cnc, TK_CNC_TKNORM_INVALID, ctx->invalid);
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */

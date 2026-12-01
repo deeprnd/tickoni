@@ -12,7 +12,7 @@ extern fd_topo_run_tile_t TK_TOOL_RUN;
 extern fd_topo_run_tile_t TK_ADPT_RUN;
 
 extern ulong tkpass_tile_scratch_align( void );
-extern ulong tkpass_tile_scratch_footprint( void );
+extern ulong tkpass_tile_scratch_footprint( ulong event_count );
 
 /* Fragments consumed, from the tile's scratch base. */
 extern ulong tkpass_consumed( void * scratch );

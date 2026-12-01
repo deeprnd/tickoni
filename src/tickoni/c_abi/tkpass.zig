@@ -4,13 +4,13 @@
 /// see the tkagnt migration plan. tkcase has its own tile (tkcase.zig).
 const std = @import("std");
 
-extern fn tkpass_tile_scratch_footprint() usize;
+extern fn tkpass_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkpass_tile_scratch_align() usize;
 extern fn tkpass_consumed(scratch: ?*anyopaque) usize;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub fn scratchFootprint() usize {
-    return tkpass_tile_scratch_footprint();
+    return tkpass_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
@@ -27,6 +27,6 @@ test "the placeholder tiles share one aligned scratch layout, registered under e
     try std.testing.expect(footprint > 1);
     try std.testing.expectEqual(@as(usize, 0), footprint % scratchAlign());
     inline for (.{ "tktool", "tkadpt" }) |name| {
-        try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint(name));
+        try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint(name, 0));
     }
 }

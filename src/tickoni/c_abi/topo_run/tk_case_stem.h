@@ -18,17 +18,9 @@ extern fd_topo_run_tile_t const * tk_get_case_run_tile( void );
 /* Scratch layout of the tile object, without the fd_topo_run_tile_t
    definition.  Both call through TK_CASE_RUN, so the builder and the tile
    cannot disagree. */
-extern ulong tkcase_tile_scratch_footprint( void );
+extern ulong tkcase_tile_scratch_footprint( ulong event_count );
 extern ulong tkcase_tile_scratch_align( void );
 
-/* Sets the run's event count: the shutdown gate, the event that closes the
-   case, and the capsule size.  It participates in workspace layout, so call it
-   before any footprint query; topo_build.build() is the single call site. */
-extern void tkcase_set_event_count( ulong event_count );
-
-/* Seeds the case-id generator; 0 (the default) seeds it from the tile's tick
-   counter.  Read in privileged_init, so call it before the tile runs. */
-extern void tkcase_set_rng_seed( ulong seed );
 
 /* Read from the tile object's scratch base (any process). */
 extern ulong tkcase_consumed( void * scratch );             /* events committed */

@@ -106,13 +106,13 @@ typedef struct {
     uint64_t  logical_actor_id; /* 56 - logical actor (0 for pipeline) */
     uint8_t   policy_version[32]; /* 64 - policy version string */
     uint64_t  case_id;          /* 96 - CaseOps case (TkEvent.case_id); 0 until tkcase assigns one */
-    uint64_t  capability_envelope_id; /* 104 - capability envelope reference (simplified stub) */
+    uint64_t  capability_envelope_id; /* 104 - envelope hash of a model or agent request; 0 on every other record (accepted debt, audit-debt-tracking.md) */
     uint64_t  timestamp_ns;     /* 112 - nanosecond timestamp */
     uint64_t  prev_hash;        /* 120 - hash chain link */
     uint64_t  record_hash;      /* 128 - hash of this record */
     uint8_t   version[64];      /* 136 - semver string, null-terminated */
-    uint8_t   platform_tier[64]; /* 200 - e.g. "linux_full" */
-    uint8_t   isolation_tier[64]; /* 264 - e.g. "retail" */
+    uint8_t   platform_tier[64]; /* 200 - host platform, e.g. "linux-x86_64"; not hashed */
+    uint8_t   isolation_tier[64]; /* 264 - empty (no isolation tiers); not hashed */
     uint8_t   release_digest[64]; /* 328 - git SHA or build digest */
     uint8_t   manifest_id[64];    /* 392 - which manifest was loaded */
 } AuditHeader;                  /* 400 */

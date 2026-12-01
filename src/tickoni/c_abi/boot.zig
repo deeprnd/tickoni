@@ -17,7 +17,6 @@
 /// quirks stay hidden behind this ABI boundary instead of leaking into
 /// runtime orchestration code.
 const std = @import("std");
-const builtin = @import("builtin");
 extern fn tk_boot_lite(pargc: *c_int, pargv: *[*][*:0]u8) void;
 extern fn tk_boot(pargc: *c_int, pargv: *[*][*:0]u8) void;
 extern fn tk_halt() void;
@@ -37,14 +36,6 @@ pub fn halt() void {
     tk_halt();
 }
 
-/// Platform-neutral tile-process teardown hook. Linux keeps the explicit
-/// fd_boot/fd_halt pairing; macOS and Windows retail child tiles exit
-/// immediately after their one tile returns, so skip tk_halt() there and let
-/// process teardown reclaim process-local state.
-pub fn haltForTileProcess() void {
-    if (builtin.os.tag == .linux) tk_halt();
-}
-
 /// Wraps FD_SPIN_PAUSE (src/util/fd_util_base.h): yields the calling logical
 /// core for one bounded-poll iteration without a scheduler-visible yield.
 /// Used between polls in hot mcache-consumer wait loops, matching the
@@ -56,7 +47,7 @@ pub fn spinPause() void {
 }
 
 // ---------------------------------------------------------------------------
-// Tests — platform-specific halt behavior and constant smoke checks.
+// Tests — constant smoke checks.
 // ---------------------------------------------------------------------------
 
 test "boot.zig module compiles with expected symbols" {
@@ -65,11 +56,9 @@ test "boot.zig module compiles with expected symbols" {
     // integration tests, but the Zig surface must be consistent.
     const t = @TypeOf(boot);
     const u = @TypeOf(halt);
-    const v = @TypeOf(haltForTileProcess);
     const w = @TypeOf(spinPause);
     // All should be functions with no return (void)
     _ = t;
     _ = u;
-    _ = v;
     _ = w;
 }

@@ -14,15 +14,14 @@ pub const Result = audit_mod.TkAgentResultMsg;
 
 const run_desc = stem_run.RunDescriptor("disp", TopoRunTile);
 
-extern fn tkdisp_tile_scratch_footprint() usize;
+extern fn tkdisp_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkdisp_tile_scratch_align() usize;
-extern fn tkdisp_set_event_count(event_count: u64) void;
 extern fn tkdisp_set_template(req: ?*const audit_mod.TkAgentRequestMsg) c_int;
 extern fn tkdisp_scheduled(scratch: ?*anyopaque) usize;
 extern fn tkdisp_events_seen(scratch: ?*anyopaque) usize;
 extern fn tkdisp_result_count(scratch: ?*anyopaque) usize;
 extern fn tkdisp_result_copy(scratch: ?*anyopaque, idx: usize, dst: *anyopaque, dst_sz: usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub fn getRunName() [*:0]const u8 {
     return run_desc.name();
@@ -33,15 +32,11 @@ pub fn getRunTile() ?*TopoRunTile {
 }
 
 pub fn scratchFootprint() usize {
-    return tkdisp_tile_scratch_footprint();
+    return tkdisp_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
     return tkdisp_tile_scratch_align();
-}
-
-pub fn setEventCount(event_count: u64) void {
-    tkdisp_set_event_count(event_count);
 }
 
 pub const TemplateError = error{ BadRequest, BadPromptRef, Unknown };
@@ -93,10 +88,9 @@ test "tkdisp scratch — aligned, covers the result ring, topob parity" {
     const footprint = scratchFootprint();
     try std.testing.expect(footprint > 256 * @sizeOf(Result));
     try std.testing.expectEqual(@as(usize, 0), footprint % scratchAlign());
-    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkdisp"));
+    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkdisp", 0));
     for ([_]u64{ 0, 1, 32 }) |n| {
-        setEventCount(n);
-        try std.testing.expectEqual(footprint, scratchFootprint());
+        try std.testing.expectEqual(footprint, tkdisp_tile_scratch_footprint(n));
     }
 }
 

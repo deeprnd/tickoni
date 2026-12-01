@@ -157,17 +157,10 @@ tkdisp_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return fd_ulong_align_up( footprint, tkdisp_scratch_align_tile() );
 }
 
-static uint64_t tkdisp_event_count_param;
-
 /* The payment-event template (decision O2): one agent request, set once by the
    Zig child from the run configuration. */
 static TkAgentRequestMsg tkdisp_template;
 static int               tkdisp_template_set;
-
-void
-tkdisp_set_event_count( uint64_t event_count ) {
-    tkdisp_event_count_param = event_count;
-}
 
 /* Installs the payment-event template.  Returns 0, or nonzero (and installs
    nothing) if it is not a well-formed agent request with a prompt reference. */
@@ -186,7 +179,7 @@ tkdisp_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     void * scratch = fd_topo_obj_laddr( (fd_topo_t *)topo, tile->tile_obj_id );
     tkdisp_ctx_t * ctx = STK_GET_CTX(tkdisp_ctx_t, scratch, TKDISP_CTX_ALIGN);
     memset( ctx, 0, sizeof(*ctx) );
-    ctx->event_count = tkdisp_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
 }
 
 /* The tile that produces `link_id`, or NULL. */
@@ -387,7 +380,7 @@ tkdisp_after_credit( tkdisp_ctx_t *      ctx,
         ctx->input_exhausted = 1;
         *charge_busy = 1;
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->scheduled );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDISP_SCHEDULED, ctx->scheduled );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1.  This
        runs on every loop iteration, so it publishes only on a change. */
     stk_diag_publish_changed( &ctx->diag, stem, ctx->events_seen, ctx->rejected, 0UL );

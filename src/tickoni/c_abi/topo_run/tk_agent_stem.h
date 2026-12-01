@@ -19,8 +19,7 @@ extern void * tk_get_agent_run_privileged_init( void );
 extern void * tk_get_agent_run_unprivileged_init( void );
 
 extern ulong tkagnt_tile_scratch_align( void );
-extern ulong tkagnt_tile_scratch_footprint( void );
-extern void  tkagnt_set_event_count( uint64_t event_count );
+extern ulong tkagnt_tile_scratch_footprint( ulong event_count );
 
 /* Registers the Zig-owned decision hooks (tk_agent_hooks.h).  Must be called in
    the tile's process before it runs; the tile refuses to start without them.

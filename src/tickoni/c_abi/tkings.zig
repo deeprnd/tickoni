@@ -7,16 +7,11 @@ const trace_id = @import("trace_id.zig");
 
 pub const TkEvent = audit_mod.TkEvent;
 
-extern fn tkings_set_event_count(event_count: u64) void;
 extern fn tkings_framing_ok(ev: *const TkEvent) c_int;
 extern fn tk_get_ingest_run_name() [*:0]const u8;
 extern fn tk_get_ingest_run_tile() ?*anyopaque;
 extern fn tkings_tile_scratch_align() usize;
-extern fn tkings_tile_scratch_footprint() usize;
-
-pub fn setEventCount(event_count: u64) void {
-    tkings_set_event_count(event_count);
-}
+extern fn tkings_tile_scratch_footprint(event_count: u64) usize;
 
 /// Whether tkings would forward `ev` (its canonical framing).
 pub fn framingOk(ev: *const TkEvent) bool {
@@ -36,7 +31,7 @@ test "tkings stem descriptor and event ABI" {
     try std.testing.expectEqualStrings("tkings", std.mem.sliceTo(tk_get_ingest_run_name(), 0));
     try std.testing.expect(tk_get_ingest_run_tile() != null);
     try std.testing.expect(tkings_tile_scratch_align() > 0);
-    try std.testing.expect(tkings_tile_scratch_footprint() > 0);
+    try std.testing.expect(tkings_tile_scratch_footprint(0) > 0);
     try std.testing.expectEqual(@as(usize, 416), @sizeOf(TkEvent));
     try std.testing.expect(@sizeOf(TkEvent) <= audit_mod.TK_EVENT_LINK_MTU);
 }

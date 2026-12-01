@@ -28,16 +28,13 @@ extern fd_topo_run_tile_t const * tk_get_audit_run_tile( void );
    This keeps topob.c from depending on the full fd_topo_run_tile_t
    definition — it only sees the extern declaration and this thin
    accessor. */
-extern ulong tk_audit_scratch_footprint( void );
+extern ulong tk_audit_scratch_footprint( ulong event_count );
 
 /* Query the alignment of the audit tile's scratch object without needing the
    fd_topo_run_tile_t definition.  Calls through TK_AUDIT_RUN.scratch_align, so
    the topology builder and the tile cannot disagree: tk_audit_stem.c derives
    the value from alignof(tk_audit_ctx_t) and owns it alone. */
 extern ulong tk_audit_scratch_align( void );
-
-/* Set event_count from topo_build.build() — called before any footprint queries. */
-extern void tkaudit_set_event_count( ulong event_count );
 
 /* Field accessors for standalone test — avoids Zig-C struct layout mismatch.
    Matches the tknorm/tkdedu accessor set. */

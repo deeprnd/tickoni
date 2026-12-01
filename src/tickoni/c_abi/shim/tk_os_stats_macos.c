@@ -77,8 +77,3 @@ tk_os_probe_read( tk_os_probe_t * probe, tk_os_stats_t * out ) {
 
 void tk_os_probe_close( tk_os_probe_t * probe ) { (void)probe; }
 
-uint64_t
-tk_os_probe_fds( tk_os_probe_t const * probe, int * out, uint64_t cap ) {
-    (void)probe; (void)out; (void)cap;
-    return 0UL;
-}

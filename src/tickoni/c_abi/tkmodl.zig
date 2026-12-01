@@ -21,9 +21,8 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("model", TopoRunTile);
 
-extern fn tkmodl_tile_scratch_footprint() usize;
+extern fn tkmodl_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkmodl_tile_scratch_align() usize;
-extern fn tkmodl_set_event_count(event_count: u64) void;
 extern fn tkmodl_configure(cfg: ?*const TkModlRuntimeConfig) c_int;
 extern fn tkmodl_set_fixture_content(key: u64, bytes: ?[*]const u8, len: u32) c_int;
 extern fn tkmodl_validate(cfg: *const TkModlRuntimeConfig, req: *const ModelRequestMsg, scope_dim_out: ?*[32]u8) u8;
@@ -33,7 +32,7 @@ extern fn tkmodl_ctx_processed(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_allowed(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_denied(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_dropped(scratch: ?*anyopaque) usize;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 /// Result of `configure`, mirroring the TKMODL_CFG_* codes.
 pub const ConfigError = error{
@@ -93,17 +92,11 @@ pub fn getModelRunUnprivilegedInit() ?*anyopaque {
 }
 
 pub fn modelScratchFootprint() usize {
-    return tkmodl_tile_scratch_footprint();
+    return tkmodl_tile_scratch_footprint(0);
 }
 
 pub fn modelScratchAlign() usize {
     return tkmodl_tile_scratch_align();
-}
-
-/// Sets the shutdown gate. The supervisor and every child must pass the
-/// identical value.
-pub fn setEventCount(event_count: u64) void {
-    tkmodl_set_event_count(event_count);
 }
 
 /// Validates and stores the runtime configuration for this process. Nothing is
@@ -231,15 +224,14 @@ test "tkmodl scratch footprint — aligned, larger than the placeholder, and fix
     // The context embeds the staged request and the bounded configuration.
     try std.testing.expect(footprint >= @sizeOf(ModelRequestMsg) + @sizeOf(TkModlRuntimeConfig));
     for ([_]u64{ 0, 1, 32 }) |event_count| {
-        setEventCount(event_count);
-        try std.testing.expectEqual(footprint, modelScratchFootprint());
+        try std.testing.expectEqual(footprint, tkmodl_tile_scratch_footprint(event_count));
     }
 }
 
 test "tkmodl scratch footprint — topob wrapper matches the direct call" {
     try std.testing.expectEqual(
-        tkmodl_tile_scratch_footprint(),
-        tk_topob_tickoni_tile_scratch_footprint("tkmodl"),
+        tkmodl_tile_scratch_footprint(0),
+        tk_topob_tickoni_tile_scratch_footprint("tkmodl", 0),
     );
 }
 

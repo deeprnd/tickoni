@@ -19,13 +19,13 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("diag", TopoRunTile);
 
-extern fn tkdiag_tile_scratch_footprint() usize;
+extern fn tkdiag_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkdiag_tile_scratch_align() usize;
-extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, alignment_out: *usize, footprint_out: *usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, event_count: u64, alignment_out: *usize, footprint_out: *usize) c_int;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub fn scratchFootprint() usize {
-    return tkdiag_tile_scratch_footprint();
+    return tkdiag_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
@@ -64,10 +64,10 @@ test "tkdiag scratch — deterministic, aligned, and larger than one byte" {
 test "tkdiag scratch — topob wrapper matches the direct call" {
     var alignment: usize = 0;
     var footprint: usize = 0;
-    tk_topob_tickoni_tile_scratch_requirements("tkdiag", &alignment, &footprint);
+    try std.testing.expectEqual(@as(c_int, 1), tk_topob_tickoni_tile_scratch_requirements("tkdiag", 0, &alignment, &footprint));
     try std.testing.expectEqual(scratchAlign(), alignment);
     try std.testing.expectEqual(scratchFootprint(), footprint);
-    try std.testing.expectEqual(scratchFootprint(), tk_topob_tickoni_tile_scratch_footprint("tkdiag"));
+    try std.testing.expectEqual(scratchFootprint(), tk_topob_tickoni_tile_scratch_footprint("tkdiag", 0));
 }
 
 // ---------------------------------------------------------------------------

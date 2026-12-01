@@ -264,34 +264,25 @@ long tk_getenv_len( const char * name ) {
   return (long)strlen( val );
 }
 
+/* The CPUs process `pid` (0: this process) may run on, as a
+   TK_CPU_SET_BYTES-byte bit mask.  Every OS answers the same question for
+   the same host shape: Linux from the process's affinity mask (which a
+   cpuset or taskset narrows), macOS from the CPUs the kernel has active
+   (hw.activecpu; macOS has no per-process affinity, so every process may use
+   all of them), Windows from GetProcessAffinityMask. */
 int tk_get_affinity(int pid, unsigned char *mask) {
-  /* Linux/macOS: sched_getaffinity returns the CPU affinity mask.
-   * On Linux this is a real syscall; on macOS it's a no-op stub.
-   * mask must point to a buffer of at least TK_CPU_SET_BYTES bytes. */
+  if( FD_UNLIKELY( !mask ) ) return -1;
 #if FD_HAS_LINUX
-  size_t len = TK_CPU_SET_BYTES; /* cpu_set_bytes — matches CpuSet size */
-  int rc = sched_getaffinity((pid_t)pid, len, (cpu_set_t *)mask);
+  int rc = sched_getaffinity((pid_t)pid, TK_CPU_SET_BYTES, (cpu_set_t *)mask);
   return rc < 0 ? -1 : 0;
 #else
-  /* macOS: no sched_getaffinity; return all bits set (all CPUs available). */
   (void)pid;
-  for (size_t i = 0; i < TK_CPU_SET_BYTES; i++) mask[i] = 0xFF;
-  return 0;
-#endif
-}
-
-int tk_set_affinity(int pid, const unsigned char *mask) {
-  /* Linux/macOS: sched_setaffinity sets the CPU affinity mask.
-   * On Linux this is a real syscall; on macOS it's a no-op stub.
-   * mask must point to a buffer of at least TK_CPU_SET_BYTES bytes. */
-#if FD_HAS_LINUX
-  size_t len = TK_CPU_SET_BYTES; /* cpu_set_bytes — matches CpuSet size */
-  int rc = sched_setaffinity((pid_t)pid, len, (cpu_set_t *)mask);
-  return rc < 0 ? -1 : 0;
-#else
-  /* macOS: no sched_setaffinity; no-op. */
-  (void)pid;
-  (void)mask;
+  int    active = 0;
+  size_t sz     = sizeof(active);
+  if( FD_UNLIKELY( sysctlbyname( "hw.activecpu", &active, &sz, NULL, 0 )!=0 || active<=0 ) ) return -1;
+  memset( mask, 0, TK_CPU_SET_BYTES );
+  ulong cnt = fd_ulong_min( (ulong)active, TK_CPU_SET_BYTES*8UL );
+  for( ulong cpu=0UL; cpu<cnt; cpu++ ) mask[ cpu/8UL ] |= (unsigned char)(1U << (cpu%8UL));
   return 0;
 #endif
 }
@@ -580,12 +571,6 @@ int tk_get_affinity(int pid, unsigned char *mask) {
   if( FD_UNLIKELY( !ok ) ) return -1;
 
   memcpy( mask, &process_mask, sizeof(process_mask) );
-  return 0;
-}
-
-int tk_set_affinity(int pid, const unsigned char *mask) {
-  /* Windows: no POSIX affinity API; no-op. */
-  (void)pid; (void)mask;
   return 0;
 }
 

@@ -20,10 +20,9 @@ extern fn tk_get_dedu_run_scratch_align() ?*anyopaque;
 extern fn tk_get_dedu_run_scratch_footprint() ?*anyopaque;
 extern fn tk_get_dedu_run_privileged_init() ?*anyopaque;
 extern fn tk_get_dedu_run_unprivileged_init() ?*anyopaque;
-extern fn tkdedu_tile_scratch_footprint() usize;
+extern fn tkdedu_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkdedu_tile_scratch_align() usize;
-extern fn tkdedu_set_event_count(event_count: usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 // ---------------------------------------------------------------------------
 // Public Zig wrappers.
@@ -64,30 +63,19 @@ pub fn getDeduRunUnprivilegedInit() ?*anyopaque {
     return tk_get_dedu_run_unprivileged_init();
 }
 
-/// Returns the scratch footprint (in bytes) for the tkdedu tile.
-pub fn deduScratchFootprint() usize {
-    return tkdedu_tile_scratch_footprint();
+/// Returns the scratch footprint (in bytes) of the tkdedu tile in a run of
+/// `event_count` events: the dedupe table reserves one entry per event (0
+/// selects the tile's built-in default reservation). A built topology sizes
+/// the tile from the same count, which tk_tile_configure sets on the tile from
+/// TopologySpec, so the supervisor and every child agree.
+pub fn deduScratchFootprint(event_count: u64) usize {
+    return tkdedu_tile_scratch_footprint(event_count);
 }
 
 /// Returns the alignment (in bytes) of the tkdedu tile's scratch object —
 /// the block holding the context, the dedupe arrays and the output message.
 pub fn deduScratchAlign() usize {
     return tkdedu_tile_scratch_align();
-}
-
-/// Sets the dedupe table size for this process.
-///
-/// This value participates in workspace layout: `tkdedu_scratch_footprint_tile`
-/// reserves `event_count` entries for each of `seen_keys`/`seen_hashes`, and
-/// `privileged_init` derives its pointers from the same number. The supervisor
-/// and every self-exec'd child must therefore pass the identical value, or
-/// their object offsets diverge and children read the wrong addresses.
-/// `topo_build.build` is the single call site; it takes the value from
-/// `TopologySpec.event_count`, which is written once by the supervisor and read
-/// by every child. 0 selects the tile's built-in default reservation and
-/// disables the event-count shutdown gate.
-pub fn setEventCount(event_count: u64) void {
-    tkdedu_set_event_count(@intCast(event_count));
 }
 
 // ---------------------------------------------------------------------------
@@ -126,10 +114,9 @@ test "tkdedu scratch align — footprint is a whole number of alignment units" {
     // The topology places the object on scratch_align and reserves
     // scratch_footprint bytes; a footprint that is not a multiple of the
     // alignment leaves the next object's offset depending on the slack.
-    setEventCount(0);
     try std.testing.expectEqual(
         @as(usize, 0),
-        tkdedu_tile_scratch_footprint() % tkdedu_tile_scratch_align(),
+        tkdedu_tile_scratch_footprint(0) % tkdedu_tile_scratch_align(),
     );
 }
 
@@ -139,35 +126,30 @@ test "tkdedu tile identity — init callbacks are non-null" {
 }
 
 test "tkdedu scratch footprint — returns deterministic value > 1" {
-    const footprint = tkdedu_tile_scratch_footprint();
+    const footprint = tkdedu_tile_scratch_footprint(0);
     try std.testing.expect(footprint > 1);
-    try std.testing.expectEqual(footprint, tkdedu_tile_scratch_footprint());
+    try std.testing.expectEqual(footprint, tkdedu_tile_scratch_footprint(0));
 }
 
 test "tkdedu scratch footprint — topob wrapper matches direct call" {
-    const direct = tkdedu_tile_scratch_footprint();
-    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkdedu");
+    const direct = tkdedu_tile_scratch_footprint(0);
+    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkdedu", 0);
     try std.testing.expectEqual(direct, via_topob);
 }
 
 test "tkdedu scratch footprint — tracks the event_count layout parameter" {
     // Same parameter must yield the same reservation: this is what makes the
     // supervisor's layout and a child's re-derived layout agree.
-    setEventCount(32);
-    const a = tkdedu_tile_scratch_footprint();
-    setEventCount(32);
-    try std.testing.expectEqual(a, tkdedu_tile_scratch_footprint());
+    const a = tkdedu_tile_scratch_footprint(32);
+    try std.testing.expectEqual(a, tkdedu_tile_scratch_footprint(32));
+    try std.testing.expectEqual(a, tk_topob_tickoni_tile_scratch_footprint("tkdedu", 32));
 
     // A larger table must reserve strictly more: two u64 arrays per entry.
-    setEventCount(64);
-    const b = tkdedu_tile_scratch_footprint();
+    const b = tkdedu_tile_scratch_footprint(64);
     try std.testing.expectEqual(a + 32 * 2 * @sizeOf(u64), b);
 }
 
 test "tkdedu scratch footprint — 0 selects the built-in default reservation" {
-    setEventCount(0);
-    const default_footprint = tkdedu_tile_scratch_footprint();
-    setEventCount(10_000);
-    try std.testing.expectEqual(default_footprint, tkdedu_tile_scratch_footprint());
-    setEventCount(0);
+    const default_footprint = tkdedu_tile_scratch_footprint(0);
+    try std.testing.expectEqual(default_footprint, tkdedu_tile_scratch_footprint(10_000));
 }

@@ -15,9 +15,8 @@ const std = @import("std");
 pub const TopoRunTile = opaque {};
 
 extern fn tk_get_audit_run_tile() ?*TopoRunTile;
-extern fn tk_audit_scratch_footprint() usize;
+extern fn tk_audit_scratch_footprint(event_count: u64) usize;
 extern fn tk_audit_scratch_align() usize;
-extern fn tkaudit_set_event_count(event_count: usize) void;
 
 // Field accessors — the C file owns tk_audit_ctx_t and AuditEvent layout, so
 // nothing on this side mirrors either struct. Matches the tknorm/tkdedu set.
@@ -74,19 +73,13 @@ pub fn getAuditRunTile() ?*TopoRunTile {
 
 /// Returns the scratch footprint (in bytes) for the audit tile.
 pub fn auditScratchFootprint() usize {
-    return tk_audit_scratch_footprint();
+    return tk_audit_scratch_footprint(0);
 }
 
 /// Returns the alignment (in bytes) of the audit tile's scratch object —
 /// the block holding the context and the audit-record ring.
 pub fn auditScratchAlign() usize {
     return tk_audit_scratch_align();
-}
-
-/// Sets the event_count for the tkaudt stem tile's shutdown gate.
-/// Called by topo_build.build() before any topology queries.
-pub fn setEventCount(event_count: u64) void {
-    tkaudit_set_event_count(@intCast(event_count));
 }
 
 /// Returns the tile name for tkaudt.
@@ -387,7 +380,7 @@ test "tkaudt scratch align — describes the context block, not fd_stem's stack 
 test "tkaudt scratch align — footprint is a whole number of alignment units" {
     try std.testing.expectEqual(
         @as(usize, 0),
-        tk_audit_scratch_footprint() % tk_audit_scratch_align(),
+        tk_audit_scratch_footprint(0) % tk_audit_scratch_align(),
     );
 }
 

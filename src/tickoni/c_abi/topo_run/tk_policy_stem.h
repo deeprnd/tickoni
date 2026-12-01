@@ -21,13 +21,8 @@ extern void * tk_get_policy_run_privileged_init( void );
 extern void * tk_get_policy_run_unprivileged_init( void );
 
 extern ulong tkpoly_tile_scratch_align( void );
-extern ulong tkpoly_tile_scratch_footprint( void );
+extern ulong tkpoly_tile_scratch_footprint( ulong event_count );
 
-/* Configures behavior only.  Scratch queries remain valid before the setter
-   is called because the policy context has a fixed footprint.  The payment
-   policy is not configuration: tkpoly starts with none and changes it only
-   through an allowed policy update event. */
-extern void tkpoly_set_event_count( uint64_t event_count );
 
 extern uint8_t tkpoly_policy_helper( uint8_t decision,
                                      int is_duplicate,

@@ -160,13 +160,6 @@ tkdedu_scratch_align_tile( void ) {
    after tkdedu's and corrupting its view of the workspace. */
 #define TKDEDU_DEFAULT_EVENT_COUNT 10000UL
 
-static ulong tkdedu_event_count_param = 0UL;
-
-void
-tkdedu_set_event_count( ulong event_count ) {
-    tkdedu_event_count_param = event_count;
-}
-
 /* Single resolution point for the reserved entry count.  The footprint
    reservation and privileged_init's pointer arithmetic MUST agree, or
    seen_hashes and output_msg land outside the reserved block. */
@@ -176,9 +169,9 @@ tkdedu_set_event_count( ulong event_count ) {
 #define TKDEDU_MAX_EVENT_COUNT ( ULONG_MAX / 4UL / (2UL*sizeof(uint64_t)) )
 
 static ulong
-tkdedu_layout_event_count( void ) {
-    ulong n = tkdedu_event_count_param ? tkdedu_event_count_param
-                                       : TKDEDU_DEFAULT_EVENT_COUNT;
+tkdedu_layout_event_count( fd_topo_tile_t const * tile ) {
+    ulong n = tile->tickoni.event_count ? tile->tickoni.event_count
+                                        : TKDEDU_DEFAULT_EVENT_COUNT;
     if( FD_UNLIKELY( n>TKDEDU_MAX_EVENT_COUNT ) )
         FD_LOG_ERR(( "tkdedu: event count %lu exceeds the largest table %lu", n, (ulong)TKDEDU_MAX_EVENT_COUNT ));
     return n;
@@ -186,12 +179,11 @@ tkdedu_layout_event_count( void ) {
 
 static ulong
 tkdedu_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
-    (void)tile;
     /* Context + alignment */
     ulong footprint = fd_ulong_align_up( sizeof(tkdedu_ctx_t), TKDEDU_CTX_ALIGN );
 
     /* Dedup arrays: seen_cap entries each. */
-    ulong event_count = tkdedu_layout_event_count();
+    ulong event_count = tkdedu_layout_event_count( tile );
 
     /* seen_keys and seen_hashes follow aligned context */
     ulong arr_align = fd_ulong_align_up( footprint, alignof(uint64_t) );
@@ -226,13 +218,13 @@ tkdedu_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     /* Shutdown gating count, as set by topo_build.build() from
        TopologySpec.  0 means "no event-count gate"; the tile then stops
        on CNC HALT only. */
-    ctx->event_count = tkdedu_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
 
     /* Reserved table size.  This, never ctx->event_count, drives every
        scratch offset below, so the layout is byte-identical to the one
        tkdedu_scratch_footprint_tile() reserved even when the gating
        count is 0. */
-    ctx->seen_cap = tkdedu_layout_event_count();
+    ctx->seen_cap = tkdedu_layout_event_count( tile );
 
     FD_LOG_NOTICE(( "tkdedu: event_count=%lu seen_cap=%lu",
                     (unsigned long)ctx->event_count, (unsigned long)ctx->seen_cap ));
@@ -321,6 +313,44 @@ tkdedu_during_frag( tkdedu_ctx_t * ctx,
     ctx->stage_sz = TK_EVENT_SIZE;
 }
 
+/* Marks the staged event a duplicate when its (idempotency key, event hash)
+   pair was seen before, and remembers the pair otherwise. */
+static void
+tkdedu_check( tkdedu_ctx_t * ctx, fd_stem_context_t * stem, ulong in_idx, ulong seq ) {
+    /* Linear scan for duplicate */
+    int is_dup = 0;
+    for (uint64_t i = 0; i < ctx->seen_count; i++) {
+        if (ctx->seen_keys[i] == ctx->output_msg->idempotency_key &&
+            ctx->seen_hashes[i] == ctx->output_msg->event_hash) {
+            is_dup = 1;
+            break;
+        }
+    }
+
+    if (is_dup) {
+        ctx->output_msg->duplicate = 1;
+        ctx->output_msg->decision = (uint8_t)POLICY_DUPLICATE_DROP;
+        memcpy(ctx->output_msg->decided_by, TILE_ID_TKDEDU, sizeof(ctx->output_msg->decided_by));
+        ctx->duplicates += 1;
+    } else if (FD_UNLIKELY( ctx->seen_count >= ctx->seen_cap )) {
+        /* Fail closed: writing past seen_cap would corrupt the
+           scratch that follows the reserved dedupe table.  This is a fatal
+           fault the tile detects itself, so it says so to tkdiag with a
+           final fragment before it aborts (a tile killed from outside
+           cannot; tkdiag sees that from the process). */
+        stk_diag_fault(&ctx->diag);
+        stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                         ctx->duplicates + ctx->transport_dropped, 0UL);
+        FD_LOG_ERR(( "tkdedu: dedupe table full at %lu entries",
+                     (unsigned long)ctx->seen_cap ));
+    } else {
+        /* Remember this (key, hash) pair */
+        ctx->seen_keys[ctx->seen_count] = ctx->output_msg->idempotency_key;
+        ctx->seen_hashes[ctx->seen_count] = ctx->output_msg->event_hash;
+        ctx->seen_count += 1;
+    }
+}
+
 /* AFTER_FRAG is the commit point: the first callback fd_stem reaches after
    its post-DURING_FRAG overrun re-check, so the only place the staged message
    is known to be intact.  It is also the only publish path — publishing in
@@ -361,40 +391,8 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
     }
 
     /* Dedup check: skip for malformed_drop (tknorm already rejected it) */
-    if (ctx->output_msg->decision != (uint8_t)POLICY_MALFORMED_DROP) {
-        /* Linear scan for duplicate */
-        int is_dup = 0;
-        for (uint64_t i = 0; i < ctx->seen_count; i++) {
-            if (ctx->seen_keys[i] == ctx->output_msg->idempotency_key &&
-                ctx->seen_hashes[i] == ctx->output_msg->event_hash) {
-                is_dup = 1;
-                break;
-            }
-        }
-
-        if (is_dup) {
-            ctx->output_msg->duplicate = 1;
-            ctx->output_msg->decision = (uint8_t)POLICY_DUPLICATE_DROP;
-            memcpy(ctx->output_msg->decided_by, TILE_ID_TKDEDU, sizeof(ctx->output_msg->decided_by));
-            ctx->duplicates += 1;
-        } else if (FD_UNLIKELY( ctx->seen_count >= ctx->seen_cap )) {
-            /* Fail closed: writing past seen_cap would corrupt the
-               scratch that follows the reserved dedupe table.  This is a fatal
-               fault the tile detects itself, so it says so to tkdiag with a
-               final fragment before it aborts (a tile killed from outside
-               cannot; tkdiag sees that from the process). */
-            stk_diag_fault(&ctx->diag);
-            stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
-                             ctx->duplicates + ctx->transport_dropped, 0UL);
-            FD_LOG_ERR(( "tkdedu: dedupe table full at %lu entries",
-                         (unsigned long)ctx->seen_cap ));
-        } else {
-            /* Remember this (key, hash) pair */
-            ctx->seen_keys[ctx->seen_count] = ctx->output_msg->idempotency_key;
-            ctx->seen_hashes[ctx->seen_count] = ctx->output_msg->event_hash;
-            ctx->seen_count += 1;
-        }
-    }
+    if (ctx->output_msg->decision != (uint8_t)POLICY_MALFORMED_DROP)
+        tkdedu_check(ctx, stem, in_idx, seq);
 
     /* Publish the staged message, duplicate flag included. */
     ulong out_idx = ( ctx->output_msg->duplicate ||
@@ -405,7 +403,7 @@ tkdedu_after_frag( tkdedu_ctx_t *      ctx,
 
     /* Shared boilerplate: counter publishing.  ctx->processed is the
        shutdown gate's input, not a counter the supervisor exposes. */
-    stk_publish_counter(ctx->cnc, 0UL, ctx->duplicates);
+    stk_publish_counter(ctx->cnc, TK_CNC_TKDEDU_DUPLICATES, ctx->duplicates);
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
        an unreliable link, so it draws no credit and STEM_BURST stays 1. */

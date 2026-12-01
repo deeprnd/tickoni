@@ -25,8 +25,9 @@
      tkdedu    stamps duplicate.
      tkcase    stamps case_id: the run's case (tk_case_stem.c).
      tkpoly    stamps decision and decided_by (tknorm stamps them for a
-               malformed event); for a policy update also result and
-               applied_version.
+               malformed event); for a payment also policy_version, the
+               payment policy version it decided under; for a policy update
+               also result and applied_version.
      every     spine tile increments pipeline_hops.
 
    An event carries no prompt bytes: an agent request names its prompt by
@@ -92,14 +93,19 @@ enum { TK_EVENT_LINK_MTU = 512 };
 
 /* A payment event's fields (the former RawPayment, less what moved into the
    envelope).  `malformed` is the producer's own framing verdict, which tknorm
-   honors as before. */
+   honors as before.  tkpoly stamps policy_version, the version of the payment
+   policy it decided under (0: no policy yet), which tkaudt records as the
+   decision's rule_id and header policy version; tkings zeroes it and tknorm
+   leaves it out of the hash. */
 typedef struct {
     int64_t   amount_cents;            /* 0  */
     uint32_t  account_id;              /* 8  */
     uint8_t   currency;                /* 12 - TK_CURRENCY_* */
     uint8_t   _pad[2];                 /* 13 - zero */
     uint8_t   malformed;               /* 15 */
-} TkEventPayment;                      /* 16 */
+    uint32_t  policy_version;          /* 16 - tkpoly */
+    uint8_t   _pad1[4];                /* 20 - zero */
+} TkEventPayment;                      /* 24 */
 
 /* A policy update event's fields: the payment limit of one currency.  The producer sets
    op, actor_role, currency and limit_cents; tkpoly stamps result and
@@ -162,7 +168,8 @@ tk_event_run_end_ok( TkEvent const * ev ) {
            ev->flags==0U && ev->body.run_end.next_offset[0]==0UL;
 }
 
-_Static_assert( sizeof(TkEventPayment)==16UL,            "TkEventPayment wire size drift" );
+_Static_assert( sizeof(TkEventPayment)==24UL,            "TkEventPayment wire size drift" );
+_Static_assert( offsetof(TkEventPayment, policy_version)==16UL, "TkEventPayment.policy_version ABI drift" );
 _Static_assert( sizeof(TkEventPolicyUpdate)==24UL,       "TkEventPolicyUpdate wire size drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, result)==17UL, "TkEventPolicyUpdate.result ABI drift" );
 _Static_assert( offsetof(TkEventPolicyUpdate, currency)==14UL, "TkEventPolicyUpdate.currency ABI drift" );

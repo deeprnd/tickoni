@@ -43,10 +43,9 @@
    disagrees with it is refused, not trusted.  With no input links (a topology
    without diagnostic links) it still observes the tiles.
 
-   Sandbox: the /proc descriptors are opened in privileged_init, before the
-   sandbox is entered, and listed by populate_allowed_fds so they survive it, as
-   Firedancer's diag tile does.  tkdiag has no seccomp policy yet, like every
-   other Tickoni tile.
+   The /proc descriptors are opened once in privileged_init and kept, as
+   Firedancer's diag tile does.  Retail Tickoni enters no sandbox
+   (doc/knowledge/platform-tiers.md), so tkdiag lists no descriptors to keep.
 
    CNC app slots (declared in tile_registry.zig, the supervisor's reader);
    tkdiag is the only writer of its own CNC:
@@ -71,16 +70,6 @@
 
 #include <string.h>
 #include <stddef.h>
-
-#define TKDIAG_SLOT_CRASHED_TILE       0UL
-#define TKDIAG_SLOT_SANDBOX_FAILURES   1UL
-#define TKDIAG_SLOT_TILES_REPORTING    2UL
-#define TKDIAG_SLOT_FRAGS_ACCEPTED     3UL
-#define TKDIAG_SLOT_FRAGS_REJECTED     4UL
-
-/* tkrepl's CNC app slots, as tile_registry.zig declares them. */
-#define TKREPL_SLOT_REPLAY_CHECKED     0UL
-#define TKREPL_SLOT_REPLAY_MATCH       1UL
 
 /* Firedancer's REPORT_INTERVAL_MILLIS. */
 #define TKDIAG_REPORT_INTERVAL_NS      (100LL*1000LL*1000LL)
@@ -201,7 +190,7 @@ tkdiag_privileged_init( fd_topo_t const *      topo,
                      tile->name, (ulong)TKDIAG_MAX_INPUTS, tile->in_cnt ));
 
     /* Observation of the whole topology, as Firedancer's diag tile does it: open
-       every tile's /proc files now, before the sandbox is entered. */
+       every tile's /proc files now, once. */
     if( FD_UNLIKELY( topo->tile_cnt>FD_TOPO_MAX_TILES ) )
         FD_LOG_ERR(( "%s: %lu tiles exceed the %lu tkdiag can observe", tile->name, topo->tile_cnt, (ulong)FD_TOPO_MAX_TILES ));
     ctx->tile_cnt = topo->tile_cnt;
@@ -334,11 +323,11 @@ tkdiag_write_tile_stats( ulong volatile * m, tk_os_stats_t const * st ) {
 
 static void
 tkdiag_publish_slots( tkdiag_ctx_t * ctx ) {
-    stk_publish_counter( ctx->cnc, TKDIAG_SLOT_CRASHED_TILE,     ctx->crashed_total );
-    stk_publish_counter( ctx->cnc, TKDIAG_SLOT_SANDBOX_FAILURES, ctx->boot_failures );
-    stk_publish_counter( ctx->cnc, TKDIAG_SLOT_TILES_REPORTING,  ctx->agg.tiles_reporting );
-    stk_publish_counter( ctx->cnc, TKDIAG_SLOT_FRAGS_ACCEPTED,   ctx->agg.accepted );
-    stk_publish_counter( ctx->cnc, TKDIAG_SLOT_FRAGS_REJECTED,   ctx->agg.rejected );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_CRASHED_TILE,     ctx->crashed_total );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_SANDBOX_FAILURES, ctx->boot_failures );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_TILES_REPORTING,  ctx->agg.tiles_reporting );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_FRAGS_ACCEPTED,   ctx->agg.accepted );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_FRAGS_REJECTED,   ctx->agg.rejected );
 }
 
 /* One observation of every tile, then the replay result. */
@@ -366,7 +355,7 @@ tkdiag_report( tkdiag_ctx_t * ctx ) {
         if( tkdiag_obs_update( &ctx->obs[i], alive, status ) ) {
             fd_topo_tile_t const * t = &ctx->topo->tiles[i];
             if( ctx->obs[i].never_ran )
-                FD_LOG_WARNING(( "tkdiag: tile %s:%lu (index %lu) died before it started running (boot or sandbox entry failed)",
+                FD_LOG_WARNING(( "tkdiag: tile %s:%lu (index %lu) died before it started running (boot failed)",
                                  t->name, t->kind_id, i ));
             else
                 FD_LOG_WARNING(( "tkdiag: tile %s:%lu (index %lu) died without a clean shutdown (status %lu)",
@@ -377,8 +366,8 @@ tkdiag_report( tkdiag_ctx_t * ctx ) {
     ctx->boot_failures = tkdiag_boot_failures( ctx->obs, ctx->tile_cnt );
 
     if( ctx->repl_app ) {
-        ulong checked = __atomic_load_n( &ctx->repl_app[ TKREPL_SLOT_REPLAY_CHECKED ], __ATOMIC_ACQUIRE );
-        ulong match   = __atomic_load_n( &ctx->repl_app[ TKREPL_SLOT_REPLAY_MATCH   ], __ATOMIC_ACQUIRE );
+        ulong checked = __atomic_load_n( &ctx->repl_app[ TK_CNC_TKREPL_REPLAY_CHECKED ], __ATOMIC_ACQUIRE );
+        ulong match   = __atomic_load_n( &ctx->repl_app[ TK_CNC_TKREPL_REPLAY_MATCH   ], __ATOMIC_ACQUIRE );
         ctx->replay_match = match!=0UL;
         if( checked && !ctx->replay_checked )
             FD_LOG_NOTICE(( "tkdiag: tkrepl finished its replay check (match=%d), shutting down", ctx->replay_match ));
@@ -481,34 +470,6 @@ tkdiag_metrics_write( tkdiag_ctx_t * ctx ) {
     FD_MCNT_SET  ( TKDIAG, FRAGMENTS_REJECTED,  ctx->agg.rejected );
 }
 
-/* ─── Sandbox ─── */
-
-/* The descriptors that must survive sandbox entry: stderr, the log file, and
-   every /proc file tkdiag keeps open (Firedancer's populate_allowed_fds). */
-static ulong
-tkdiag_populate_allowed_fds( fd_topo_t const *      topo,
-                             fd_topo_tile_t const * tile,
-                             ulong                  out_fds_cnt,
-                             int *                  out_fds ) {
-    void * scratch = fd_topo_obj_laddr( (fd_topo_t *)topo, tile->tile_obj_id );
-    tkdiag_ctx_t * ctx = STK_GET_CTX(tkdiag_ctx_t, scratch, TKDIAG_CTX_ALIGN);
-
-    ulong cnt = 0UL;
-    if( FD_UNLIKELY( out_fds_cnt<2UL ) ) FD_LOG_ERR(( "out_fds_cnt %lu", out_fds_cnt ));
-    out_fds[ cnt++ ] = 2; /* stderr */
-    if( FD_LIKELY( -1!=fd_log_private_logfile_fd() ) )
-        out_fds[ cnt++ ] = fd_log_private_logfile_fd(); /* logfile */
-
-    for( ulong i=0UL; i<ctx->tile_cnt; i++ ) {
-        if( ctx->track[i]!=TKDIAG_TRACK_PROBE ) continue;
-        int fds[ 2 ];
-        ulong n = (ulong)tk_os_probe_fds( &ctx->probe[i], fds, 2UL );
-        if( FD_UNLIKELY( cnt+n>out_fds_cnt ) ) FD_LOG_ERR(( "out_fds_cnt %lu", out_fds_cnt ));
-        for( ulong j=0UL; j<n; j++ ) out_fds[ cnt++ ] = fds[ j ];
-    }
-    return cnt;
-}
-
 /* ─── Run entry point ─── */
 
 static void
@@ -540,7 +501,7 @@ fd_topo_run_tile_t TK_DIAG_RUN = {
     .for_tpool                = 0,
     .max_event_sz             = NULL,
     .populate_allowed_seccomp = NULL,
-    .populate_allowed_fds     = tkdiag_populate_allowed_fds,
+    .populate_allowed_fds     = NULL,
     .scratch_align            = tkdiag_scratch_align_tile,
     .scratch_footprint        = tkdiag_scratch_footprint_tile,
     .loose_footprint          = NULL,

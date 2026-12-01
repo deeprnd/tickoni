@@ -69,12 +69,12 @@ extern fn tk_topo_wksp_set_numa_idx(topo: *Topo, wksp_idx: usize, numa_idx: usiz
 extern fn tk_topo_wksp_footprint(topo: *Topo, wksp_idx: usize) usize;
 extern fn tk_topo_wksp_part_max(topo: *Topo, wksp_idx: usize) usize;
 extern fn tk_topob_auto_layout(topo: *Topo, cpu_idx: [*]const usize) void;
-extern fn tk_topob_set_obj_property_ulong(topo: *Topo, obj_id: usize, key: [*:0]const u8, val: usize) void;
-extern fn tk_topob_set_tile_obj_property_ulong(topo: *Topo, tile_name: [*:0]const u8, tile_kind_id: usize, key: [*:0]const u8, val: usize) void;
-extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, alignment: *usize, footprint: *usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, event_count: usize, alignment: *usize, footprint: *usize) c_int;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: usize) usize;
+extern fn tk_tile_configure(topo: *Topo, tile_idx: usize, config: *const TileConfig) c_int;
+extern fn tk_tile_cnt() usize;
+extern fn tk_tile_name_at(i: usize) ?[*:0]const u8;
 extern fn tk_topo_tile_obj_id(topo: *const Topo, tile_id: usize) usize;
-extern fn tk_topo_tile_set_metric_port(topo: *Topo, tile_id: usize, port: c_ushort) void;
 extern fn tk_topo_tile_cpu_idx(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topo_tile_in_cnt(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topo_tile_out_cnt(topo: *const Topo, tile_id: usize) usize;
@@ -97,6 +97,7 @@ extern fn tk_topo_tile_kind_id(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topob_set_audit_watermark(topo: *Topo, obj_id: usize) void;
 extern fn tk_topo_audit_watermark_obj(topo: *const Topo) usize;
 extern fn tk_topo_wksp_cnt(topo: *const Topo) usize;
+extern fn tk_topo_wksp_name(topo: *const Topo, wksp_idx: usize) ?[*:0]const u8;
 extern fn tk_topo_obj_wksp_id(topo: *const Topo, obj_id: usize) usize;
 
 pub fn topobDebugWkspObjIds(topo: *Topo) void {
@@ -278,50 +279,56 @@ pub fn topobAutoLayout(topo: *Topo, cpu_idx: [*]const usize) void {
     tk_topob_auto_layout(topo, cpu_idx);
 }
 
-/// Set a ulong property on the topology's props POD for a given object.
-/// Used to inject tile-specific metadata (e.g. scratch requirements) before
-/// fd_topob_finish computes the layout.
-pub fn topobSetObjPropertyUlong(topo: *Topo, obj_id: usize, key: [*:0]const u8, val: usize) void {
-    tk_topob_set_obj_property_ulong(topo, obj_id, key, val);
-}
-
-/// Convenience: look up a tile by name, then set a ulong property on its
-/// "tile" object. Used by topo_build.zig to inject the metric tile's scratch
-/// requirements before fd_topob_finish computes the layout.
-pub fn topobSetTileObjPropertyUlong(topo: *Topo, tile_name: [*:0]const u8, tile_kind_id: usize, key: [*:0]const u8, val: usize) void {
-    tk_topob_set_tile_obj_property_ulong(topo, tile_name, tile_kind_id, key, val);
-}
-
 pub const ScratchRequirements = struct {
     alignment: usize,
     footprint: usize,
 };
 
-/// Return C-owned scratch requirements for a named tile. Each tile's values
-/// come from its own fd_topo_run_tile_t; a tile with no tile-local scratch
-/// requires one byte at alignment one.
-pub fn tickoniTileScratchRequirements(tile_name: [*:0]const u8) ScratchRequirements {
+/// Scratch requirements of the tile named `tile_name` in a run of
+/// `event_count` events, from its own fd_topo_run_tile_t in the tile table
+/// (shim/tk_tiles.c), configured as a built topology configures it. A tile
+/// with no tile-local scratch requires one byte at alignment one.
+pub fn tickoniTileScratchRequirements(tile_name: [*:0]const u8, event_count: u64) error{UnregisteredTile}!ScratchRequirements {
     var requirements: ScratchRequirements = undefined;
-    tk_topob_tickoni_tile_scratch_requirements(tile_name, &requirements.alignment, &requirements.footprint);
+    if (tk_topob_tickoni_tile_scratch_requirements(tile_name, @intCast(event_count), &requirements.alignment, &requirements.footprint) == 0)
+        return error.UnregisteredTile;
     return requirements;
 }
 
-/// Footprint-only view of `tickoniTileScratchRequirements`, for callers that
-/// do not need the alignment. The C side delegates, so the two always agree.
-pub fn tickoniTileScratchFootprint(tile_name: [*:0]const u8) usize {
-    return tk_topob_tickoni_tile_scratch_footprint(tile_name);
+/// Footprint-only view of `tickoniTileScratchRequirements`; 0 for a tile
+/// with no entry in the tile table.
+pub fn tickoniTileScratchFootprint(tile_name: [*:0]const u8, event_count: u64) usize {
+    return tk_topob_tickoni_tile_scratch_footprint(tile_name, @intCast(event_count));
+}
+
+/// The run parameters a tile takes, mirrored from tk_tile_config_t
+/// (topo_run/tk_tiles.h). Every process derives them from the same
+/// TopologySpec, so parent and child configure each tile identically.
+pub const TileConfig = extern struct {
+    event_count: u64,
+    case_seed: u64,
+    metric_port: u16,
+};
+
+/// Configure tile `tile_idx` through its tile-table entry, before
+/// `topobFinish` sizes its object. Fails for a tile with no entry.
+pub fn topoTileConfigure(topo: *Topo, tile_idx: usize, config: TileConfig) error{UnregisteredTile}!void {
+    if (tk_tile_configure(topo, tile_idx, &config) == 0) return error.UnregisteredTile;
+}
+
+/// The tile table's entries, by run-descriptor name: one per tile Tickoni
+/// can run.
+pub fn tileTableCount() usize {
+    return tk_tile_cnt();
+}
+
+pub fn tileTableNameAt(i: usize) ?[*:0]const u8 {
+    return tk_tile_name_at(i);
 }
 
 /// Return the scratch object id assigned by fd_topob_tile.
 pub fn topoTileObjId(topo: *const Topo, tile_id: usize) usize {
     return tk_topo_tile_obj_id(topo, tile_id);
-}
-
-/// Set prometheus_listen_port for the metric tile.
-/// Used by topo_build.zig to ensure the metric tile's HTTP server
-/// binds to the expected port (7999 from Firedancer config).
-pub fn topoTileSetMetricPort(topo: *Topo, tile_id: usize, port: c_ushort) void {
-    tk_topo_tile_set_metric_port(topo, tile_id, port);
 }
 
 pub fn topoTileCpuIdx(topo: *const Topo, tile_id: usize) usize {
@@ -436,9 +443,14 @@ pub fn topoObjWkspId(topo: *const Topo, obj_id: usize) usize {
 }
 
 /// Returns the number of declared workspaces in the topology.
-/// Used by tests to iterate and verify every workspace is joined.
 pub fn topoWkspCnt(topo: *const Topo) usize {
     return @as(usize, @intCast(tk_topo_wksp_cnt(topo)));
+}
+
+/// The name of workspace `wksp_idx`; `wksp_idx` must be below `topoWkspCnt`.
+pub fn topoWkspName(topo: *const Topo, wksp_idx: usize) [:0]const u8 {
+    std.debug.assert(wksp_idx < topoWkspCnt(topo));
+    return std.mem.span(tk_topo_wksp_name(topo, wksp_idx).?);
 }
 
 // ---------------------------------------------------------------------------

@@ -198,10 +198,3 @@ tk_os_probe_close( tk_os_probe_t * probe ) {
     probe->sched_fd = -1;
 }
 
-uint64_t
-tk_os_probe_fds( tk_os_probe_t const * probe, int * out, uint64_t cap ) {
-    uint64_t cnt = 0UL;
-    if( probe->stat_fd>=0  && cnt<cap ) out[ cnt++ ] = probe->stat_fd;
-    if( probe->sched_fd>=0 && cnt<cap ) out[ cnt++ ] = probe->sched_fd;
-    return cnt;
-}

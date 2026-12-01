@@ -73,8 +73,3 @@ tk_os_probe_close( tk_os_probe_t * probe ) {
     probe->os_handle = 0UL;
 }
 
-uint64_t
-tk_os_probe_fds( tk_os_probe_t const * probe, int * out, uint64_t cap ) {
-    (void)probe; (void)out; (void)cap;
-    return 0UL;
-}

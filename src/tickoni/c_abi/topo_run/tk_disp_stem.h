@@ -20,8 +20,7 @@ extern void * tk_get_disp_run_privileged_init( void );
 extern void * tk_get_disp_run_unprivileged_init( void );
 
 extern ulong tkdisp_tile_scratch_align( void );
-extern ulong tkdisp_tile_scratch_footprint( void );
-extern void  tkdisp_set_event_count( uint64_t event_count );
+extern ulong tkdisp_tile_scratch_footprint( ulong event_count );
 
 /* Installs the template a tkdisp sends for every PAYMENT event (decision O2:
    the tier, scope and prompt reference come from here, never from the event;

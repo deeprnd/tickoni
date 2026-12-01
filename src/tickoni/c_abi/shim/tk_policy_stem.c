@@ -139,15 +139,6 @@ tkpoly_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return footprint;
 }
 
-/* ─── Fixed-width behavior configuration ─── */
-
-static uint64_t tkpoly_event_count_param;
-
-void
-tkpoly_set_event_count( uint64_t event_count ) {
-    tkpoly_event_count_param = event_count;
-}
-
 /* ─── Pure policy helper ───
  *
  * Branch precedence: malformed > duplicate > high-amount.
@@ -311,7 +302,7 @@ tkpoly_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     ctx->policy_updates_applied = 0UL;
     ctx->policy_updates_denied = 0UL;
     ctx->warned_no_policy = 0;
-    ctx->event_count = tkpoly_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
 
     FD_LOG_NOTICE(( "tkpoly: privileged init ctx=%p", ctx ));
 }
@@ -390,6 +381,154 @@ tkpoly_during_frag( tkpoly_ctx_t * ctx,
     ctx->stage_sz = sizeof(TkEvent);
 }
 
+/* A policy update: apply it to the policy the tile holds when tkpoly allows
+   it, and stamp the result and the version after it on the event. */
+static uint8_t
+tkpoly_decide_policy_update( tkpoly_ctx_t * ctx, TkEvent * msg ) {
+    TkEventPolicyUpdate * u = &msg->body.policy_update;
+    uint8_t const cur = u->currency;
+    int const cur_ok = tk_currency_valid(cur);
+    uint8_t result = TK_POLICY_RESULT_NONE;
+    uint8_t const outcome = tkpoly_policy_update_helper(
+        msg->decision, (int)msg->duplicate, u->op, u->actor_role, cur,
+        cur_ok ? ctx->policy_present[cur] : 0, &result);
+    if (result == TK_POLICY_RESULT_APPLIED) {
+        /* APPLIED implies a supported currency: the helper checked it. */
+        if (u->op == TK_POLICY_OP_DELETE) {
+            ctx->policy_present[cur] = 0;
+            ctx->policy_limit_cents[cur] = 0;
+        } else {
+            ctx->policy_present[cur] = 1;
+            ctx->policy_limit_cents[cur] = u->limit_cents;
+        }
+        ctx->policy_version += 1U;
+        ctx->policy_updates_applied += 1UL;
+    } else if (result != TK_POLICY_RESULT_NONE) {
+        ctx->policy_updates_denied += 1UL;
+    }
+    u->result = result;
+    u->applied_version = ctx->policy_version;
+    FD_LOG_NOTICE(( "tkpoly: policy update op=%u role=%u currency=%u result=%u version=%u present=%d limit=%ldc",
+                    (uint)u->op, (uint)u->actor_role, (uint)cur, (uint)result, (uint)ctx->policy_version,
+                    cur_ok ? ctx->policy_present[cur] : 0,
+                    cur_ok ? (long)ctx->policy_limit_cents[cur] : 0L ));
+    return outcome;
+}
+
+/* A payment, decided under the policy the tile holds for its currency. */
+static uint8_t
+tkpoly_decide_payment( tkpoly_ctx_t * ctx, TkEvent * msg ) {
+    /* The policy version this payment is decided under: tkaudt records
+       it as the decision's rule_id and header policy version. */
+    msg->body.payment.policy_version = ctx->policy_version;
+    uint8_t const cur = msg->body.payment.currency;
+    int const cur_ok = tk_currency_valid(cur);
+    int const present = cur_ok ? ctx->policy_present[cur] : 0;
+    uint8_t const outcome = tkpoly_payment_helper(
+        msg->decision,
+        (int)msg->duplicate,
+        msg->body.payment.amount_cents,
+        cur,
+        present,
+        cur_ok ? ctx->policy_limit_cents[cur] : 0);
+    if (outcome == (uint8_t)POLICY_DENY && !cur_ok) {
+        FD_LOG_WARNING(( "tkpoly: payment denied: unsupported currency=%u source_offset=%lu",
+                         (uint)cur, (ulong)msg->source_offset ));
+    } else if (outcome == (uint8_t)POLICY_DENY && !present && !ctx->warned_no_policy) {
+        ctx->warned_no_policy = 1;
+        FD_LOG_WARNING(( "tkpoly: payment denied: no policy is set for currency=%u (a policy_admin must create one)",
+                         (uint)cur ));
+    }
+    return outcome;
+}
+
+/* A kind with no branch of its own is denied by default (SEC-17).  tknorm
+   should have rejected it; tkpoly fails closed rather than rely on that.
+   Malformed and duplicate keep their usual precedence so tknorm's attribution
+   of a malformed event survives. */
+static uint8_t
+tkpoly_decide_unknown( TkEvent const * msg ) {
+    uint8_t outcome;
+    if (msg->decision == (uint8_t)POLICY_MALFORMED_DROP)
+        outcome = (uint8_t)POLICY_MALFORMED_DROP;
+    else if (msg->duplicate)
+        outcome = (uint8_t)POLICY_DUPLICATE_DROP;
+    else
+        outcome = (uint8_t)POLICY_DENY;
+    FD_LOG_WARNING(( "tkpoly: unknown event kind=%u source_offset=%lu outcome=%u",
+                     (uint)msg->kind, (ulong)msg->source_offset, (uint)outcome ));
+    return outcome;
+}
+
+/* The helper returns MALFORMED_DROP only for an incoming malformed_drop,
+   which tknorm already decided and attributed.  Preserving both is the
+   point: a malformed source fact still has to reach tkaudt carrying the
+   producer that rejected it.  A preserved upstream verdict keeps its
+   decision and attribution the same way.  Every other outcome is tkpoly's. */
+static void
+tkpoly_stamp( tkpoly_ctx_t * ctx, TkEvent * msg, uint8_t outcome ) {
+    msg->decision = outcome;
+    /* Exactly the six tile-id bytes.  TILE_ID_TKPOLY is a string
+       literal, so sizeof() would also copy its terminator one byte past
+       the field. */
+    memcpy(msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by));
+
+    /* allowed/denied count payment, agent-request and unknown-kind
+       decisions; policy updates have their own counters. */
+    if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE) {
+        if (outcome == (uint8_t)POLICY_DENY)
+            ctx->denied += 1;
+        else if (outcome == (uint8_t)POLICY_ALLOW)
+            ctx->allowed += 1;
+    }
+    /* DUPLICATE_DROP is owned by tkpoly but is neither allowed nor
+       denied; tkdedu already counted it. */
+}
+
+/* CNC slot schema (tk_cnc_app.h, mapped by tile_registry.zig). */
+static void
+tkpoly_publish_counters( tkpoly_ctx_t * ctx ) {
+    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_ALLOWED, ctx->allowed);
+    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_DENIED, ctx->denied);
+    /* The policy the tile holds, readable without a reply link: updates
+       applied and denied, the version, then one limit gauge per currency
+       (0 while that currency has no policy; tknorm requires a created or
+       updated limit to be > 0, so nonzero means present). */
+    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_UPDATES_APPLIED, ctx->policy_updates_applied);
+    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_UPDATES_DENIED, ctx->policy_updates_denied);
+    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_POLICY_VERSION, (uint64_t)ctx->policy_version);
+    for (ulong c = 1UL; c < (ulong)TK_CURRENCY_CNT; c++)
+        stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_LIMIT0 + c - 1UL,
+                            ctx->policy_present[c] ? (uint64_t)ctx->policy_limit_cents[c] : 0UL);
+}
+
+/* The run-end control: forwarded on every output, then the tile stops. */
+static void
+tkpoly_forward_run_end( tkpoly_ctx_t * ctx, TkEvent * msg, fd_stem_context_t * stem ) {
+    if( FD_UNLIKELY( !tk_event_run_end_ok( msg ) ) ) FD_LOG_ERR(( "tkpoly: malformed run-end event" ));
+    msg->pipeline_hops += 1;
+    stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+    if( ctx->disp_out!=ULONG_MAX )
+        stk_link_out_publish(&ctx->out[ctx->disp_out], stem, ctx->disp_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
+    ctx->input_exhausted = 1;
+}
+
+/* The outcome of one event: a preserved upstream verdict, or tkpoly's own
+   decision for the event's kind. */
+static uint8_t
+tkpoly_decide( tkpoly_ctx_t * ctx, TkEvent * msg, int preserved ) {
+    if (preserved) {
+        FD_LOG_WARNING(( "tkpoly: upstream verdict preserved kind=%u source_offset=%lu decision=%u",
+                         (uint)msg->kind, (ulong)msg->source_offset, (uint)msg->decision ));
+        return msg->decision;
+    }
+    if (msg->kind == TK_EVENT_KIND_POLICY_UPDATE) return tkpoly_decide_policy_update(ctx, msg);
+    if (msg->kind == TK_EVENT_KIND_PAYMENT)       return tkpoly_decide_payment(ctx, msg);
+    if (msg->kind == TK_EVENT_KIND_AGENT_REQUEST)
+        return tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
+    return tkpoly_decide_unknown(msg);
+}
+
 static void
 tkpoly_after_frag( tkpoly_ctx_t *      ctx,
                    ulong               in_idx,
@@ -418,12 +557,7 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
     TkEvent * msg = &ctx->staged_message;
 
     if( msg->kind==TK_EVENT_KIND_RUN_END ) {
-        if( FD_UNLIKELY( !tk_event_run_end_ok( msg ) ) ) FD_LOG_ERR(( "tkpoly: malformed run-end event" ));
-        msg->pipeline_hops += 1;
-        stk_link_out_publish(&ctx->out[ctx->audit_out], stem, ctx->audit_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
-        if( ctx->disp_out!=ULONG_MAX )
-            stk_link_out_publish(&ctx->out[ctx->disp_out], stem, ctx->disp_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
-        ctx->input_exhausted = 1;
+        tkpoly_forward_run_end(ctx, msg, stem);
         return;
     }
     msg->flags &= (uint8_t)~TK_EVENT_FLAG_DISPATCHED;
@@ -438,98 +572,9 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
        its decision and attribution and is published on the audit path only. */
     int const preserved = tkpoly_upstream_verdict_preserved(msg->decision);
 
-    uint8_t outcome;
-    if (preserved) {
-        outcome = msg->decision;
-        FD_LOG_WARNING(( "tkpoly: upstream verdict preserved kind=%u source_offset=%lu decision=%u",
-                         (uint)msg->kind, (ulong)msg->source_offset, (uint)outcome ));
-    } else if (msg->kind == TK_EVENT_KIND_POLICY_UPDATE) {
-        TkEventPolicyUpdate * u = &msg->body.policy_update;
-        uint8_t const cur = u->currency;
-        int const cur_ok = tk_currency_valid(cur);
-        uint8_t result = TK_POLICY_RESULT_NONE;
-        outcome = tkpoly_policy_update_helper(
-            msg->decision, (int)msg->duplicate, u->op, u->actor_role, cur,
-            cur_ok ? ctx->policy_present[cur] : 0, &result);
-        if (result == TK_POLICY_RESULT_APPLIED) {
-            /* APPLIED implies a supported currency: the helper checked it. */
-            if (u->op == TK_POLICY_OP_DELETE) {
-                ctx->policy_present[cur] = 0;
-                ctx->policy_limit_cents[cur] = 0;
-            } else {
-                ctx->policy_present[cur] = 1;
-                ctx->policy_limit_cents[cur] = u->limit_cents;
-            }
-            ctx->policy_version += 1U;
-            ctx->policy_updates_applied += 1UL;
-        } else if (result != TK_POLICY_RESULT_NONE) {
-            ctx->policy_updates_denied += 1UL;
-        }
-        u->result = result;
-        u->applied_version = ctx->policy_version;
-        FD_LOG_NOTICE(( "tkpoly: policy update op=%u role=%u currency=%u result=%u version=%u present=%d limit=%ldc",
-                        (uint)u->op, (uint)u->actor_role, (uint)cur, (uint)result, (uint)ctx->policy_version,
-                        cur_ok ? ctx->policy_present[cur] : 0,
-                        cur_ok ? (long)ctx->policy_limit_cents[cur] : 0L ));
-    } else if (msg->kind == TK_EVENT_KIND_PAYMENT) {
-        uint8_t const cur = msg->body.payment.currency;
-        int const cur_ok = tk_currency_valid(cur);
-        int const present = cur_ok ? ctx->policy_present[cur] : 0;
-        outcome = tkpoly_payment_helper(
-            msg->decision,
-            (int)msg->duplicate,
-            msg->body.payment.amount_cents,
-            cur,
-            present,
-            cur_ok ? ctx->policy_limit_cents[cur] : 0);
-        if (outcome == (uint8_t)POLICY_DENY && !cur_ok) {
-            FD_LOG_WARNING(( "tkpoly: payment denied: unsupported currency=%u source_offset=%lu",
-                             (uint)cur, (ulong)msg->source_offset ));
-        } else if (outcome == (uint8_t)POLICY_DENY && !present && !ctx->warned_no_policy) {
-            ctx->warned_no_policy = 1;
-            FD_LOG_WARNING(( "tkpoly: payment denied: no policy is set for currency=%u (a policy_admin must create one)",
-                             (uint)cur ));
-        }
-    } else if (msg->kind == TK_EVENT_KIND_AGENT_REQUEST) {
-        outcome = tkpoly_agent_request_helper(msg->decision, (int)msg->duplicate);
-    } else {
-        /* A kind with no branch above is denied by default (SEC-17).  tknorm
-           should have rejected it; tkpoly fails closed rather than rely on
-           that.  Malformed and duplicate keep their usual precedence so
-           tknorm's attribution of a malformed event survives. */
-        if (msg->decision == (uint8_t)POLICY_MALFORMED_DROP)
-            outcome = (uint8_t)POLICY_MALFORMED_DROP;
-        else if (msg->duplicate)
-            outcome = (uint8_t)POLICY_DUPLICATE_DROP;
-        else
-            outcome = (uint8_t)POLICY_DENY;
-        FD_LOG_WARNING(( "tkpoly: unknown event kind=%u source_offset=%lu outcome=%u",
-                         (uint)msg->kind, (ulong)msg->source_offset, (uint)outcome ));
-    }
-
-    /* The helper returns MALFORMED_DROP only for an incoming malformed_drop,
-       which tknorm already decided and attributed.  Preserving both is the
-       point: a malformed source fact still has to reach tkaudt carrying the
-       producer that rejected it.  A preserved upstream verdict keeps its
-       decision and attribution the same way. */
-    if (!preserved && outcome != (uint8_t)POLICY_MALFORMED_DROP) {
-        msg->decision = outcome;
-        /* Exactly the six tile-id bytes.  TILE_ID_TKPOLY is a string
-           literal, so sizeof() would also copy its terminator one byte past
-           the field. */
-        memcpy(msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by));
-
-        /* allowed/denied count payment, agent-request and unknown-kind
-           decisions; policy updates have their own counters. */
-        if (msg->kind != TK_EVENT_KIND_POLICY_UPDATE) {
-            if (outcome == (uint8_t)POLICY_DENY)
-                ctx->denied += 1;
-            else if (outcome == (uint8_t)POLICY_ALLOW)
-                ctx->allowed += 1;
-        }
-        /* DUPLICATE_DROP is owned by tkpoly but is neither allowed nor
-           denied; tkdedu already counted it. */
-    }
+    uint8_t const outcome = tkpoly_decide(ctx, msg, preserved);
+    if (!preserved && outcome != (uint8_t)POLICY_MALFORMED_DROP)
+        tkpoly_stamp(ctx, msg, outcome);
 
     /* Publish the decided message.  A financial rejection is still a valid
        transport message, so every committed event is forwarded — allow, deny,
@@ -542,29 +587,15 @@ tkpoly_after_frag( tkpoly_ctx_t *      ctx,
         stk_link_out_publish(&ctx->out[ctx->disp_out], stem, ctx->disp_out, TK_LINK_SIG_EVENT, msg, ctx->stage_sz);
 
     ctx->processed += 1;
-
-    /* CNC slot schema (tk_cnc_app.h, mapped by tile_registry.zig). */
-    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_ALLOWED, ctx->allowed);
-    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_DENIED, ctx->denied);
-    /* The policy the tile holds, readable without a reply link: updates
-       applied and denied, the version, then one limit gauge per currency
-       (0 while that currency has no policy; tknorm requires a created or
-       updated limit to be > 0, so nonzero means present). */
-    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_UPDATES_APPLIED, ctx->policy_updates_applied);
-    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_UPDATES_DENIED, ctx->policy_updates_denied);
-    stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_POLICY_VERSION, (uint64_t)ctx->policy_version);
-    for (ulong c = 1UL; c < (ulong)TK_CURRENCY_CNT; c++)
-        stk_publish_counter(ctx->cnc, (ulong)TK_CNC_TKPOLY_LIMIT0 + c - 1UL,
-                            ctx->policy_present[c] ? (uint64_t)ctx->policy_limit_cents[c] : 0UL);
+    tkpoly_publish_counters(ctx);
 
     /* Diagnostic fragment: the cumulative counters just committed.  It goes to
-       an unreliable link, so it draws no credit and STEM_BURST stays 1. */
-    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
-                     ctx->denied + ctx->transport_dropped, 0UL);
-
-    /* Gate on processed, never allowed+denied: duplicate and malformed events
+       an unreliable link, so it draws no credit and STEM_BURST stays 1.
+       Gate on processed, never allowed+denied: duplicate and malformed events
        count toward completion too, so the tile self-exits on the Nth
        committed message instead of waiting for an (N+1)th that never comes. */
+    stk_diag_publish(&ctx->diag, stem, in_idx, seq, ctx->processed,
+                     ctx->denied + ctx->transport_dropped, 0UL);
 }
 
 /* ─── Run entry point ─── */

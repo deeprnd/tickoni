@@ -280,8 +280,6 @@ tkagnt_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
 
 /* ─── Behavior configuration (set by the Zig child before the tile runs) ─── */
 
-static uint64_t      tkagnt_event_count_param;
-
 /* The prompt table: content-addressed prompts, installed by tkagnt_set_prompt
    before the tile runs.  A bounded per-process store, like tkmodl's capture
    store; an agent request names an entry by (prompt_hash, prompt_len). */
@@ -293,11 +291,6 @@ static TkAgentHooks  tkagnt_hooks_param;
 static int           tkagnt_hooks_set;
 static int           tkagnt_route_set[TK_AGENT_TIER_COUNT];
 static uint8_t       tkagnt_route_kind[TK_AGENT_TIER_COUNT];
-
-void
-tkagnt_set_event_count( uint64_t event_count ) {
-    tkagnt_event_count_param = event_count;
-}
 
 /* Registers the Zig-owned decision hooks.  Returns 0 on success, nonzero if
    either hook is missing. */
@@ -404,7 +397,7 @@ tkagnt_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
 
     memset( ctx, 0, sizeof(*ctx) );
     ctx->hooks       = tkagnt_hooks_param;
-    ctx->event_count = tkagnt_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
     ctx->rxbuf       = tkagnt_rxbuf_of( ctx );
     ctx->slotbuf     = tkagnt_slotbuf_of( ctx );
     ctx->audit_seq   = 1UL;
@@ -445,28 +438,10 @@ tkagnt_tier_of_kind( ulong kind_id ) {
     return -1L;
 }
 
+/* Inputs: one result link per configured tier (bound by the producing tkmodl
+   instance's kind_id), and exactly one request link. */
 static void
-tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
-    void * scratch = fd_topo_obj_laddr( (fd_topo_t *)topo, tile->tile_obj_id );
-    tkagnt_ctx_t * ctx = STK_GET_CTX(tkagnt_ctx_t, scratch, TKAGNT_CTX_ALIGN);
-
-    STK_UNPRIV_INIT(topo, tile, ctx);
-    if( FD_UNLIKELY( !ctx->cnc ) )
-        FD_LOG_ERR(( "tkagnt: CNC object not found for tile %lu", tile->id ));
-    /* The pipeline outputs are every output but the optional diagnostic link,
-       which stk_diag_out_init requires to be last. */
-    ulong pipeline_out_cnt = tile->out_cnt - ( stk_diag_out_find( topo, tile )!=ULONG_MAX ? 1UL : 0UL );
-    stk_diag_out_init( &ctx->diag, topo, tile, pipeline_out_cnt );
-
-    if( FD_UNLIKELY( tile->in_cnt<2UL || tile->in_cnt>TKAGNT_MAX_INS ) )
-        FD_LOG_ERR(( "tkagnt: expected 2..%lu input links, found %lu", TKAGNT_MAX_INS, tile->in_cnt ));
-    if( FD_UNLIKELY( pipeline_out_cnt<3UL || pipeline_out_cnt>TKAGNT_MAX_OUTS ) )
-        FD_LOG_ERR(( "tkagnt: expected 3..%lu pipeline output links, found %lu", TKAGNT_MAX_OUTS, pipeline_out_cnt ));
-    ctx->in_cnt  = tile->in_cnt;
-    ctx->out_cnt = tile->out_cnt;
-
-    /* Inputs: one result link per configured tier (bound by the producing
-       tkmodl instance's kind_id), and exactly one request link. */
+tkagnt_bind_inputs( tkagnt_ctx_t * ctx, fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     ulong req_in = ULONG_MAX;
     for( ulong i=0UL; i<tile->in_cnt; i++ ) {
         fd_topo_tile_t const * producer = tkagnt_link_producer( topo, tile->in_link_id[i] );
@@ -492,13 +467,18 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     if( FD_UNLIKELY( req_in==ULONG_MAX ) )
         FD_LOG_ERR(( "tkagnt: no agent request input" ));
     ctx->req_in = req_in;
+}
 
-    /* Outputs: one request link per configured tier (bound by the consuming
-       tkmodl instance), the audit link (tkaudt) and the terminal link (tkdisp). */
+/* Outputs: one request link per configured tier (bound by the consuming
+   tkmodl instance), the audit link (tkaudt) and the terminal link (tkdisp).
+   Counts the tier request links and the idle tool links found. */
+static void
+tkagnt_bind_outputs( tkagnt_ctx_t * ctx, fd_topo_t const * topo, fd_topo_tile_t const * tile,
+                     ulong pipeline_out_cnt, ulong * model_outs, ulong * tool_outs ) {
     ctx->audit_out = ULONG_MAX;
     ctx->term_out  = ULONG_MAX;
-    ulong model_outs = 0UL;
-    ulong tool_outs  = 0UL;
+    *model_outs = 0UL;
+    *tool_outs  = 0UL;
     for( ulong o=0UL; o<pipeline_out_cnt; o++ ) {
         fd_topo_tile_t const * consumer = tkagnt_link_consumer( topo, tile->out_link_id[o] );
         if( FD_UNLIKELY( !consumer ) )
@@ -511,7 +491,7 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
             if( FD_UNLIKELY( ctx->model_out[tier]!=ULONG_MAX ) )
                 FD_LOG_ERR(( "tkagnt: tier %ld has more than one request link", tier ));
             ctx->model_out[tier] = o;
-            model_outs++;
+            (*model_outs)++;
             need = (ulong)TK_MP_LINK_MTU;
         } else if( strcmp( consumer->name, TILE_ID_TKAUDT )==0 ) {
             if( FD_UNLIKELY( ctx->audit_out!=ULONG_MAX ) ) FD_LOG_ERR(( "tkagnt: more than one audit output" ));
@@ -526,8 +506,8 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
                (the agent is one request, one model dispatch, one result), so
                nothing is ever published here; the link is declared, bound and
                left idle. */
-            if( FD_UNLIKELY( tool_outs ) ) FD_LOG_ERR(( "tkagnt: more than one tool output" ));
-            tool_outs++;
+            if( FD_UNLIKELY( *tool_outs ) ) FD_LOG_ERR(( "tkagnt: more than one tool output" ));
+            (*tool_outs)++;
             continue;
         } else {
             FD_LOG_ERR(( "tkagnt: output %lu goes to unexpected tile %s", o, consumer->name ));
@@ -537,9 +517,14 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     }
     if( FD_UNLIKELY( ctx->audit_out==ULONG_MAX ) ) FD_LOG_ERR(( "tkagnt: no audit output (tkaudt)" ));
     if( FD_UNLIKELY( ctx->term_out==ULONG_MAX ) )  FD_LOG_ERR(( "tkagnt: no terminal-result output (tkdisp)" ));
+}
 
-    /* Every configured tier has exactly one request link and one result link;
-       an extra or missing link is a topology the contract does not describe. */
+/* Every configured tier has exactly one request link and one result link;
+   an extra or missing link is a topology the contract does not describe.
+   Returns the number of configured tiers. */
+static ulong
+tkagnt_check_tiers( tkagnt_ctx_t * ctx, fd_topo_tile_t const * tile,
+                    ulong pipeline_out_cnt, ulong model_outs, ulong tool_outs ) {
     ulong tiers = 0UL;
     for( ulong t=0UL; t<TKAGNT_TIERS; t++ ) {
         int has_out = ctx->model_out[t]!=ULONG_MAX;
@@ -550,6 +535,33 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     }
     if( FD_UNLIKELY( tiers==0UL || tile->in_cnt!=1UL+tiers || pipeline_out_cnt!=tiers+2UL+tool_outs || model_outs!=tiers ) )
         FD_LOG_ERR(( "tkagnt: link counts (in %lu, pipeline out %lu) do not match %lu configured tiers", tile->in_cnt, pipeline_out_cnt, tiers ));
+    return tiers;
+}
+
+static void
+tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
+    void * scratch = fd_topo_obj_laddr( (fd_topo_t *)topo, tile->tile_obj_id );
+    tkagnt_ctx_t * ctx = STK_GET_CTX(tkagnt_ctx_t, scratch, TKAGNT_CTX_ALIGN);
+
+    STK_UNPRIV_INIT(topo, tile, ctx);
+    if( FD_UNLIKELY( !ctx->cnc ) )
+        FD_LOG_ERR(( "tkagnt: CNC object not found for tile %lu", tile->id ));
+    /* The pipeline outputs are every output but the optional diagnostic link,
+       which stk_diag_out_init requires to be last. */
+    ulong pipeline_out_cnt = tile->out_cnt - ( stk_diag_out_find( topo, tile )!=ULONG_MAX ? 1UL : 0UL );
+    stk_diag_out_init( &ctx->diag, topo, tile, pipeline_out_cnt );
+
+    if( FD_UNLIKELY( tile->in_cnt<2UL || tile->in_cnt>TKAGNT_MAX_INS ) )
+        FD_LOG_ERR(( "tkagnt: expected 2..%lu input links, found %lu", TKAGNT_MAX_INS, tile->in_cnt ));
+    if( FD_UNLIKELY( pipeline_out_cnt<3UL || pipeline_out_cnt>TKAGNT_MAX_OUTS ) )
+        FD_LOG_ERR(( "tkagnt: expected 3..%lu pipeline output links, found %lu", TKAGNT_MAX_OUTS, pipeline_out_cnt ));
+    ctx->in_cnt  = tile->in_cnt;
+    ctx->out_cnt = tile->out_cnt;
+
+    tkagnt_bind_inputs( ctx, topo, tile );
+    ulong model_outs, tool_outs;
+    tkagnt_bind_outputs( ctx, topo, tile, pipeline_out_cnt, &model_outs, &tool_outs );
+    ulong tiers = tkagnt_check_tiers( ctx, tile, pipeline_out_cnt, model_outs, tool_outs );
 
     /* Read-only join of the committed-order watermark tkaudt publishes. */
     ulong wm_obj = tk_topo_audit_watermark_obj( topo );
@@ -652,6 +664,34 @@ tkagnt_route( tkagnt_ctx_t * ctx, uint8_t request_type, uint8_t requested_tier )
 
 /* ─── Admission ─── */
 
+/* An admitted, routed run: its model request goes into a free slot until
+   dispatch, or the run is refused for capacity. */
+static void
+tkagnt_stage_model_request( tkagnt_ctx_t * ctx, tkagnt_run_t * r, TkAgentRequestMsg const * req,
+                            uint8_t const * prompt ) {
+    long slot = tkagnt_free_slot( ctx );
+    if( slot<0 ) { tkagnt_resolve( ctx, r, TK_AGENT_OUT_CAPACITY, 0 ); return; }
+
+    /* The model request is the scope with the agent's ordinal as request_id and
+       no declared prompt hash (tkmodl computes it from the bytes it receives),
+       followed by the prompt. */
+    ulong prompt_len = req->prompt_ref.prompt_len;
+    ModelRequestMsg scope = req->scope;
+    scope.request_id  = r->agent_seq;
+    scope.prompt_hash = 0UL;
+    uint8_t * dst = tkagnt_slot_buf( ctx, slot );
+    memcpy( dst, &scope, sizeof(scope) );
+    memcpy( dst+sizeof(scope), prompt, prompt_len );
+    ctx->slots[slot].used = 1;
+    ctx->slots[slot].len  = sizeof(scope) + prompt_len;
+    r->slot        = (int8_t)slot;
+    r->prompt_hash = req->prompt_ref.prompt_hash;
+    r->deadline    = req->scope.timeout_ms
+                   ? (tk_ns_t)req->scope.timeout_ms*TKAGNT_NS_PER_MS
+                   : TKAGNT_DEFAULT_MODEL_TIMEOUT_NS;     /* a duration until dispatch completes */
+    r->state       = RUN_ADMITTED;
+}
+
 /* A whole agent request is staged.  Accept it as the next run: assign its
    admission ordinal, resolve its prompt, ask the Zig router where it goes, and
    either stage its model request in a slot or resolve it as denied. */
@@ -708,28 +748,7 @@ tkagnt_admit( tkagnt_ctx_t * ctx ) {
         return;
     }
     r->tier = d.tier;
-
-    long slot = tkagnt_free_slot( ctx );
-    if( slot<0 ) { tkagnt_resolve( ctx, r, TK_AGENT_OUT_CAPACITY, 0 ); return; }
-
-    /* The model request is the scope with the agent's ordinal as request_id and
-       no declared prompt hash (tkmodl computes it from the bytes it receives),
-       followed by the prompt. */
-    ulong prompt_len = req->prompt_ref.prompt_len;
-    ModelRequestMsg scope = req->scope;
-    scope.request_id  = seq;
-    scope.prompt_hash = 0UL;
-    uint8_t * dst = tkagnt_slot_buf( ctx, slot );
-    memcpy( dst, &scope, sizeof(scope) );
-    memcpy( dst+sizeof(scope), prompt, prompt_len );
-    ctx->slots[slot].used = 1;
-    ctx->slots[slot].len  = sizeof(scope) + prompt_len;
-    r->slot        = (int8_t)slot;
-    r->prompt_hash = req->prompt_ref.prompt_hash;
-    r->deadline    = req->scope.timeout_ms
-                   ? (tk_ns_t)req->scope.timeout_ms*TKAGNT_NS_PER_MS
-                   : TKAGNT_DEFAULT_MODEL_TIMEOUT_NS;     /* a duration until dispatch completes */
-    r->state       = RUN_ADMITTED;
+    tkagnt_stage_model_request( ctx, r, req, prompt );
 }
 
 /* ─── Results ─── */
@@ -742,6 +761,46 @@ tkagnt_awaiting( tkagnt_ctx_t * ctx, ulong tier ) {
         if( r->state==RUN_AWAIT && r->tier==tier ) return r;
     }
     return NULL;
+}
+
+/* What a verified result means is Zig's decision (the interpret hook); this
+   checks the directive and returns the run's outcome. */
+static uint8_t
+tkagnt_interpret( tkagnt_ctx_t * ctx, tkagnt_run_t * r, uint8_t const * content, ulong content_len,
+                  ulong tier, uint8_t model_decision ) {
+    TkAgentInterpretQuery q;
+    memset( &q, 0, sizeof(q) );
+    q.content        = content;
+    q.content_len    = (uint32_t)content_len;
+    q.request_type   = r->request_type;
+    q.source_tier    = (uint8_t)tier;
+    q.model_decision = model_decision;
+    TkAgentInterpretDirective d = ctx->hooks.interpret( &q );
+
+    uint8_t outcome;
+    if( d.action==TK_AGENT_ACT_FINAL ) {
+        outcome = TK_AGENT_OUT_OK;
+        if( d.confidence>TK_AGENT_CONF_HIGH ||
+            ( d.recommended_tier!=TK_AGENT_TIER_NONE && d.recommended_tier>=TK_AGENT_TIER_COUNT ) )
+            outcome = TK_AGENT_OUT_INVALID_CONTENT;     /* a malformed directive fails closed */
+        else {
+            r->confidence       = d.confidence;
+            r->recommended_tier = d.recommended_tier;
+            if( r->request_type==TK_AGENT_REQ_EMBEDDING ) ctx->embeddings += 1UL;
+        }
+    } else if( d.action==TK_AGENT_ACT_FAIL ) {
+        switch( d.why ) {
+        case TK_AGENT_WHY_MODEL_DENIED:      outcome = TK_AGENT_OUT_MODEL_DENIED;      break;
+        case TK_AGENT_WHY_INVALID_TIER:      outcome = TK_AGENT_OUT_INVALID_TIER;      break;
+        case TK_AGENT_WHY_CONTENT_TOO_LARGE: outcome = TK_AGENT_OUT_CONTENT_TOO_LARGE; break;
+        default:                             outcome = TK_AGENT_OUT_INVALID_CONTENT;   break;
+        }
+        r->confidence       = d.confidence;
+        r->recommended_tier = d.recommended_tier<TK_AGENT_TIER_COUNT ? d.recommended_tier : TK_AGENT_TIER_NONE;
+    } else {
+        outcome = TK_AGENT_OUT_INVALID_CONTENT;
+    }
+    return outcome;
 }
 
 /* A complete, verified result stream from `tier` is in rx[model_in[tier]]. */
@@ -794,40 +853,7 @@ tkagnt_on_result( tkagnt_ctx_t * ctx, ulong tier ) {
         return;
     }
 
-    /* What the result means is Zig's decision. */
-    TkAgentInterpretQuery q;
-    memset( &q, 0, sizeof(q) );
-    q.content        = content;
-    q.content_len    = (uint32_t)content_len;
-    q.request_type   = r->request_type;
-    q.source_tier    = (uint8_t)tier;
-    q.model_decision = res.decision;
-    TkAgentInterpretDirective d = ctx->hooks.interpret( &q );
-
-    uint8_t outcome;
-    if( d.action==TK_AGENT_ACT_FINAL ) {
-        outcome = TK_AGENT_OUT_OK;
-        if( d.confidence>TK_AGENT_CONF_HIGH ||
-            ( d.recommended_tier!=TK_AGENT_TIER_NONE && d.recommended_tier>=TK_AGENT_TIER_COUNT ) )
-            outcome = TK_AGENT_OUT_INVALID_CONTENT;     /* a malformed directive fails closed */
-        else {
-            r->confidence       = d.confidence;
-            r->recommended_tier = d.recommended_tier;
-            if( r->request_type==TK_AGENT_REQ_EMBEDDING ) ctx->embeddings += 1UL;
-        }
-    } else if( d.action==TK_AGENT_ACT_FAIL ) {
-        switch( d.why ) {
-        case TK_AGENT_WHY_MODEL_DENIED:      outcome = TK_AGENT_OUT_MODEL_DENIED;      break;
-        case TK_AGENT_WHY_INVALID_TIER:      outcome = TK_AGENT_OUT_INVALID_TIER;      break;
-        case TK_AGENT_WHY_CONTENT_TOO_LARGE: outcome = TK_AGENT_OUT_CONTENT_TOO_LARGE; break;
-        default:                             outcome = TK_AGENT_OUT_INVALID_CONTENT;   break;
-        }
-        r->confidence       = d.confidence;
-        r->recommended_tier = d.recommended_tier<TK_AGENT_TIER_COUNT ? d.recommended_tier : TK_AGENT_TIER_NONE;
-    } else {
-        outcome = TK_AGENT_OUT_INVALID_CONTENT;
-    }
-    tkagnt_resolve( ctx, r, outcome, 1 );
+    tkagnt_resolve( ctx, r, tkagnt_interpret( ctx, r, content, content_len, tier, res.decision ), 1 );
 }
 
 /* A result stream from `tier` failed reassembly.  If the failed message is the
@@ -962,41 +988,40 @@ tkagnt_build_result( tkagnt_run_t const * r, TkAgentResultMsg * m ) {
     memcpy( m->model_id, r->model_id, sizeof(m->model_id) );
 }
 
+/* Partial streams that stall are dropped, not held forever. */
 static void
-tkagnt_after_credit( tkagnt_ctx_t *      ctx,
-                     fd_stem_context_t * stem,
-                     int *               opt_poll_in,
-                     int *               charge_busy ) {
-    tk_ns_t now = (tk_ns_t)fd_log_wallclock_nanos();
-    ulong budget = TKAGNT_STEM_BURST;
-
-    /* Partial streams that stall are dropped, not held forever. */
+tkagnt_poll_partials( tkagnt_ctx_t * ctx, tk_ns_t now ) {
     for( ulong i=0UL; i<ctx->in_cnt; i++ ) {
         if( i==ctx->req_in ) continue;     /* requests are whole fragments */
         tk_mp_status_t st = tk_mp_rx_poll( &ctx->rx[i], now );
         if( st==TK_MP_ERR_TIMEOUT ) tkagnt_on_result_failure( ctx, (ulong)ctx->in_tier[i] );
     }
+}
 
-    /* Administrative drain: stop dispatching, fail what has not been sent. */
+/* Administrative drain: stop dispatching, fail what has not been sent. */
+static void
+tkagnt_drain( tkagnt_ctx_t * ctx, tk_ns_t now ) {
     if( !ctx->draining && ctx->cnc && fd_cnc_signal_query( (fd_cnc_t *)ctx->cnc )==FD_CNC_SIGNAL_HALT ) {
         ctx->draining       = 1;
         ctx->drain_deadline = now + TKAGNT_DRAIN_DEADLINE_NS;
     }
-    if( ctx->draining ) {
-        for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
-            tkagnt_run_t * r = tkagnt_run_at( ctx, s );
-            if( r->state==RUN_ADMITTED ) tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 );
-            /* A dispatch still unanswered at the deadline is cancelled. */
-            if( r->state==RUN_AWAIT && now>ctx->drain_deadline ) {
-                ctx->inst_busy[r->tier] = 0;
-                tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 );
-            }
+    if( !ctx->draining ) return;
+    for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
+        tkagnt_run_t * r = tkagnt_run_at( ctx, s );
+        if( r->state==RUN_ADMITTED ) tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 );
+        /* A dispatch still unanswered at the deadline is cancelled. */
+        if( r->state==RUN_AWAIT && now>ctx->drain_deadline ) {
+            ctx->inst_busy[r->tier] = 0;
+            tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 );
         }
     }
+}
 
-    /* 1. Terminal results, in admission order, once the audit record is
-          committed (the watermark has reached the run's ordinal). */
-    while( budget && ctx->term_seq<ctx->audit_seq ) {
+/* 1. Terminal results, in admission order, once the audit record is
+      committed (the watermark has reached the run's ordinal). */
+static void
+tkagnt_publish_terminals( tkagnt_ctx_t * ctx, fd_stem_context_t * stem, ulong * budget, int * charge_busy ) {
+    while( *budget && ctx->term_seq<ctx->audit_seq ) {
         tkagnt_run_t * r = tkagnt_run_at( ctx, ctx->term_seq );
         if( r->state!=RUN_AUDITED ) break;
         ulong wm = fd_fseq_query( ctx->watermark );
@@ -1008,14 +1033,17 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
         if( r->outcome!=TK_AGENT_OUT_OK ) ctx->denied += 1UL;
         ctx->terminal_done += 1UL;
         ctx->term_seq      += 1UL;
-        budget--;
+        (*budget)--;
         *charge_busy = 1;
     }
+}
 
-    /* 2. Audit records, in admission order, for resolved runs.  Stops at the
-          first run still in flight so the committed order is the admission
-          order whatever order the models answer in. */
-    while( budget && ctx->audit_seq<=ctx->admitted ) {
+/* 2. Audit records, in admission order, for resolved runs.  Stops at the
+      first run still in flight so the committed order is the admission
+      order whatever order the models answer in. */
+static void
+tkagnt_publish_audits( tkagnt_ctx_t * ctx, fd_stem_context_t * stem, ulong * budget, int * charge_busy ) {
+    while( *budget && ctx->audit_seq<=ctx->admitted ) {
         tkagnt_run_t * r = tkagnt_run_at( ctx, ctx->audit_seq );
         if( r->state!=RUN_RESOLVED ) break;
         /* A model that never answered: the run's deadline passed. */
@@ -1024,11 +1052,14 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
         tkagnt_publish_one( ctx, stem, ctx->audit_out, TK_LINK_SIG_AGENT_AUDIT, &a, sizeof(a) );
         r->state = RUN_AUDITED;
         ctx->audit_seq += 1UL;
-        budget--;
+        (*budget)--;
         *charge_busy = 1;
     }
+}
 
-    /* 3. Model deadlines. */
+/* 3. Model deadlines. */
+static void
+tkagnt_expire_models( tkagnt_ctx_t * ctx, tk_ns_t now ) {
     for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
         tkagnt_run_t * r = tkagnt_run_at( ctx, s );
         if( r->state==RUN_AWAIT && now>r->deadline ) {
@@ -1036,63 +1067,61 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
             tkagnt_resolve( ctx, r, TK_AGENT_OUT_MODEL_TIMEOUT, 0 );
         }
     }
+}
 
-    /* 4. Dispatch waiting runs to free instances, in admission order, then send
-          request fragments with what budget is left. */
-    if( !ctx->draining ) {
-        for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
-            tkagnt_run_t * r = tkagnt_run_at( ctx, s );
-            if( r->state!=RUN_ADMITTED || ctx->inst_busy[r->tier] ) continue;
-            tk_ns_t dur = r->deadline;     /* the model-wait duration, stored at admission */
-            if( tk_mp_tx_begin( &ctx->tx[r->tier], TK_MP_DIR_REQUEST, r->content_type, r->run_id, r->agent_seq,
-                                tkagnt_slot_buf( ctx, r->slot ), ctx->slots[r->slot].len )!=0 ) {
-                tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_INVALID_REQUEST, 0 );
-                continue;
-            }
-            r->deadline              = dur;
-            ctx->inst_busy[r->tier]  = 1;
-            ctx->tx_active[r->tier]  = 1;
-            r->state                 = RUN_SENDING;
-            ctx->dispatched         += 1UL;
+/* 4a. Dispatch waiting runs to free instances, in admission order. */
+static void
+tkagnt_dispatch( tkagnt_ctx_t * ctx ) {
+    if( ctx->draining ) return;
+    for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
+        tkagnt_run_t * r = tkagnt_run_at( ctx, s );
+        if( r->state!=RUN_ADMITTED || ctx->inst_busy[r->tier] ) continue;
+        tk_ns_t dur = r->deadline;     /* the model-wait duration, stored at admission */
+        if( tk_mp_tx_begin( &ctx->tx[r->tier], TK_MP_DIR_REQUEST, r->content_type, r->run_id, r->agent_seq,
+                            tkagnt_slot_buf( ctx, r->slot ), ctx->slots[r->slot].len )!=0 ) {
+            tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_INVALID_REQUEST, 0 );
+            continue;
         }
+        r->deadline              = dur;
+        ctx->inst_busy[r->tier]  = 1;
+        ctx->tx_active[r->tier]  = 1;
+        r->state                 = RUN_SENDING;
+        ctx->dispatched         += 1UL;
     }
-    for( ulong t=0UL; t<TKAGNT_TIERS && budget; t++ ) {
+}
+
+/* 4b. Send request fragments with what budget is left.  Once a tier's request
+       is out, its slot is free and the model's clock starts. */
+static void
+tkagnt_send_requests( tkagnt_ctx_t * ctx, fd_stem_context_t * stem, tk_ns_t now,
+                      ulong * budget, int * charge_busy ) {
+    for( ulong t=0UL; t<TKAGNT_TIERS && *budget; t++ ) {
         if( !ctx->tx_active[t] ) continue;
-        while( budget && !tk_mp_tx_done( &ctx->tx[t] ) ) {
+        while( *budget && !tk_mp_tx_done( &ctx->tx[t] ) ) {
             ulong out = ctx->model_out[t];
             int som, eom;
             ulong sz = tk_mp_tx_frag( &ctx->tx[t], (uint8_t *)stk_link_out_laddr( &ctx->out[out] ), &som, &eom );
             stk_link_out_commit( &ctx->out[out], stem, out, TK_LINK_SIG_MODEL_REQUEST, sz, fd_frag_meta_ctl( 0UL, som, eom, 0 ) );
-            budget--;
+            (*budget)--;
             *charge_busy = 1;
         }
-        if( tk_mp_tx_done( &ctx->tx[t] ) ) {
-            ctx->tx_active[t] = 0;
-            /* The request is out: its slot is free and the model's clock starts. */
-            for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
-                tkagnt_run_t * r = tkagnt_run_at( ctx, s );
-                if( r->state==RUN_SENDING && r->tier==t ) {
-                    if( r->slot>=0 ) { ctx->slots[r->slot].used = 0; r->slot = -1; }
-                    r->deadline = now + r->deadline;
-                    r->state    = RUN_AWAIT;
-                }
+        if( !tk_mp_tx_done( &ctx->tx[t] ) ) continue;
+        ctx->tx_active[t] = 0;
+        for( uint64_t s=ctx->term_seq; s<=ctx->admitted; s++ ) {
+            tkagnt_run_t * r = tkagnt_run_at( ctx, s );
+            if( r->state==RUN_SENDING && r->tier==t ) {
+                if( r->slot>=0 ) { ctx->slots[r->slot].used = 0; r->slot = -1; }
+                r->deadline = now + r->deadline;
+                r->state    = RUN_AWAIT;
             }
         }
     }
+}
 
-    /* Counters for the supervisor's snapshot (tile_registry.zig). */
-    stk_publish_counter( ctx->cnc, 0UL, ctx->dispatched );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->results );
-    stk_publish_counter( ctx->cnc, 2UL, ctx->denied );
-    stk_publish_counter( ctx->cnc, 3UL, ctx->tokens );
-    stk_publish_counter( ctx->cnc, 4UL, ctx->embeddings );
-    /* Unreliable diagnostic link: draws no credit, STEM_BURST is unaffected.
-       This runs on every loop iteration, so it publishes only on a change. */
-    stk_diag_publish_changed( &ctx->diag, stem, ctx->dispatched + ctx->denied,
-                              ctx->mismatched + ctx->transport_dropped, 0UL );
-
-    /* Shutdown.  Set only after the last publication above, so the stem
-       cannot stop with an accepted run still owed a terminal result. */
+/* Shutdown.  Called only after the last publication of the iteration, so the
+   stem cannot stop with an accepted run still owed a terminal result. */
+static void
+tkagnt_check_shutdown( tkagnt_ctx_t * ctx, fd_stem_context_t * stem, tk_ns_t now ) {
     int all_done = ctx->term_seq>ctx->admitted && ctx->audit_seq>ctx->admitted;
     if( ctx->draining ) {
         if( all_done ) ctx->input_exhausted = 1;
@@ -1112,6 +1141,36 @@ tkagnt_after_credit( tkagnt_ctx_t *      ctx,
         ctx->end_sent = 1;
         ctx->input_exhausted = 1;
     }
+}
+
+static void
+tkagnt_after_credit( tkagnt_ctx_t *      ctx,
+                     fd_stem_context_t * stem,
+                     int *               opt_poll_in,
+                     int *               charge_busy ) {
+    tk_ns_t now = (tk_ns_t)fd_log_wallclock_nanos();
+    ulong budget = TKAGNT_STEM_BURST;
+
+    tkagnt_poll_partials( ctx, now );
+    tkagnt_drain( ctx, now );
+    tkagnt_publish_terminals( ctx, stem, &budget, charge_busy );
+    tkagnt_publish_audits( ctx, stem, &budget, charge_busy );
+    tkagnt_expire_models( ctx, now );
+    tkagnt_dispatch( ctx );
+    tkagnt_send_requests( ctx, stem, now, &budget, charge_busy );
+
+    /* Counters for the supervisor's snapshot (tile_registry.zig). */
+    stk_publish_counter( ctx->cnc, TK_CNC_TKAGNT_DISPATCHED, ctx->dispatched );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKAGNT_RESULTS, ctx->results );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKAGNT_DENIED, ctx->denied );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKAGNT_TOKENS, ctx->tokens );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKAGNT_EMBEDDINGS, ctx->embeddings );
+    /* Unreliable diagnostic link: draws no credit, STEM_BURST is unaffected.
+       This runs on every loop iteration, so it publishes only on a change. */
+    stk_diag_publish_changed( &ctx->diag, stem, ctx->dispatched + ctx->denied,
+                              ctx->mismatched + ctx->transport_dropped, 0UL );
+
+    tkagnt_check_shutdown( ctx, stem, now );
 
     /* SHOULD_SHUTDOWN is read at the top of the next iteration, but fd_stem
        would still poll one input fragment in this one.  A request admitted

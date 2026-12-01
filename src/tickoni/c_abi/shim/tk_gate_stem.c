@@ -54,10 +54,6 @@ typedef struct {
 
 #define TKGATE_CTX_ALIGN alignof(tkgate_ctx_t)
 
-static uint64_t tkgate_event_count_param;
-
-void tkgate_set_event_count( uint64_t event_count ) { tkgate_event_count_param = event_count; }
-
 /* The wire shape tkgate forwards.  The trace id is not checked: an absent one
    is filled in, in AFTER_FRAG.  A pure function of the staged copy. */
 int
@@ -116,8 +112,8 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         TkGateEndMsg end = { .accepted_count = ctx->published };
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_GATE_END, &end, sizeof(end) );
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->published );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->wire_invalid );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKGATE_PUBLISHED, ctx->published );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKGATE_WIRE_INVALID, ctx->wire_invalid );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
     stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->published + ctx->wire_invalid, ctx->wire_invalid, 0UL );
     STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->published + ctx->wire_invalid );
@@ -158,7 +154,7 @@ tkgate_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
        is checked by stk_diag_out_init in unprivileged_init. */
     if( FD_UNLIKELY( tile->in_cnt!=1UL ) )
         FD_LOG_ERR(( "tkgate: expected exactly one input link, found %lu", tile->in_cnt ));
-    ctx->event_count = tkgate_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
     /* Trace ids are request identifiers, not secrets: a fast RNG seeded per
        run, so ids do not repeat from one run to the next. */
     if( FD_UNLIKELY( !fd_rng_join( fd_rng_new( ctx->rng, (uint)fd_tickcount(), 0UL ) ) ) )

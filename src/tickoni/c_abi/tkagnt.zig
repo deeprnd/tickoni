@@ -13,9 +13,8 @@ pub const Hooks = audit_mod.TkAgentHooks;
 
 const run_desc = stem_run.RunDescriptor("agent", TopoRunTile);
 
-extern fn tkagnt_tile_scratch_footprint() usize;
+extern fn tkagnt_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkagnt_tile_scratch_align() usize;
-extern fn tkagnt_set_event_count(event_count: u64) void;
 extern fn tkagnt_set_hooks(hooks: ?*const Hooks) c_int;
 extern fn tkagnt_set_route(tier: u8, kind_id: u8) c_int;
 extern fn tkagnt_set_prompt(hash: u64, bytes: ?[*]const u8, len: usize) c_int;
@@ -28,7 +27,7 @@ extern fn tkagnt_tokens(scratch: ?*anyopaque) usize;
 extern fn tkagnt_embeddings(scratch: ?*anyopaque) usize;
 extern fn tkagnt_mismatched(scratch: ?*anyopaque) usize;
 extern fn tkagnt_transport_dropped(scratch: ?*anyopaque) usize;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub const wire_version: u16 = audit_mod.TK_AGENT_WIRE_VERSION;
 
@@ -76,15 +75,11 @@ pub fn getRunTile() ?*TopoRunTile {
 }
 
 pub fn scratchFootprint() usize {
-    return tkagnt_tile_scratch_footprint();
+    return tkagnt_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
     return tkagnt_tile_scratch_align();
-}
-
-pub fn setEventCount(event_count: u64) void {
-    tkagnt_set_event_count(event_count);
 }
 
 /// Registers the Zig-owned decision hooks for this process. The tile refuses to
@@ -178,11 +173,10 @@ test "tkagnt scratch — aligned, covers the message buffers, topob parity" {
     // slots are each a full multipart message.
     try std.testing.expect(footprint > (audit_mod.TK_AGENT_TIER_COUNT + 1) * audit_mod.TK_MP_MAX_MESSAGE_BYTES);
     try std.testing.expectEqual(@as(usize, 0), footprint % scratchAlign());
-    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkagnt"));
+    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkagnt", 0));
     // Fixed across the event-count gate.
     for ([_]u64{ 0, 1, 32 }) |n| {
-        setEventCount(n);
-        try std.testing.expectEqual(footprint, scratchFootprint());
+        try std.testing.expectEqual(footprint, tkagnt_tile_scratch_footprint(n));
     }
 }
 

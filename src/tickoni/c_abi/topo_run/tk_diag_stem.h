@@ -27,6 +27,6 @@ extern void * tk_get_diag_run_unprivileged_init( void );
 /* Scratch layout of the tile object, read back through the wired
    fd_topo_run_tile_t fields so topob.c never restates it. */
 extern ulong tkdiag_tile_scratch_align( void );
-extern ulong tkdiag_tile_scratch_footprint( void );
+extern ulong tkdiag_tile_scratch_footprint( ulong event_count );
 
 #endif /* __TK_DIAG_STEM_H__ */

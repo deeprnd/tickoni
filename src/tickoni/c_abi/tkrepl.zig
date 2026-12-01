@@ -18,7 +18,7 @@ pub const Verdict = audit_mod.TkReplVerifyDirective;
 
 const run_desc = stem_run.RunDescriptor("replay", TopoRunTile);
 
-extern fn tkrepl_tile_scratch_footprint() usize;
+extern fn tkrepl_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkrepl_tile_scratch_align() usize;
 extern fn tkrepl_set_hooks(hooks: ?*const Hooks) c_int;
 extern fn tkrepl_replay_checked(scratch: ?*anyopaque) usize;
@@ -27,7 +27,7 @@ extern fn tkrepl_observed_count(scratch: ?*anyopaque) usize;
 extern fn tkrepl_observed_hash(scratch: ?*anyopaque) usize;
 extern fn tkrepl_rejected(scratch: ?*anyopaque) usize;
 extern fn tkrepl_verdict_copy(scratch: ?*anyopaque, dst: *anyopaque, dst_sz: usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub const wire_version: u16 = audit_mod.TK_REPL_WIRE_VERSION;
 
@@ -40,7 +40,7 @@ pub fn getRunTile() ?*TopoRunTile {
 }
 
 pub fn scratchFootprint() usize {
-    return tkrepl_tile_scratch_footprint();
+    return tkrepl_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
@@ -101,7 +101,7 @@ test "tkrepl scratch — deterministic, aligned, topob parity" {
     try std.testing.expect(footprint > 0);
     try std.testing.expectEqual(footprint, scratchFootprint());
     try std.testing.expectEqual(@as(usize, 0), footprint % scratchAlign());
-    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkrepl"));
+    try std.testing.expectEqual(footprint, tk_topob_tickoni_tile_scratch_footprint("tkrepl", 0));
 }
 
 test "tkrepl hooks — a missing verdict hook is refused" {

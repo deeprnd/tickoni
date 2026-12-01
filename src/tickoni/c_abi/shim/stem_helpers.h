@@ -464,8 +464,11 @@ stk_link_out_publish( stk_link_out_t *     out,
     }                                                                                             \
                                                                                                   \
     ulong                                                                                         \
-    scratch_footprint_fn( void ) {                                                                \
-        return (run_descriptor).scratch_footprint( NULL );                                         \
+    scratch_footprint_fn( ulong event_count ) {                                                   \
+        static fd_topo_tile_t tile; /* large (per-kind union): not on the stack */                \
+        memset( &tile, 0, sizeof(tile) );                                                         \
+        tile.tickoni.event_count = event_count;                                                   \
+        return (run_descriptor).scratch_footprint( &tile );                                       \
     }                                                                                             \
                                                                                                   \
     char const *                                                                                  \

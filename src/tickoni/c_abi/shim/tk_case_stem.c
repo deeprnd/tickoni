@@ -37,7 +37,7 @@
      reliable like every other.
 
    The case-id generator is seeded from the tile's tick counter, unless the run
-   sets a seed (tkcase_set_rng_seed, from TopologySpec.case_rng_seed): then the
+   sets a seed (tile->tickoni.case_seed, from TopologySpec.case_rng_seed): then the
    same inputs open the case under the same id, and commit the same audit
    chain, on every run.
 
@@ -137,29 +137,12 @@ static void tkcase_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
 /* ─── Capsule size: explicit runtime layout parameter ───
 
    The capsule holds every event of the run, so its size is the run's event
-   count.  That count participates in workspace layout, so it reaches both the
-   footprint query and privileged_init through tkcase_set_event_count(), which
-   topo_build.build() calls before any footprint query with the value carried in
-   TopologySpec: the supervisor and every child derive the same layout (the
-   tkdedu pattern; never an environment variable).  A run without an event gate
-   reserves the default. */
+   count.  That count participates in workspace layout, so both the footprint
+   query and privileged_init read it from the tile (tile->tickoni.event_count),
+   which tk_tile_configure sets from TopologySpec before fd_topob_finish: the
+   supervisor and every child derive the same layout (never an environment
+   variable).  A run without an event gate reserves the default. */
 #define TKCASE_DEFAULT_CAPSULE_CAP 10000UL
-
-static ulong tkcase_event_count_param = 0UL;
-
-void
-tkcase_set_event_count( ulong event_count ) {
-    tkcase_event_count_param = event_count;
-}
-
-/* ─── Case-id seed: explicit run parameter (0 = the tick counter) ─── */
-
-static ulong tkcase_rng_seed_param = 0UL;
-
-void
-tkcase_set_rng_seed( ulong seed ) {
-    tkcase_rng_seed_param = seed;
-}
 
 /* Largest capsule whose footprint (context + capsule, aligned) cannot wrap a
    ulong: an arithmetic bound, not a capacity policy.  A larger count would
@@ -167,8 +150,8 @@ tkcase_set_rng_seed( ulong seed ) {
 #define TKCASE_MAX_CAPSULE_CAP ( ULONG_MAX / 4UL / sizeof(TkEvent) )
 
 static ulong
-tkcase_layout_capsule_cap( void ) {
-    ulong cap = tkcase_event_count_param ? tkcase_event_count_param : TKCASE_DEFAULT_CAPSULE_CAP;
+tkcase_layout_capsule_cap( fd_topo_tile_t const * tile ) {
+    ulong cap = tile->tickoni.event_count ? tile->tickoni.event_count : TKCASE_DEFAULT_CAPSULE_CAP;
     if( FD_UNLIKELY( cap>TKCASE_MAX_CAPSULE_CAP ) )
         FD_LOG_ERR(( "tkcase: event count %lu exceeds the largest capsule %lu", cap, (ulong)TKCASE_MAX_CAPSULE_CAP ));
     return cap;
@@ -192,10 +175,9 @@ tkcase_capsule_of( tkcase_ctx_t * ctx ) {
 
 static ulong
 tkcase_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
-    (void)tile;
     ulong footprint = fd_ulong_align_up( sizeof(tkcase_ctx_t), TKCASE_CTX_ALIGN );
     footprint = fd_ulong_align_up( footprint, alignof(TkEvent) );
-    footprint += sizeof(TkEvent) * tkcase_layout_capsule_cap();
+    footprint += sizeof(TkEvent) * tkcase_layout_capsule_cap( tile );
     return fd_ulong_align_up( footprint, tkcase_scratch_align_tile() );
 }
 
@@ -207,11 +189,11 @@ tkcase_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     tkcase_ctx_t * ctx = STK_GET_CTX(tkcase_ctx_t, scratch, TKCASE_CTX_ALIGN);
     memset( ctx, 0, sizeof(*ctx) );
 
-    ctx->event_count = tkcase_event_count_param;
-    ctx->capsule_cap = tkcase_layout_capsule_cap();
+    ctx->event_count = tile->tickoni.event_count;
+    ctx->capsule_cap = tkcase_layout_capsule_cap( tile );
     ctx->capsule     = tkcase_capsule_of( ctx );
     ctx->capsule_hash = TK_CAPSULE_HASH_INIT;
-    ulong seed = tkcase_rng_seed_param;
+    ulong seed = tile->tickoni.case_seed;
     uint  seq  = seed ? (uint)seed : (uint)fd_tickcount();
     ulong idx  = seed ? seed>>32   : 0UL;
     if( FD_UNLIKELY( !fd_rng_join( fd_rng_new( ctx->rng, seq, idx ) ) ) )
@@ -359,6 +341,24 @@ tkcase_publish_capsule( tkcase_ctx_t *       ctx,
 
 /* ─── AFTER_FRAG: commit ─── */
 
+/* The run-end control: the active case completes (its completion record, and
+   its capsule when the topology replays it), the control is forwarded, and the
+   tile stops. */
+static void
+tkcase_end_run( tkcase_ctx_t * ctx, fd_stem_context_t * stem, TkEvent const * ev ) {
+    if( FD_UNLIKELY( !tk_event_run_end_ok( ev ) ) ) FD_LOG_ERR(( "tkcase: malformed run-end event" ));
+    if( ctx->scope.state==TK_CASE_STATE_ACTIVE ) {
+        TkEvent const * last = &ctx->capsule[ctx->capsule_count-1UL];
+        ctx->scope.state = TK_CASE_STATE_COMPLETED;
+        tkcase_publish_lifecycle( ctx, stem, RECORD_CASE_COMPLETION, last );
+        if( ctx->has_repl ) tkcase_publish_capsule( ctx, stem, last );
+    }
+    stk_link_out_publish( &ctx->out[TKCASE_OUT_POLY], stem, (ulong)TKCASE_OUT_POLY, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
+    if( ctx->has_repl )
+        stk_link_out_publish( &ctx->out[TKCASE_OUT_REPL], stem, (ulong)TKCASE_OUT_REPL, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
+    ctx->input_exhausted = 1;
+}
+
 static void
 tkcase_after_frag( tkcase_ctx_t *      ctx,
                    ulong               in_idx,
@@ -383,17 +383,7 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
     TkEvent * ev = &ctx->stage;
 
     if( ev->kind==TK_EVENT_KIND_RUN_END ) {
-        if( FD_UNLIKELY( !tk_event_run_end_ok( ev ) ) ) FD_LOG_ERR(( "tkcase: malformed run-end event" ));
-        if( ctx->scope.state==TK_CASE_STATE_ACTIVE ) {
-            TkEvent const * last = &ctx->capsule[ctx->capsule_count-1UL];
-            ctx->scope.state = TK_CASE_STATE_COMPLETED;
-            tkcase_publish_lifecycle( ctx, stem, RECORD_CASE_COMPLETION, last );
-            if( ctx->has_repl ) tkcase_publish_capsule( ctx, stem, last );
-        }
-        stk_link_out_publish( &ctx->out[TKCASE_OUT_POLY], stem, (ulong)TKCASE_OUT_POLY, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
-        if( ctx->has_repl )
-            stk_link_out_publish( &ctx->out[TKCASE_OUT_REPL], stem, (ulong)TKCASE_OUT_REPL, TK_LINK_SIG_EVENT, ev, sizeof(*ev) );
-        ctx->input_exhausted = 1;
+        tkcase_end_run( ctx, stem, ev );
         return;
     }
 
@@ -434,7 +424,7 @@ tkcase_after_frag( tkcase_ctx_t *      ctx,
     /* The event that exhausts the run's count closes the case.  Checked on the
        post-increment count so the gate fires on the Nth event. */
 
-    stk_publish_counter( ctx->cnc, 0UL, ctx->forwarded );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKCASE_FORWARDED, ctx->forwarded );
     /* Unreliable diagnostic link: draws no credit, so STEM_BURST is unchanged. */
     stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, ctx->transport_dropped, ctx->case_audit_emitted );
 }

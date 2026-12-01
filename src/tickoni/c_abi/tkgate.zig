@@ -9,18 +9,13 @@ pub const TkEvent = audit_mod.TkEvent;
 /// TK_EVENT_WIRE_VERSION, for producers outside the C tiles (tests, harness).
 pub const event_wire_version: u16 = audit_mod.TK_EVENT_WIRE_VERSION;
 
-extern fn tkgate_set_event_count(event_count: u64) void;
 extern fn tkgate_wire_ok(ev: *const TkEvent) c_int;
 extern fn tk_get_gate_run_name() [*:0]const u8;
 extern fn tk_get_gate_run_tile() ?*anyopaque;
 extern fn tk_get_gate_run_privileged_init() ?*anyopaque;
 extern fn tk_get_gate_run_unprivileged_init() ?*anyopaque;
 extern fn tkgate_tile_scratch_align() usize;
-extern fn tkgate_tile_scratch_footprint() usize;
-
-pub fn setEventCount(event_count: u64) void {
-    tkgate_set_event_count(event_count);
-}
+extern fn tkgate_tile_scratch_footprint(event_count: u64) usize;
 
 /// Whether tkgate would forward `ev` to tkings (its wire shape).
 pub fn wireOk(ev: *const TkEvent) bool {
@@ -44,7 +39,7 @@ test "tkgate stem descriptor and scratch" {
     try std.testing.expect(tk_get_gate_run_unprivileged_init() != null);
     // The context holds a TkEvent and an fd_rng_t, both 16-byte aligned.
     try std.testing.expectEqual(@as(usize, 16), tkgate_tile_scratch_align());
-    try std.testing.expect(tkgate_tile_scratch_footprint() >= @sizeOf(TkEvent));
+    try std.testing.expect(tkgate_tile_scratch_footprint(0) >= @sizeOf(TkEvent));
 }
 
 test "tkgate wire: a user request passes, of every kind" {

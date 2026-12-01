@@ -53,6 +53,38 @@
 #define AUDIT_LOGICAL_ACTOR 0ULL
 #define AUDIT_POLICY_VER    "v1"
 
+/* The host platform every record names in header.platform_tier: provenance
+   only (doc/knowledge/platform-tiers.md, "Audit"), so the record hash does not
+   cover it and the same inputs chain identically on every OS. */
+#if FD_HAS_LINUX
+#define TK_AUDIT_HOST_OS "linux"
+#elif FD_HAS_MACOS
+#define TK_AUDIT_HOST_OS "macos"
+#elif FD_HAS_WINDOWS
+#define TK_AUDIT_HOST_OS "windows"
+#else
+#define TK_AUDIT_HOST_OS "unknown"
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#define TK_AUDIT_HOST_ARCH "x86_64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define TK_AUDIT_HOST_ARCH "arm64"
+#else
+#define TK_AUDIT_HOST_ARCH "unknown"
+#endif
+#define TK_AUDIT_HOST_PLATFORM TK_AUDIT_HOST_OS "-" TK_AUDIT_HOST_ARCH
+
+/* header.policy_version for a decision under tkpoly's payment policy at
+   version `v`: "payment.v<v>". */
+static void
+tk_audit_payment_policy_version( uint8_t out[32], uint32_t v ) {
+    char buf[32];
+    memset( out, 0, 32UL );
+    if( FD_UNLIKELY( !fd_cstr_printf_check( buf, sizeof(buf), NULL, "payment.v%u", (uint)v ) ) )
+        FD_LOG_ERR(( "tkaudt: policy version %u does not fit the header", (uint)v ));
+    memcpy( out, buf, strlen( buf ) );
+}
+
 /* We need access to the topo helper function.
    tk_topo_run_tile.c declares tk_topo_find_tile_obj as an extern. */
 extern ulong tk_topo_find_tile_obj( fd_topo_t const * topo, ulong tile_id, char const * obj_type );
@@ -290,15 +322,6 @@ tk_audit_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return footprint;
 }
 
-/* ─── Event count setter (set by topo_build.build() before topology queries) ─── */
-
-static ulong tkaudit_event_count_param = 0UL;
-
-void
-tkaudit_set_event_count( ulong event_count ) {
-    tkaudit_event_count_param = event_count;
-}
-
 /* ─── Callbacks ───
 
    privileged_init / unprivileged_init match the Firedancer typedef
@@ -341,12 +364,10 @@ tk_audit_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     ctx->stage_valid = 0;
     ctx->next_agent_seq = 1UL;
 
-    /* Event count for shutdown gating (Phase 3.4).
-       Set by topo_build.build() via tkaudit_set_event_count() —
-       same C-param pattern as tkdedu to avoid the env var anti-pattern:
-       getenv() in privileged_init reads each child's own environment,
-       which can differ from the supervisor's. */
-    ctx->event_count = tkaudit_event_count_param;
+    /* Event count for shutdown gating (Phase 3.4), from the tile's own
+       configuration (tk_tile_configure, from TopologySpec), never the
+       environment, which can differ between the supervisor and a child. */
+    ctx->event_count = tile->tickoni.event_count;
 
     /* Point audit_records at the scratch block that follows the context.
        This is the same memory region reserved by scratch_footprint_tile. */
@@ -354,6 +375,31 @@ tk_audit_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
 
     FD_LOG_NOTICE(( "tkaudt: privileged init ctx=%p records=%p count=%lu",
                     ctx, ctx->audit_records, (unsigned long)TKAUDT_AUDIT_CAPACITY ));
+}
+
+/* Binds input `i` to its producer's identity.  Deny by default: a spine event
+   link comes from a spine tile, or from outside the tile graph (no producer: a
+   link fed by a test harness); any other producer is a topology this tile does
+   not audit. */
+static uint8_t
+tk_audit_input_role( fd_topo_t const * topo, fd_topo_tile_t const * tile, ulong i ) {
+    char const * producer = NULL;
+    for( ulong t=0UL; t<topo->tile_cnt && !producer; t++ ) {
+        fd_topo_tile_t const * other = &topo->tiles[t];
+        for( ulong o=0UL; o<other->out_cnt; o++ )
+            if( other->out_link_id[o]==tile->in_link_id[i] ) { producer = other->name; break; }
+    }
+    if( !producer ) return TKAUDT_ROLE_EVENT;
+    if( strcmp( producer, TILE_ID_TKMODL )==0 ) return TKAUDT_ROLE_MODEL;
+    if( strcmp( producer, TILE_ID_TKAGNT )==0 ) return TKAUDT_ROLE_AGENT;
+    if( strcmp( producer, TILE_ID_TKTOOL )==0 ||
+        strcmp( producer, TILE_ID_TKADPT )==0 ) return TKAUDT_ROLE_IDLE;
+    if( strcmp( producer, TILE_ID_TKCASE )==0 ) return TKAUDT_ROLE_CASE;
+    if( strcmp( producer, TILE_ID_TKREPL )==0 ) return TKAUDT_ROLE_REPLAY;
+    if( strcmp( producer, TILE_ID_TKINGS )==0 || strcmp( producer, TILE_ID_TKNORM )==0 ||
+        strcmp( producer, TILE_ID_TKDEDU )==0 || strcmp( producer, TILE_ID_TKPOLY )==0 )
+        return TKAUDT_ROLE_EVENT;
+    FD_LOG_ERR(( "tkaudt: input link %lu is produced by %s, which has no audit record", i, producer ));
 }
 
 static void
@@ -372,29 +418,8 @@ tk_audit_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile 
         FD_LOG_ERR(( "tkaudt: expected 1..%lu input links, found %lu", TKAUDT_MAX_INPUTS, tile->in_cnt ));
     ctx->in_cnt = tile->in_cnt;
 
-    /* Bind each input to its producer's identity.  Deny by default: a spine
-       event link comes from a spine tile, or from outside the tile graph (no
-       producer: a link fed by a test harness); any other producer is a
-       topology this tile does not audit. */
     for( ulong i=0UL; i<tile->in_cnt; i++ ) {
-        char const * producer = NULL;
-        for( ulong t=0UL; t<topo->tile_cnt && !producer; t++ ) {
-            fd_topo_tile_t const * other = &topo->tiles[t];
-            for( ulong o=0UL; o<other->out_cnt; o++ )
-                if( other->out_link_id[o]==tile->in_link_id[i] ) { producer = other->name; break; }
-        }
-        if( producer && strcmp( producer, TILE_ID_TKMODL )==0 )      ctx->in_role[i] = TKAUDT_ROLE_MODEL;
-        else if( producer && strcmp( producer, TILE_ID_TKAGNT )==0 ) ctx->in_role[i] = TKAUDT_ROLE_AGENT;
-        else if( producer && ( strcmp( producer, TILE_ID_TKTOOL )==0 ||
-                               strcmp( producer, TILE_ID_TKADPT )==0 ) ) ctx->in_role[i] = TKAUDT_ROLE_IDLE;
-        else if( producer && strcmp( producer, TILE_ID_TKCASE )==0 ) ctx->in_role[i] = TKAUDT_ROLE_CASE;
-        else if( producer && strcmp( producer, TILE_ID_TKREPL )==0 ) ctx->in_role[i] = TKAUDT_ROLE_REPLAY;
-        else if( !producer ||
-                 strcmp( producer, TILE_ID_TKINGS )==0 || strcmp( producer, TILE_ID_TKNORM )==0 ||
-                 strcmp( producer, TILE_ID_TKDEDU )==0 || strcmp( producer, TILE_ID_TKPOLY )==0 )
-                                                                     ctx->in_role[i] = TKAUDT_ROLE_EVENT;
-        else
-            FD_LOG_ERR(( "tkaudt: input link %lu is produced by %s, which has no audit record", i, producer ));
+        ctx->in_role[i] = tk_audit_input_role( topo, tile, i );
         if( ctx->in_role[i]==TKAUDT_ROLE_AGENT ) ctx->ordered = 1;
         /* Per-input fragment bounds, sized for the record this input carries:
            a short MTU would let a full-size fragment near the watermark read
@@ -445,15 +470,11 @@ tk_audit_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile 
    Field order (must match hash.zig exactly; header fields in layout order):
      schema_version, trace_id, run_id, seq, source_offset, tile_id,
      logical_actor_id, policy_version, case_id, capability_envelope_id (u64),
-     prev_hash, version, platform_tier, isolation_tier,
-     release_digest, manifest_id, record_type, payload fields
+     prev_hash, version, release_digest, manifest_id, record_type, payload
+     fields.  platform_tier and isolation_tier are provenance and not hashed.
 */
-static uint64_t
-tk_audit_compute_record_hash( AuditEvent * event ) {
-    fd_siphash13_t  sip[1];
-
-    fd_siphash13_init( sip, AUDIT_HASH_K0, AUDIT_HASH_K1 );
-
+static void
+tk_audit_hash_header( fd_siphash13_t * sip, AuditEvent * event ) {
     /* Header fields — these map 1:1 to wire.Header fields (the C
        AuditHeader is the wire header). capability_envelope_id is a u64 in
        that header and codec/audit/hash.zig hashes its 8 bytes, so C does the
@@ -474,10 +495,46 @@ tk_audit_compute_record_hash( AuditEvent * event ) {
                          sizeof(event->header.capability_envelope_id) );
     fd_siphash13_append( sip, (uchar *)&event->header.prev_hash,       sizeof(event->header.prev_hash) );
     fd_siphash13_append( sip, event->header.version,                   sizeof(event->header.version) );
-    fd_siphash13_append( sip, event->header.platform_tier,             sizeof(event->header.platform_tier) );
-    fd_siphash13_append( sip, event->header.isolation_tier,            sizeof(event->header.isolation_tier) );
+    /* platform_tier and isolation_tier are provenance, not covered: the same
+       inputs chain identically on every OS (platform-tiers.md). */
     fd_siphash13_append( sip, event->header.release_digest,            sizeof(event->header.release_digest) );
     fd_siphash13_append( sip, event->header.manifest_id,               sizeof(event->header.manifest_id) );
+}
+
+static void
+tk_audit_hash_policy_decision( fd_siphash13_t * sip, PolicyDecisionPayload * p ) {
+    /* Payload for policy_decision (record_type == 2).
+       Matches wire.PolicyDecisionPayload field order:
+         outcome(u8), rule_id(u32), failed_scope_dim(32),
+         source_event_hash(u64), catalog_schema_version(u32),
+         taxonomy_id(32), taxonomy_version(u32),
+         classification_code(32).  Hash outcome as u8 (backing size
+       of PolicyOutcome enum) to match wire.PolicyDecisionPayload. */
+    uint8_t outcome_u8 = (uint8_t)p->outcome;
+
+    fd_siphash13_append( sip, &outcome_u8, sizeof(outcome_u8) );
+    fd_siphash13_append( sip, (uchar *)&p->rule_id,
+                         sizeof(p->rule_id) );
+    fd_siphash13_append( sip, p->failed_scope_dim,
+                         sizeof(p->failed_scope_dim) );
+    fd_siphash13_append( sip, (uchar *)&p->source_event_hash,
+                         sizeof(p->source_event_hash) );
+    fd_siphash13_append( sip, (uchar *)&p->catalog_schema_version,
+                         sizeof(p->catalog_schema_version) );
+    fd_siphash13_append( sip, p->taxonomy_id,
+                         sizeof(p->taxonomy_id) );
+    fd_siphash13_append( sip, (uchar *)&p->taxonomy_version,
+                         sizeof(p->taxonomy_version) );
+    fd_siphash13_append( sip, p->classification_code,
+                         sizeof(p->classification_code) );
+}
+
+static uint64_t
+tk_audit_compute_record_hash( AuditEvent * event ) {
+    fd_siphash13_t  sip[1];
+
+    fd_siphash13_init( sip, AUDIT_HASH_K0, AUDIT_HASH_K1 );
+    tk_audit_hash_header( sip, event );
 
     /* Discriminant — matches wire.Event.record_type (u8). */
     fd_siphash13_append( sip, (uchar *)&event->record_type, sizeof(event->record_type) );
@@ -536,30 +593,7 @@ tk_audit_compute_record_hash( AuditEvent * event ) {
         break;
     }
     default: {
-        /* Payload for policy_decision (record_type == 2).
-           Matches wire.PolicyDecisionPayload field order:
-             outcome(u8), rule_id(u32), failed_scope_dim(32),
-             source_event_hash(u64), catalog_schema_version(u32),
-             taxonomy_id(32), taxonomy_version(u32),
-             classification_code(32).  Hash outcome as u8 (backing size
-           of PolicyOutcome enum) to match wire.PolicyDecisionPayload. */
-        uint8_t outcome_u8 = (uint8_t)event->policy_decision.outcome;
-
-        fd_siphash13_append( sip, &outcome_u8, sizeof(outcome_u8) );
-        fd_siphash13_append( sip, (uchar *)&event->policy_decision.rule_id,
-                             sizeof(event->policy_decision.rule_id) );
-        fd_siphash13_append( sip, event->policy_decision.failed_scope_dim,
-                             sizeof(event->policy_decision.failed_scope_dim) );
-        fd_siphash13_append( sip, (uchar *)&event->policy_decision.source_event_hash,
-                             sizeof(event->policy_decision.source_event_hash) );
-        fd_siphash13_append( sip, (uchar *)&event->policy_decision.catalog_schema_version,
-                             sizeof(event->policy_decision.catalog_schema_version) );
-        fd_siphash13_append( sip, event->policy_decision.taxonomy_id,
-                             sizeof(event->policy_decision.taxonomy_id) );
-        fd_siphash13_append( sip, (uchar *)&event->policy_decision.taxonomy_version,
-                             sizeof(event->policy_decision.taxonomy_version) );
-        fd_siphash13_append( sip, event->policy_decision.classification_code,
-                             sizeof(event->policy_decision.classification_code) );
+        tk_audit_hash_policy_decision( sip, &event->policy_decision );
         break;
     }
     }
@@ -620,6 +654,194 @@ tk_audit_returnable_frag( tk_audit_ctx_t * ctx, ulong in_idx, ulong seq, ulong s
     return 0;
 }
 
+/* What a link carries is fixed by who produces it; the fragment's sig must
+   agree, and anything else is a record this tile does not audit. */
+static int
+tk_audit_sig_ok( uint8_t role, ulong sig ) {
+    switch( role ) {
+    case TKAUDT_ROLE_CASE:   return sig==TK_LINK_SIG_CASE_AUDIT;
+    case TKAUDT_ROLE_REPLAY: return sig==TK_LINK_SIG_REPLAY_AUDIT;
+    case TKAUDT_ROLE_MODEL:  return sig==TK_LINK_SIG_MODEL_CALL || sig==TK_LINK_SIG_MODEL_DENIAL;
+    case TKAUDT_ROLE_AGENT:  return sig==TK_LINK_SIG_AGENT_AUDIT;
+    default:                 return sig==TK_LINK_SIG_EVENT;
+    }
+}
+
+/* The record builders below run in DURING_FRAG.  Each validates the fragment
+   from one copy and builds the staged record from it, returning 1 when the
+   record is staged and 0 when the fragment is refused. */
+
+static int
+tk_audit_build_case( tk_audit_ctx_t * ctx, AuditEvent * event, void const * frag ) {
+    TkCaseAuditMsg c;
+    memcpy( &c, frag, sizeof(c) );   /* one copy: validate and build from it */
+    if( c.version!=TK_CASE_WIRE_VERSION ) return 0;
+    if( c.record_type!=RECORD_CASE_CREATION && c.record_type!=RECORD_CASE_COMPLETION ) return 0;
+    if( c.case_id==0UL || c.event_count==0UL ) return 0;
+
+    memcpy( event->header.trace_id, c.trace_id, sizeof(event->header.trace_id) );
+    event->header.case_id         = c.case_id;
+    event->header.source_offset   = c.source_offset;
+    memcpy( event->header.tile_id, TILE_ID_TKCASE, sizeof(event->header.tile_id) );
+    memcpy( event->header.policy_version, AUDIT_POLICY_VER, sizeof(AUDIT_POLICY_VER) );
+    event->record_type   = c.record_type;
+    event->case_creation = c.payload;
+    ctx->stage_seq = c.event_count;
+    return 1;
+}
+
+static int
+tk_audit_build_replay( AuditEvent * event, void const * frag ) {
+    TkReplAuditMsg r;
+    memcpy( &r, frag, sizeof(r) );   /* one copy: validate and build from it */
+    if( r.version!=TK_REPL_WIRE_VERSION ) return 0;
+    if( r.record_type!=RECORD_REPLAY_RESULT ) return 0;
+    if( r.case_id==0UL ) return 0;
+
+    memcpy( event->header.trace_id, r.trace_id, sizeof(event->header.trace_id) );
+    event->header.case_id         = r.case_id;
+    event->header.source_offset   = r.source_offset;
+    memcpy( event->header.tile_id, TILE_ID_TKREPL, sizeof(event->header.tile_id) );
+    memcpy( event->header.policy_version, AUDIT_POLICY_VER, sizeof(AUDIT_POLICY_VER) );
+    event->record_type   = r.record_type;
+    event->replay_result = r.payload;
+    return 1;
+}
+
+static int
+tk_audit_build_model( tk_audit_ctx_t * ctx, AuditEvent * event, void const * frag, ulong sig ) {
+    ModelAuditMsg m;
+    memcpy( &m, frag, sizeof(m) );   /* one copy: validate and build from it */
+    if( m.version!=TKMODL_WIRE_VERSION ||
+        (ulong)m.record_type!=sig )
+        return 0;
+
+    memcpy( event->header.trace_id, m.trace_id, sizeof(event->header.trace_id) );
+    event->header.run_id          = m.run_id;
+    event->header.case_id         = m.case_id;
+    event->header.source_offset   = m.request_id;
+    memcpy( event->header.tile_id, TILE_ID_TKMODL, sizeof(event->header.tile_id) );
+    memcpy( event->header.policy_version, m.policy_version,
+            sizeof(event->header.policy_version) );
+    event->header.capability_envelope_id = m.capability_envelope_hash;
+    event->record_type = m.record_type;
+    if( m.record_type==RECORD_MODEL_CALL )
+        event->model_call = m.payload.model_call;
+    else
+        event->denial = m.payload.denial;
+    ctx->stage_seq = m.request_id;
+    return 1;
+}
+
+static int
+tk_audit_build_agent( tk_audit_ctx_t * ctx, AuditEvent * event, void const * frag ) {
+    TkAgentAuditMsg a;
+    memcpy( &a, frag, sizeof(a) );
+    if( a.version!=TK_AGENT_WIRE_VERSION ) return 0;
+    if( a.record_type!=RECORD_PROPOSAL && a.record_type!=RECORD_DENIAL ) return 0;
+    if( a.agent_seq==0UL ) return 0;
+
+    memcpy( event->header.trace_id, a.trace_id, sizeof(event->header.trace_id) );
+    event->header.run_id          = a.run_id;
+    event->header.case_id         = a.case_id;
+    event->header.source_offset   = a.agent_seq;
+    memcpy( event->header.tile_id, TILE_ID_TKAGNT, sizeof(event->header.tile_id) );
+    memcpy( event->header.policy_version, a.policy_version,
+            sizeof(event->header.policy_version) );
+    event->header.capability_envelope_id = a.capability_envelope_hash;
+    event->record_type = a.record_type;
+    if( a.record_type==RECORD_PROPOSAL ) event->proposal = a.payload.proposal;
+    else                                 event->denial   = a.payload.denial;
+    ctx->stage_seq       = a.agent_seq;
+    ctx->stage_has_model = a.has_model_record ? 1 : 0;
+    return 1;
+}
+
+/* A policy update records what tkpoly decided: the policy version after the
+   event (rule_id), the operation (classification_code) and, for a denial,
+   the dimension that failed.  A malformed update carries no result.  The
+   new limit is not in the record; the source event hash identifies the
+   request that carries it. */
+static void
+tk_audit_build_policy_update( AuditEvent * event, TkEventPolicyUpdate const * u ) {
+    uint8_t const result = u->result;
+    uint8_t const op     = u->op;
+    event->policy_decision.rule_id = u->applied_version;
+    tk_audit_payment_policy_version( event->header.policy_version, u->applied_version );
+    char const * dim = NULL;
+    if( result==TK_POLICY_RESULT_DENIED_ROLE )        dim = "actor_role";
+    else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
+    else if( result==TK_POLICY_RESULT_DENIED_ABSENT ) dim = "policy_absent";
+    else if( result==TK_POLICY_RESULT_DENIED_OP )     dim = "policy_op";
+    else if( result==TK_POLICY_RESULT_DENIED_CURRENCY ) dim = "policy_currency";
+    if( dim ) memcpy( event->policy_decision.failed_scope_dim, dim, strlen( dim ) );
+    char const * cls = op==TK_POLICY_OP_CREATE ? "policy_update.create" :
+                       op==TK_POLICY_OP_UPDATE ? "policy_update.update" :
+                       op==TK_POLICY_OP_DELETE ? "policy_update.delete" : "policy_update";
+    memcpy( event->policy_decision.classification_code, cls, strlen( cls ) );
+}
+
+/* A spine event: a run-end control, or a policy_decision record. */
+static int
+tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * msg ) {
+    if( msg->kind==TK_EVENT_KIND_RUN_END ) {
+        if( !tk_event_run_end_ok( msg ) ) return 0;
+        ctx->stage_end = msg->body.run_end;
+        ctx->stage_is_end = 1;
+        return 1;
+    }
+
+    /* Same rule as every other role: the wire version, and a decision that is
+       a PolicyOutcome.  Read once: the value checked is the value chained. */
+    uint8_t decision = msg->decision;
+    if( msg->version!=TK_EVENT_WIRE_VERSION ) return 0;
+    if( decision>POLICY_REQUIRE_MORE_EVIDENCE ) return 0;
+    if( msg->source==0U || msg->source>=TK_EVENT_SOURCE_CNT ) return 0;
+    if( msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+        msg->kind!=TK_EVENT_KIND_POLICY_UPDATE ) return 0;
+    if( (msg->flags & TK_EVENT_FLAG_DISPATCHED) &&
+        (decision!=(uint8_t)POLICY_ALLOW ||
+         (msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+         memcmp( msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by) )) ) return 0;
+    ctx->stage_source = msg->source;
+    ctx->stage_ordinal = msg->global_ordinal;
+    ctx->stage_source_offset = msg->source_offset;
+    ctx->stage_dispatched = !!(msg->flags & TK_EVENT_FLAG_DISPATCHED);
+
+    /* Populate header from available sources.
+       TkEvent provides: trace_id, case_id, source_offset, event_hash,
+       decision, decided_by.
+       Fixed constants provide: run_id, logical_actor, policy_version. */
+    memcpy( event->header.trace_id, msg->trace_id, sizeof(event->header.trace_id) );
+    event->header.case_id         = msg->case_id;
+    event->header.source_offset   = msg->source_offset;
+    memcpy( event->header.tile_id, msg->decided_by, sizeof(msg->decided_by) );
+    memcpy( event->header.policy_version, AUDIT_POLICY_VER,
+            sizeof(AUDIT_POLICY_VER) );
+    /* capability_envelope_id stays 0: no capability envelope exists as an
+       object yet (accepted debt, audit-debt-tracking.md). */
+
+    /* Populate payload — this is a policy_decision record. */
+    event->record_type       = RECORD_POLICY_DECISION;
+    event->policy_decision.outcome         = (PolicyOutcome)decision;
+    event->policy_decision.source_event_hash = msg->event_hash;
+
+    /* A payment records the payment policy version tkpoly decided it under
+       (0: none set yet), as its rule and as the header's policy version.  A
+       payment tkpoly did not decide (a malformed event tknorm dropped)
+       carries 0 from tkings. */
+    if( msg->kind==TK_EVENT_KIND_PAYMENT ) {
+        uint32_t const v = msg->body.payment.policy_version;
+        event->policy_decision.rule_id = v;
+        tk_audit_payment_policy_version( event->header.policy_version, v );
+    }
+    /* failed_scope_dim, taxonomy_id, etc. are zeroed by memset above. */
+
+    if( msg->kind==TK_EVENT_KIND_POLICY_UPDATE )
+        tk_audit_build_policy_update( event, &msg->body.policy_update );
+    return 1;
+}
+
 static void
 tk_audit_during_frag( tk_audit_ctx_t * ctx,
                       ulong            in_idx,
@@ -646,25 +868,9 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
     if( FD_UNLIKELY( !stk_link_in_contains( in, chunk ) ) )
         return;
 
-    /* What the link carries is fixed by who produces it; the fragment's sig
-       must agree, and anything else is a record this tile does not audit. */
     uint8_t role = ctx->in_role[in_idx];
     if( FD_UNLIKELY( role==TKAUDT_ROLE_IDLE ) ) return;    /* no record type is defined for it yet */
-    int is_model = ( role==TKAUDT_ROLE_MODEL );
-    int is_agent = ( role==TKAUDT_ROLE_AGENT );
-    int is_case  = ( role==TKAUDT_ROLE_CASE );
-    int is_repl  = ( role==TKAUDT_ROLE_REPLAY );
-    if( is_case ) {
-        if( FD_UNLIKELY( sig!=TK_LINK_SIG_CASE_AUDIT ) ) return;
-    } else if( is_repl ) {
-        if( FD_UNLIKELY( sig!=TK_LINK_SIG_REPLAY_AUDIT ) ) return;
-    } else if( is_model ) {
-        if( FD_UNLIKELY( sig!=TK_LINK_SIG_MODEL_CALL && sig!=TK_LINK_SIG_MODEL_DENIAL ) ) return;
-    } else if( is_agent ) {
-        if( FD_UNLIKELY( sig!=TK_LINK_SIG_AGENT_AUDIT ) ) return;
-    } else {
-        if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT ) ) return;
-    }
+    if( FD_UNLIKELY( !tk_audit_sig_ok( role, sig ) ) ) return;
 
     if( !stk_validate_frag( sz, tk_audit_role_frag_sz( role ), in->wksp ) )
         return;
@@ -678,171 +884,23 @@ tk_audit_during_frag( tk_audit_ctx_t * ctx,
     event->header.run_id          = AUDIT_RUN_ID;
     event->header.logical_actor_id = AUDIT_LOGICAL_ACTOR;
     event->header.timestamp_ns    = 0;
-    /* version, platform_tier, isolation_tier, release_digest and manifest_id
-       stay zero from the memset above. */
+    memcpy( event->header.platform_tier, TK_AUDIT_HOST_PLATFORM, sizeof(TK_AUDIT_HOST_PLATFORM)-1UL );
+    /* version, isolation_tier (there are no isolation tiers), release_digest
+       and manifest_id stay zero from the memset above. */
 
     ctx->stage_role      = role;
     ctx->stage_seq       = 0UL;
     ctx->stage_has_model = 0;
     ctx->stage_is_end    = 0;
 
-    if( is_case ) {
-        TkCaseAuditMsg c;
-        memcpy( &c, stk_link_in_laddr( in, chunk ), sizeof(c) );   /* one copy: validate and build from it */
-        if( c.version!=TK_CASE_WIRE_VERSION ) return;
-        if( c.record_type!=RECORD_CASE_CREATION && c.record_type!=RECORD_CASE_COMPLETION ) return;
-        if( c.case_id==0UL || c.event_count==0UL ) return;
-
-        memcpy( event->header.trace_id, c.trace_id, sizeof(event->header.trace_id) );
-        event->header.case_id         = c.case_id;
-        event->header.source_offset   = c.source_offset;
-        memcpy( event->header.tile_id, TILE_ID_TKCASE, sizeof(event->header.tile_id) );
-        memcpy( event->header.policy_version, AUDIT_POLICY_VER, sizeof(AUDIT_POLICY_VER) );
-        event->record_type   = c.record_type;
-        event->case_creation = c.payload;
-        ctx->stage_seq   = c.event_count;
-        ctx->stage_valid = 1;
-        return;
+    void const * frag = stk_link_in_laddr( in, chunk );
+    switch( role ) {
+    case TKAUDT_ROLE_CASE:   ctx->stage_valid = tk_audit_build_case( ctx, event, frag );        break;
+    case TKAUDT_ROLE_REPLAY: ctx->stage_valid = tk_audit_build_replay( event, frag );           break;
+    case TKAUDT_ROLE_MODEL:  ctx->stage_valid = tk_audit_build_model( ctx, event, frag, sig );  break;
+    case TKAUDT_ROLE_AGENT:  ctx->stage_valid = tk_audit_build_agent( ctx, event, frag );       break;
+    default:                 ctx->stage_valid = tk_audit_build_event( ctx, event, (TkEvent const *)frag ); break;
     }
-
-    if( is_repl ) {
-        TkReplAuditMsg r;
-        memcpy( &r, stk_link_in_laddr( in, chunk ), sizeof(r) );   /* one copy: validate and build from it */
-        if( r.version!=TK_REPL_WIRE_VERSION ) return;
-        if( r.record_type!=RECORD_REPLAY_RESULT ) return;
-        if( r.case_id==0UL ) return;
-
-        memcpy( event->header.trace_id, r.trace_id, sizeof(event->header.trace_id) );
-        event->header.case_id         = r.case_id;
-        event->header.source_offset   = r.source_offset;
-        memcpy( event->header.tile_id, TILE_ID_TKREPL, sizeof(event->header.tile_id) );
-        memcpy( event->header.policy_version, AUDIT_POLICY_VER, sizeof(AUDIT_POLICY_VER) );
-        event->record_type   = r.record_type;
-        event->replay_result = r.payload;
-        ctx->stage_valid = 1;
-        return;
-    }
-
-    if( is_model ) {
-        ModelAuditMsg const * msg = stk_link_in_laddr( in, chunk );
-        ModelAuditMsg m;
-        memcpy( &m, msg, sizeof(m) );   /* one copy: validate and build from it */
-        if( m.version!=TKMODL_WIRE_VERSION ||
-            (ulong)m.record_type!=sig )
-            return;
-
-        memcpy( event->header.trace_id, m.trace_id, sizeof(event->header.trace_id) );
-        event->header.run_id          = m.run_id;
-        event->header.case_id         = m.case_id;
-        event->header.source_offset   = m.request_id;
-        memcpy( event->header.tile_id, TILE_ID_TKMODL, sizeof(event->header.tile_id) );
-        memcpy( event->header.policy_version, m.policy_version,
-                sizeof(event->header.policy_version) );
-        event->header.capability_envelope_id = m.capability_envelope_hash;
-        event->record_type = m.record_type;
-        if( m.record_type==RECORD_MODEL_CALL )
-            event->model_call = m.payload.model_call;
-        else
-            event->denial = m.payload.denial;
-        ctx->stage_seq   = m.request_id;
-        ctx->stage_valid = 1;
-        return;
-    }
-
-    if( is_agent ) {
-        TkAgentAuditMsg a;
-        memcpy( &a, stk_link_in_laddr( in, chunk ), sizeof(a) );
-        if( a.version!=TK_AGENT_WIRE_VERSION ) return;
-        if( a.record_type!=RECORD_PROPOSAL && a.record_type!=RECORD_DENIAL ) return;
-        if( a.agent_seq==0UL ) return;
-
-        memcpy( event->header.trace_id, a.trace_id, sizeof(event->header.trace_id) );
-        event->header.run_id          = a.run_id;
-        event->header.case_id         = a.case_id;
-        event->header.source_offset   = a.agent_seq;
-        memcpy( event->header.tile_id, TILE_ID_TKAGNT, sizeof(event->header.tile_id) );
-        memcpy( event->header.policy_version, a.policy_version,
-                sizeof(event->header.policy_version) );
-        event->header.capability_envelope_id = a.capability_envelope_hash;
-        event->record_type = a.record_type;
-        if( a.record_type==RECORD_PROPOSAL ) event->proposal = a.payload.proposal;
-        else                                 event->denial   = a.payload.denial;
-        ctx->stage_seq       = a.agent_seq;
-        ctx->stage_has_model = a.has_model_record ? 1 : 0;
-        ctx->stage_valid     = 1;
-        return;
-    }
-
-    TkEvent const * msg = stk_link_in_laddr( in, chunk );
-
-    if( msg->kind==TK_EVENT_KIND_RUN_END ) {
-        if( !tk_event_run_end_ok( msg ) ) return;
-        ctx->stage_end = msg->body.run_end;
-        ctx->stage_is_end = 1;
-        ctx->stage_valid = 1;
-        return;
-    }
-
-    /* Same rule as every other role: the wire version, and a decision that is
-       a PolicyOutcome.  Read once: the value checked is the value chained. */
-    uint8_t decision = msg->decision;
-    if( msg->version!=TK_EVENT_WIRE_VERSION ) return;
-    if( decision>POLICY_REQUIRE_MORE_EVIDENCE ) return;
-    if( msg->source==0U || msg->source>=TK_EVENT_SOURCE_CNT ) return;
-    if( msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
-        msg->kind!=TK_EVENT_KIND_POLICY_UPDATE ) return;
-    if( (msg->flags & TK_EVENT_FLAG_DISPATCHED) &&
-        (decision!=(uint8_t)POLICY_ALLOW ||
-         (msg->kind!=TK_EVENT_KIND_PAYMENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
-         memcmp( msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by) )) ) return;
-    ctx->stage_source = msg->source;
-    ctx->stage_ordinal = msg->global_ordinal;
-    ctx->stage_source_offset = msg->source_offset;
-    ctx->stage_dispatched = !!(msg->flags & TK_EVENT_FLAG_DISPATCHED);
-
-    /* Populate header from available sources.
-       TkEvent provides: trace_id, case_id, source_offset, event_hash,
-       decision, decided_by.
-       Fixed constants provide: run_id, logical_actor, policy_version. */
-    memcpy( event->header.trace_id, msg->trace_id, sizeof(event->header.trace_id) );
-    event->header.case_id         = msg->case_id;
-    event->header.source_offset   = msg->source_offset;
-    memcpy( event->header.tile_id, msg->decided_by, sizeof(msg->decided_by) );
-    memcpy( event->header.policy_version, AUDIT_POLICY_VER,
-            sizeof(AUDIT_POLICY_VER) );
-    event->header.capability_envelope_id = 0; /* stub: no envelope */
-
-    /* Populate payload — this is a policy_decision record. */
-    event->record_type       = RECORD_POLICY_DECISION;
-    event->policy_decision.outcome         = (PolicyOutcome)decision;
-    event->policy_decision.rule_id         = 0; /* stub */
-    event->policy_decision.source_event_hash = msg->event_hash;
-    /* failed_scope_dim, taxonomy_id, etc. are zeroed by memset above. */
-
-    /* A policy update records what tkpoly decided: the policy version after the
-       event (rule_id), the operation (classification_code) and, for a denial,
-       the dimension that failed.  A malformed update carries no result.  The
-       new limit is not in the record; the source event hash identifies the
-       request that carries it. */
-    if( msg->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
-        TkEventPolicyUpdate const * u = &msg->body.policy_update;
-        uint8_t const result = u->result;
-        uint8_t const op     = u->op;
-        event->policy_decision.rule_id = u->applied_version;
-        char const * dim = NULL;
-        if( result==TK_POLICY_RESULT_DENIED_ROLE )        dim = "actor_role";
-        else if( result==TK_POLICY_RESULT_DENIED_EXISTS ) dim = "policy_exists";
-        else if( result==TK_POLICY_RESULT_DENIED_ABSENT ) dim = "policy_absent";
-        else if( result==TK_POLICY_RESULT_DENIED_OP )     dim = "policy_op";
-        else if( result==TK_POLICY_RESULT_DENIED_CURRENCY ) dim = "policy_currency";
-        if( dim ) memcpy( event->policy_decision.failed_scope_dim, dim, strlen( dim ) );
-        char const * cls = op==TK_POLICY_OP_CREATE ? "policy_update.create" :
-                           op==TK_POLICY_OP_UPDATE ? "policy_update.update" :
-                           op==TK_POLICY_OP_DELETE ? "policy_update.delete" : "policy_update";
-        memcpy( event->policy_decision.classification_code, cls, strlen( cls ) );
-    }
-
-    ctx->stage_valid = 1;
 }
 
 /* Appends one event to the hash chain.  The slot becomes observable only once
@@ -955,6 +1013,115 @@ tk_audit_replay_stage( tk_audit_ctx_t * ctx ) {
     ctx->replay_committed = 1;
 }
 
+/* A run-end control on event input `in_idx`: every event input must agree on
+   the run's counts, and once all have ended the chain must have no ordinal or
+   source-offset gap. */
+static void
+tk_audit_event_end( tk_audit_ctx_t * ctx, ulong in_idx ) {
+    if( FD_UNLIKELY( ctx->event_input_end[in_idx] ) )
+        FD_LOG_ERR(( "tkaudt: repeated run-end on event input %lu", in_idx ));
+    ctx->event_input_end[in_idx] = 1;
+    ctx->event_end_cnt++;
+    if( !ctx->end_target_set ) {
+        memcpy( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) );
+        ctx->end_ordinal = ctx->stage_end.next_ordinal;
+        ctx->end_target_set = 1;
+    } else if( FD_UNLIKELY( ctx->end_ordinal!=ctx->stage_end.next_ordinal ||
+                memcmp( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) ) ) )
+        FD_LOG_ERR(( "tkaudt: event inputs disagree on run-end counts" ));
+    if( ctx->event_end_cnt==ctx->event_input_cnt ) {
+        if( FD_UNLIKELY( ctx->event_committed!=ctx->end_ordinal ||
+            memcmp( ctx->source_next, ctx->end_source_next, sizeof(ctx->source_next) ) ) )
+            FD_LOG_ERR(( "tkaudt: run ended with an event ordinal or source-offset gap" ));
+        ctx->event_end_complete = 1;
+    }
+}
+
+/* A policy record, committed in event order.  The case's creation record
+   commits first, just before the event that opens the case. */
+static void
+tk_audit_event_commit( tk_audit_ctx_t * ctx ) {
+    if( FD_UNLIKELY( ctx->stage_ordinal!=ctx->event_committed ||
+                     ctx->stage_source_offset!=ctx->source_next[ctx->stage_source] ) )
+        FD_LOG_ERR(( "tkaudt: out-of-order event ordinal %lu, source %u offset %lu",
+                     (ulong)ctx->stage_ordinal, (uint)ctx->stage_source, (ulong)ctx->stage_source_offset ));
+    if( ctx->stage.header.case_id && ctx->has_case_input ) {
+        if( !ctx->case_opened ) {
+            if( FD_UNLIKELY( !ctx->case_open_held ||
+                             ctx->case_open_ev.header.case_id!=ctx->stage.header.case_id ||
+                             ctx->case_open_ev.header.source_offset!=ctx->stage_source_offset ||
+                             memcmp( ctx->case_open_ev.header.trace_id, ctx->stage.header.trace_id,
+                                     sizeof(ctx->stage.header.trace_id) ) ) )
+                FD_LOG_ERR(( "tkaudt: case creation does not match its opening event" ));
+            tk_audit_commit( ctx, &ctx->case_open_ev );
+            ctx->case_opened = 1;
+            ctx->case_open_held = 0;
+        } else if( FD_UNLIKELY( ctx->case_id!=ctx->stage.header.case_id ) )
+            FD_LOG_ERR(( "tkaudt: event case id changed" ));
+        ctx->case_seen++;
+    }
+    tk_audit_commit( ctx, &ctx->stage );
+    ctx->event_committed++;
+    ctx->source_next[ctx->stage_source]++;
+    if( ctx->stage_dispatched ) {
+        if( FD_UNLIKELY( !ctx->ordered ) ) FD_LOG_ERR(( "tkaudt: dispatched event has no agent audit input" ));
+        ctx->dispatched_committed++;
+    }
+}
+
+/* Ordered mode: a model record waits for its agent record.  A record for an
+   ordinal already committed (or an absent one) is late: its agent record said
+   no model record would come, or it is a replay. */
+static void
+tk_audit_model_hold( tk_audit_ctx_t * ctx ) {
+    ulong free_slot = TKAUDT_HOLD;
+    int dup = 0;
+    for( ulong i=0UL; i<TKAUDT_HOLD; i++ ) {
+        if( !ctx->model_held[i].valid ) { if( free_slot==TKAUDT_HOLD ) free_slot = i; }
+        else if( ctx->model_held[i].seq==ctx->stage_seq ) dup = 1;
+    }
+    if( ctx->stage_seq<ctx->next_agent_seq || dup || free_slot==TKAUDT_HOLD ) {
+        ctx->rejected += 1UL;
+        return;
+    }
+    ctx->model_held[free_slot].valid = 1;
+    ctx->model_held[free_slot].seq   = ctx->stage_seq;
+    ctx->model_held[free_slot].ev    = ctx->stage;
+    ctx->model_held_cnt += 1UL;
+}
+
+/* Ordered mode: agent records are produced in admission order with contiguous
+   ordinals; anything else is a protocol violation, refused rather than
+   reordered by arrival. */
+static void
+tk_audit_agent_hold( tk_audit_ctx_t * ctx ) {
+    ulong expect = ctx->next_agent_seq + ctx->agent_held_cnt;
+    if( ctx->stage_seq!=expect || ctx->agent_held_cnt>=TKAUDT_HOLD ) {
+        ctx->rejected += 1UL;
+        return;
+    }
+    ulong tail = (ctx->agent_held_head + ctx->agent_held_cnt) % TKAUDT_HOLD;
+    ctx->agent_held[tail].seq       = ctx->stage_seq;
+    ctx->agent_held[tail].has_model = ctx->stage_has_model;
+    ctx->agent_held[tail].ev        = ctx->stage;
+    ctx->agent_held_cnt += 1UL;
+}
+
+/* The event gate: once every event input has ended, the tile stops when every
+   agent, case and replay record the run owes is committed. */
+static void
+tk_audit_event_gate( tk_audit_ctx_t * ctx ) {
+    if( !ctx->event_end_complete ) return;
+    if( FD_UNLIKELY( ctx->case_open_held ) )
+        FD_LOG_ERR(( "tkaudt: case creation has no opening event" ));
+    if( FD_UNLIKELY( ctx->ordered && ctx->agent_committed>ctx->dispatched_committed ) )
+        FD_LOG_ERR(( "tkaudt: more agent records than dispatched events" ));
+    if( (!ctx->ordered || ctx->agent_committed==ctx->dispatched_committed) &&
+        (!ctx->has_case_input || !ctx->case_opened || ctx->case_closed) &&
+        (!ctx->has_replay_input || !ctx->case_opened || ctx->replay_committed) )
+        ctx->input_exhausted = 1;
+}
+
 /* AFTER_FRAG is the commit point: the first callback fd_stem reaches after
    its post-DURING_FRAG overrun re-check, so the only place the staged record
    is known to have been built from an intact fragment.  Appending and
@@ -986,107 +1153,19 @@ tk_audit_after_frag( tk_audit_ctx_t *    ctx,
     ctx->stage_reject = 0;
     int const control_end = ctx->stage_role==TKAUDT_ROLE_EVENT && ctx->stage_is_end;
 
-    if( ctx->stage_role==TKAUDT_ROLE_CASE ) {
-        tk_audit_case_stage( ctx );
-    } else if( ctx->stage_role==TKAUDT_ROLE_REPLAY ) {
-        tk_audit_replay_stage( ctx );
-    } else if( ctx->stage_role==TKAUDT_ROLE_EVENT ) {
-        if( ctx->stage_is_end ) {
-            if( FD_UNLIKELY( ctx->event_input_end[in_idx] ) )
-                FD_LOG_ERR(( "tkaudt: repeated run-end on event input %lu", in_idx ));
-            ctx->event_input_end[in_idx] = 1;
-            ctx->event_end_cnt++;
-            if( !ctx->end_target_set ) {
-                memcpy( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) );
-                ctx->end_ordinal = ctx->stage_end.next_ordinal;
-                ctx->end_target_set = 1;
-            } else if( FD_UNLIKELY( ctx->end_ordinal!=ctx->stage_end.next_ordinal ||
-                        memcmp( ctx->end_source_next, ctx->stage_end.next_offset, sizeof(ctx->end_source_next) ) ) )
-                FD_LOG_ERR(( "tkaudt: event inputs disagree on run-end counts" ));
-            if( ctx->event_end_cnt==ctx->event_input_cnt ) {
-                if( FD_UNLIKELY( ctx->event_committed!=ctx->end_ordinal ||
-                    memcmp( ctx->source_next, ctx->end_source_next, sizeof(ctx->source_next) ) ) )
-                    FD_LOG_ERR(( "tkaudt: run ended with an event ordinal or source-offset gap" ));
-                ctx->event_end_complete = 1;
-            }
-        } else {
-            if( FD_UNLIKELY( ctx->stage_ordinal!=ctx->event_committed ||
-                             ctx->stage_source_offset!=ctx->source_next[ctx->stage_source] ) )
-                FD_LOG_ERR(( "tkaudt: out-of-order event ordinal %lu, source %u offset %lu",
-                             (ulong)ctx->stage_ordinal, (uint)ctx->stage_source, (ulong)ctx->stage_source_offset ));
-            if( ctx->stage.header.case_id && ctx->has_case_input ) {
-                if( !ctx->case_opened ) {
-                    if( FD_UNLIKELY( !ctx->case_open_held ||
-                                     ctx->case_open_ev.header.case_id!=ctx->stage.header.case_id ||
-                                     ctx->case_open_ev.header.source_offset!=ctx->stage_source_offset ||
-                                     memcmp( ctx->case_open_ev.header.trace_id, ctx->stage.header.trace_id,
-                                             sizeof(ctx->stage.header.trace_id) ) ) )
-                        FD_LOG_ERR(( "tkaudt: case creation does not match its opening event" ));
-                    tk_audit_commit( ctx, &ctx->case_open_ev );
-                    ctx->case_opened = 1;
-                    ctx->case_open_held = 0;
-                } else if( FD_UNLIKELY( ctx->case_id!=ctx->stage.header.case_id ) )
-                    FD_LOG_ERR(( "tkaudt: event case id changed" ));
-                ctx->case_seen++;
-            }
-            tk_audit_commit( ctx, &ctx->stage );
-            ctx->event_committed++;
-            ctx->source_next[ctx->stage_source]++;
-            if( ctx->stage_dispatched ) {
-                if( FD_UNLIKELY( !ctx->ordered ) ) FD_LOG_ERR(( "tkaudt: dispatched event has no agent audit input" ));
-                ctx->dispatched_committed++;
-            }
-        }
-    } else if( !ctx->ordered ) {
-        tk_audit_commit( ctx, &ctx->stage );
-    } else if( ctx->stage_role==TKAUDT_ROLE_MODEL ) {
-        /* A record for an ordinal already committed (or an absent one) is late:
-           its agent record said no model record would come, or it is a replay. */
-        ulong free_slot = TKAUDT_HOLD;
-        int dup = 0;
-        for( ulong i=0UL; i<TKAUDT_HOLD; i++ ) {
-            if( !ctx->model_held[i].valid ) { if( free_slot==TKAUDT_HOLD ) free_slot = i; }
-            else if( ctx->model_held[i].seq==ctx->stage_seq ) dup = 1;
-        }
-        if( ctx->stage_seq<ctx->next_agent_seq || dup || free_slot==TKAUDT_HOLD ) {
-            ctx->rejected += 1UL;
-        } else {
-            ctx->model_held[free_slot].valid = 1;
-            ctx->model_held[free_slot].seq   = ctx->stage_seq;
-            ctx->model_held[free_slot].ev    = ctx->stage;
-            ctx->model_held_cnt += 1UL;
-        }
-    } else {
-        /* Agent records are produced in admission order with contiguous
-           ordinals; anything else is a protocol violation, refused rather than
-           reordered by arrival. */
-        ulong expect = ctx->next_agent_seq + ctx->agent_held_cnt;
-        if( ctx->stage_seq!=expect || ctx->agent_held_cnt>=TKAUDT_HOLD ) {
-            ctx->rejected += 1UL;
-        } else {
-            ulong tail = (ctx->agent_held_head + ctx->agent_held_cnt) % TKAUDT_HOLD;
-            ctx->agent_held[tail].seq       = ctx->stage_seq;
-            ctx->agent_held[tail].has_model = ctx->stage_has_model;
-            ctx->agent_held[tail].ev        = ctx->stage;
-            ctx->agent_held_cnt += 1UL;
-        }
-    }
+    if( ctx->stage_role==TKAUDT_ROLE_CASE )        tk_audit_case_stage( ctx );
+    else if( ctx->stage_role==TKAUDT_ROLE_REPLAY ) tk_audit_replay_stage( ctx );
+    else if( control_end )                         tk_audit_event_end( ctx, in_idx );
+    else if( ctx->stage_role==TKAUDT_ROLE_EVENT )  tk_audit_event_commit( ctx );
+    else if( !ctx->ordered )                       tk_audit_commit( ctx, &ctx->stage );
+    else if( ctx->stage_role==TKAUDT_ROLE_MODEL )  tk_audit_model_hold( ctx );
+    else                                           tk_audit_agent_hold( ctx );
     if( ctx->ordered ) tk_audit_drain( ctx );
     if( ctx->has_case_input ) tk_audit_case_drain( ctx );
-
-    if( ctx->event_end_complete ) {
-        if( FD_UNLIKELY( ctx->case_open_held ) )
-            FD_LOG_ERR(( "tkaudt: case creation has no opening event" ));
-        if( FD_UNLIKELY( ctx->ordered && ctx->agent_committed>ctx->dispatched_committed ) )
-            FD_LOG_ERR(( "tkaudt: more agent records than dispatched events" ));
-        if( (!ctx->ordered || ctx->agent_committed==ctx->dispatched_committed) &&
-            (!ctx->has_case_input || !ctx->case_opened || ctx->case_closed) &&
-            (!ctx->has_replay_input || !ctx->case_opened || ctx->replay_committed) )
-            ctx->input_exhausted = 1;
-    }
+    tk_audit_event_gate( ctx );
 
     /* Publish progress to CNC app[0] for supervisor snapshots. */
-    stk_publish_counter(ctx->cnc, 0UL, ctx->audited);
+    stk_publish_counter(ctx->cnc, TK_CNC_TKAUDT_AUDITED, ctx->audited);
 
     /* Diagnostic fragment: the cumulative counters just committed.  tkaudt's
        only publish, to an unreliable link, so it draws no credit. */

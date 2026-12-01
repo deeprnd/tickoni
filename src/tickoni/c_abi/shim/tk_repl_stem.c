@@ -288,9 +288,9 @@ tkrepl_replay( tkrepl_ctx_t * ctx, fd_stem_context_t * stem ) {
 
     /* The result before the flag: a reader that sees replay_checked sees the
        final replay_match. */
-    stk_publish_counter( ctx->cnc, 1UL, (ulong)ctx->replay_match );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKREPL_REPLAY_MATCH, (ulong)ctx->replay_match );
     __atomic_thread_fence( __ATOMIC_RELEASE );
-    stk_publish_counter( ctx->cnc, 0UL, 1UL );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKREPL_REPLAY_CHECKED, 1UL );
     ctx->replay_checked = 1;
 }
 

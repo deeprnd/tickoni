@@ -194,7 +194,6 @@ tkmodl_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
 
 /* ─── Behavior configuration ─── */
 
-static uint64_t            tkmodl_event_count_param;
 static TkModlRuntimeConfig tkmodl_config_param;
 static int                 tkmodl_config_configured;
 
@@ -205,11 +204,6 @@ static ulong   tkmodl_content_used;
 static ulong   tkmodl_content_off[TKMODL_FIXTURE_CAP];
 static ulong   tkmodl_content_len[TKMODL_FIXTURE_CAP];
 static int     tkmodl_content_present[TKMODL_FIXTURE_CAP];
-
-void
-tkmodl_set_event_count( uint64_t event_count ) {
-    tkmodl_event_count_param = event_count;
-}
 
 int
 tkmodl_configure( TkModlRuntimeConfig const * cfg ) {
@@ -423,7 +417,7 @@ tkmodl_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
 
     memset( ctx, 0, sizeof(*ctx) );
     ctx->config      = tkmodl_config_param;
-    ctx->event_count = tkmodl_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
     ctx->txbuf       = tkmodl_txbuf_of( ctx );
     tk_mp_rx_init( &ctx->rx, TK_MP_DIR_REQUEST, tkmodl_rxbuf_of( ctx ), TKMODL_PARTIAL_TIMEOUT_NS );
 
@@ -551,6 +545,97 @@ tkmodl_emit( tkmodl_ctx_t * ctx, fd_stem_context_t * stem, ulong budget ) {
     return n;
 }
 
+/* The capture that answers an allowed replay request, or NULL with the
+   decision turned into the denial that applies. */
+static TkModlFixtureEntry const *
+tkmodl_resolve_fixture( tkmodl_ctx_t * ctx, ModelRequestMsg const * req, int is_embedding,
+                        uint8_t * decision, ulong * fixture_idx ) {
+    TkModlFixtureEntry const * fixture = NULL;
+    if( *decision == MODEL_ALLOW_REPLAY ) {
+        fixture = tkmodl_find_fixture( &ctx->config, req, fixture_idx );
+        /* A fixture without its captured content is not substitutable. */
+        if( !fixture || !tkmodl_content_present[*fixture_idx] ) {
+            fixture   = NULL;
+            *decision = MODEL_DENY_REPLAY_SUBSTITUTION_MISSING;
+        } else if( is_embedding && tkmodl_content_len[*fixture_idx]!=(ulong)req->embedding_dimensions*4UL ) {
+            /* The capture is a single vector; it must be exactly the width asked
+               for, never truncated or padded to fit. */
+            fixture   = NULL;
+            *decision = MODEL_DENY_EMBEDDING_DIMENSION;
+        }
+    } else if( *decision == MODEL_ALLOW_LIVE ) {
+        /* Unreachable (the configuration rejects a live provider), but never
+           serve a live request from a fixture/replay tile. */
+        *decision = MODEL_DENY_LIVE_PROVIDER_DISABLED;
+    }
+    return fixture;
+}
+
+/* Result body into ctx->txbuf: ModelResultMsg, then the captured response
+   bytes when the request is allowed.  Returns the body's size. */
+static ulong
+tkmodl_build_result( tkmodl_ctx_t * ctx, ModelRequestMsg const * req, uint8_t decision,
+                     uint8_t const * scope_dim, TkModlFixtureEntry const * fixture, ulong fixture_idx ) {
+    ModelResultMsg result;
+    memset( &result, 0, sizeof(result) );
+    result.version                = TKMODL_WIRE_VERSION;
+    result.decision               = decision;
+    result.request_id             = req->request_id;
+    result.run_id                 = req->run_id;
+    result.prompt_hash            = req->prompt_hash;
+    result.replay_substitution_id = req->replay_substitution_id;
+    memcpy( result.model_id, req->model_id, sizeof(result.model_id) );
+    memcpy( result.failed_scope_dim, scope_dim, sizeof(result.failed_scope_dim) );
+    ulong content_len = 0UL;
+    if( fixture ) {
+        result.response_hash     = fixture->response_hash;
+        result.prompt_tokens     = fixture->prompt_tokens;
+        result.completion_tokens = fixture->completion_tokens;
+        result.total_tokens      = fixture->total_tokens;
+        result.latency_ms        = fixture->latency_ms;
+        content_len = tkmodl_content_len[fixture_idx];
+    }
+    memcpy( ctx->txbuf, &result, sizeof(result) );
+    if( content_len )
+        memcpy( ctx->txbuf+sizeof(result), tkmodl_content_store+tkmodl_content_off[fixture_idx], content_len );
+    return sizeof(result) + content_len;
+}
+
+/* Audit record: a model_call for an allowed request (`fixture` set), a denial
+   otherwise.  Hashes and attribution only; no prompt, response or vector
+   bytes. */
+static void
+tkmodl_build_audit( ModelAuditMsg * audit, ModelRequestMsg const * req, uint8_t decision,
+                    uint8_t const * scope_dim, TkModlFixtureEntry const * fixture ) {
+    memset( audit, 0, sizeof(*audit) );
+    audit->version                  = TKMODL_WIRE_VERSION;
+    audit->run_id                   = req->run_id;
+    audit->request_id               = req->request_id;
+    audit->case_id                  = req->case_id;
+    memcpy( audit->trace_id, req->trace_id, sizeof(audit->trace_id) );
+    audit->capability_envelope_hash = tk_model_envelope_hash( req->capability_envelope_id );
+    memcpy( audit->policy_version, req->policy_version, sizeof(audit->policy_version) );
+    if( fixture ) {
+        audit->record_type = RECORD_MODEL_CALL;
+        WireModelCallPayload * p = &audit->payload.model_call;
+        memcpy( p->model_id, req->model_id, sizeof(p->model_id) );
+        p->prompt_hash            = req->prompt_hash;
+        p->response_hash          = fixture->response_hash;
+        p->token_estimate         = fixture->total_tokens;
+        p->retry_count            = 0;
+        memcpy( p->actor_role, req->actor_role, sizeof(p->actor_role) );
+        memcpy( p->workflow, req->workflow, sizeof(p->workflow) );
+        p->policy_decision_id     = req->policy_decision_id;
+        p->replay_substitution_id = req->replay_substitution_id;
+    } else {
+        audit->record_type = RECORD_DENIAL;
+        WireDenialPayload * p = &audit->payload.denial;
+        memcpy( p->action_class, req->capability, sizeof(p->action_class) );
+        p->reason_code = decision;
+        memcpy( p->failed_scope_dim, scope_dim, sizeof(p->failed_scope_dim) );
+    }
+}
+
 /* A verified, complete request body is in ctx->rx.buf.  Govern it, resolve the
    capture, publish the audit record and start the result. */
 static void
@@ -579,88 +664,18 @@ tkmodl_handle_request( tkmodl_ctx_t * ctx, fd_stem_context_t * stem ) {
     uint8_t scope_dim[TKMODL_SCOPE_DIM_LEN];
     int const is_embedding = ctx->rx.cur.content_type==TK_MP_CT_EMBEDDING;
     uint8_t decision = tkmodl_validate_core( &ctx->config, &req, is_embedding, scope_dim );
-
-    TkModlFixtureEntry const * fixture = NULL;
     ulong fixture_idx = 0UL;
-    if( decision == MODEL_ALLOW_REPLAY ) {
-        fixture = tkmodl_find_fixture( &ctx->config, &req, &fixture_idx );
-        /* A fixture without its captured content is not substitutable. */
-        if( !fixture || !tkmodl_content_present[fixture_idx] ) {
-            fixture  = NULL;
-            decision = MODEL_DENY_REPLAY_SUBSTITUTION_MISSING;
-        } else if( is_embedding && tkmodl_content_len[fixture_idx]!=(ulong)req.embedding_dimensions*4UL ) {
-            /* The capture is a single vector; it must be exactly the width asked
-               for, never truncated or padded to fit. */
-            fixture  = NULL;
-            decision = MODEL_DENY_EMBEDDING_DIMENSION;
-        }
-    } else if( decision == MODEL_ALLOW_LIVE ) {
-        /* Unreachable (the configuration rejects a live provider), but never
-           serve a live request from a fixture/replay tile. */
-        decision = MODEL_DENY_LIVE_PROVIDER_DISABLED;
-    }
+    TkModlFixtureEntry const * fixture = tkmodl_resolve_fixture( ctx, &req, is_embedding, &decision, &fixture_idx );
     int const allowed = ( decision == MODEL_ALLOW_REPLAY );
 
-    /* Result body: ModelResultMsg, then the captured response bytes. */
-    ModelResultMsg result;
-    memset( &result, 0, sizeof(result) );
-    result.version                = TKMODL_WIRE_VERSION;
-    result.decision               = decision;
-    result.request_id             = req.request_id;
-    result.run_id                 = req.run_id;
-    result.prompt_hash            = req.prompt_hash;
-    result.replay_substitution_id = req.replay_substitution_id;
-    memcpy( result.model_id, req.model_id, sizeof(result.model_id) );
-    memcpy( result.failed_scope_dim, scope_dim, sizeof(result.failed_scope_dim) );
-    ulong content_len = 0UL;
-    if( allowed ) {
-        result.response_hash     = fixture->response_hash;
-        result.prompt_tokens     = fixture->prompt_tokens;
-        result.completion_tokens = fixture->completion_tokens;
-        result.total_tokens      = fixture->total_tokens;
-        result.latency_ms        = fixture->latency_ms;
-        content_len = tkmodl_content_len[fixture_idx];
-    }
-    memcpy( ctx->txbuf, &result, sizeof(result) );
-    if( content_len )
-        memcpy( ctx->txbuf+sizeof(result), tkmodl_content_store+tkmodl_content_off[fixture_idx], content_len );
-
+    ulong body_sz = tkmodl_build_result( ctx, &req, decision, scope_dim, fixture, fixture_idx );
     if( tk_mp_tx_begin( &ctx->tx, TK_MP_DIR_RESULT, ctx->rx.cur.content_type,
-                        req.run_id, req.request_id, ctx->txbuf, sizeof(result)+content_len )!=0 ) {
+                        req.run_id, req.request_id, ctx->txbuf, body_sz )!=0 ) {
         ctx->dropped += 1UL;
         return;
     }
-
-    /* Audit record: a model_call for an allowed request, a denial otherwise.
-       Hashes and attribution only; no prompt, response or vector bytes. */
     ModelAuditMsg audit;
-    memset( &audit, 0, sizeof(audit) );
-    audit.version                  = TKMODL_WIRE_VERSION;
-    audit.run_id                   = req.run_id;
-    audit.request_id               = req.request_id;
-    audit.case_id                  = req.case_id;
-    memcpy( audit.trace_id, req.trace_id, sizeof(audit.trace_id) );
-    audit.capability_envelope_hash = tk_model_envelope_hash( req.capability_envelope_id );
-    memcpy( audit.policy_version, req.policy_version, sizeof(audit.policy_version) );
-    if( allowed ) {
-        audit.record_type = RECORD_MODEL_CALL;
-        WireModelCallPayload * p = &audit.payload.model_call;
-        memcpy( p->model_id, req.model_id, sizeof(p->model_id) );
-        p->prompt_hash            = req.prompt_hash;
-        p->response_hash          = fixture->response_hash;
-        p->token_estimate         = fixture->total_tokens;
-        p->retry_count            = 0;
-        memcpy( p->actor_role, req.actor_role, sizeof(p->actor_role) );
-        memcpy( p->workflow, req.workflow, sizeof(p->workflow) );
-        p->policy_decision_id     = req.policy_decision_id;
-        p->replay_substitution_id = req.replay_substitution_id;
-    } else {
-        audit.record_type = RECORD_DENIAL;
-        WireDenialPayload * p = &audit.payload.denial;
-        memcpy( p->action_class, req.capability, sizeof(p->action_class) );
-        p->reason_code = decision;
-        memcpy( p->failed_scope_dim, scope_dim, sizeof(p->failed_scope_dim) );
-    }
+    tkmodl_build_audit( &audit, &req, decision, scope_dim, fixture );
 
     /* The audit record goes out first, then the result.  If the process dies
        between them the requester sees no result and times out into an audited
@@ -673,8 +688,8 @@ tkmodl_handle_request( tkmodl_ctx_t * ctx, fd_stem_context_t * stem ) {
     if( allowed ) ctx->allowed += 1; else ctx->denied += 1;
 
     /* CNC slot schema from tile_registry.zig: app[0]=allowed, app[1]=denied. */
-    stk_publish_counter( ctx->cnc, 0UL, ctx->allowed );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->denied );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKMODL_ALLOWED, ctx->allowed );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKMODL_DENIED, ctx->denied );
 
 }
 

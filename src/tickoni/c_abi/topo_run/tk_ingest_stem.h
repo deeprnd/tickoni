@@ -14,11 +14,7 @@ extern void * tk_get_ingest_run_scratch_footprint( void );
 extern void * tk_get_ingest_run_privileged_init( void );
 extern void * tk_get_ingest_run_unprivileged_init( void );
 extern ulong tkings_tile_scratch_align( void );
-extern ulong tkings_tile_scratch_footprint( void );
-
-/* tkings's only source is its one input link (tk_ingest_stem.c).  The event
-   count gates its shutdown like every other spine tile's. */
-extern void tkings_set_event_count( uint64_t event_count );
+extern ulong tkings_tile_scratch_footprint( ulong event_count );
 
 /* 1 if `ev` has the canonical TkEvent framing tkings forwards, else 0.  Pure;
    exported for unit tests. */

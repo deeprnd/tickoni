@@ -22,8 +22,8 @@
  *     ctx->cnc. fd_metric_tile.c's STEM_CALLBACK_SHOULD_SHUTDOWN checks it
  *     for HALT on each stem iteration.
  *   • CNC lookup uses tk_topo_find_tile_obj() (v2.23-m task 3) instead of
- *     a raw strcmp scan. Scratch footprint uses tk_metric_scratch_footprint()
- *     (v2.23-m task 4) so topob.c never needs the full fd_topo_run_tile_t.
+ *     a raw strcmp scan. Its scratch footprint and alignment are read from
+ *     TK_METRIC_RUN through the tile table (tk_tiles.c), like every tile's.
  */
 
 #if FD_HAS_LINUX || FD_HAS_MACOS || FD_HAS_WINDOWS
@@ -42,26 +42,11 @@
 #define FD_HTTP_SERVER_METRICS_MAX_CONNS 128
 #endif
 
-/* ---------------------------------------------------------------------
-   tk_metric_scratch_footprint — thin wrapper that calls through
-   TK_METRIC_RUN.scratch_footprint.  Provides a no-argument accessor
-   so topob.c never needs the full fd_topo_run_tile_t definition.
-   See v2.23-m task 4.
-   --------------------------------------------------------------------- */
-
 /* Internal footprint helper used by the struct initializer.  Takes
    a fd_topo_tile_t pointer as required by the callback signature. */
 static ulong
 tk_metric_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
   return scratch_footprint( tile );
-}
-
-/* No-argument wrapper — delegates to TK_METRIC_RUN.scratch_footprint
-   with a NULL tile, which is sufficient since scratch_footprint in
-   fd_metric_tile.c only reads tile->uses_obj_cnt. */
-ulong
-tk_metric_scratch_footprint( void ) {
-  return TK_METRIC_RUN.scratch_footprint( NULL );
 }
 
 /* Liveness hook installed in fd_metric_ctx_t.liveness: heartbeat the CNC and
@@ -108,7 +93,7 @@ tk_metric_unprivileged_init( fd_topo_t const *      topo,
   if( cnc_obj_id != ULONG_MAX ) {
     void * cnc_laddr = fd_topo_obj_laddr( (fd_topo_t *)topo, cnc_obj_id );
     ctx->cnc = cnc_laddr;
-    ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2] = (ulong)ctx->boot_ts;
+    ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[TK_CNC_METRIC_BOOT_TS] = (ulong)ctx->boot_ts;
   }
 }
 
@@ -150,7 +135,7 @@ tk_metric_run( fd_topo_t *      topo,
        never ran (tile crashed in privileged_init), and HTTP never
        started. If the supervisor reads a valid timestamp but HTTP fails,
        the problem is isolated to the HTTP subsystem. */
-    ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[2] = (ulong)ctx->boot_ts;
+    ((ulong *)fd_cnc_app_laddr((fd_cnc_t *)cnc_laddr))[TK_CNC_METRIC_BOOT_TS] = (ulong)ctx->boot_ts;
   } else {
     /* Fail closed, as every other stem tile: without its CNC the tile can
        neither see HALT nor report liveness, so it could only be killed. */
@@ -169,19 +154,6 @@ tk_metric_run( fd_topo_t *      topo,
   tile->allow_shutdown = 1;
 
   FD_LOG_DEBUG(( "metric: run exit tile=%s:%lu", tile->name, tile->id ));
-}
-
-/* ---------------------------------------------------------------------
-   tk_get_metric_run_tile — thin wrapper that returns &TK_METRIC_RUN.
-   Provides a named accessor so callers never need to know the symbol
-   name.  Declared in tk_metric_tile.h to keep topob.c and tile_run.c
-   from maintaining duplicate extern declarations.
-   See v2.23-m task 0.
-   --------------------------------------------------------------------- */
-
-fd_topo_run_tile_t *
-tk_get_metric_run_tile( void ) {
-  return &TK_METRIC_RUN;
 }
 
 /* ---------------------------------------------------------------------
