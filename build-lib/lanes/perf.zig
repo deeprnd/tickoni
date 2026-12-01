@@ -31,6 +31,32 @@ pub fn strategy(
     // Only build on Linux — CPU pinning semantics are platform-dependent.
     if (target.result.os.tag != .linux) return;
 
+    const supervisor_mod = b.createModule(.{
+        .root_source_file = b.path("src/app/tickoni/supervisor.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "runtime", .module = perf_mods.shared.runtime },
+            .{ .name = "tiles", .module = perf_mods.shared.tiles },
+            .{ .name = "c_abi", .module = perf_mods.shared.c_abi },
+            .{ .name = "util", .module = perf_mods.shared.util },
+            .{ .name = "topologies", .module = perf_mods.shared.topologies },
+            .{ .name = "logger", .module = perf_mods.shared.logger },
+        },
+    });
+    const ingest_harness_mod = b.createModule(.{
+        .root_source_file = b.path("src/tickoni/test/integration/ingest_harness.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "runtime", .module = perf_mods.shared.runtime },
+            .{ .name = "c_abi", .module = perf_mods.shared.c_abi },
+            .{ .name = "capability", .module = perf_mods.shared.capability },
+            .{ .name = "tiles", .module = perf_mods.shared.tiles },
+            .{ .name = "supervisor", .module = supervisor_mod },
+        },
+    });
+
     const perf_test = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tickoni/test/perf/test_process_cpu_placement.zig"),
@@ -38,19 +64,8 @@ pub fn strategy(
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "runtime", .module = perf_mods.shared.runtime },
-                .{ .name = "supervisor", .module = b.createModule(.{
-                    .root_source_file = b.path("src/app/tickoni/supervisor.zig"),
-                    .target = target,
-                    .optimize = optimize,
-                    .imports = &.{
-                        .{ .name = "runtime", .module = perf_mods.shared.runtime },
-                        .{ .name = "tiles", .module = perf_mods.shared.tiles },
-                        .{ .name = "c_abi", .module = perf_mods.shared.c_abi },
-                        .{ .name = "util", .module = perf_mods.shared.util },
-                        .{ .name = "topologies", .module = perf_mods.shared.topologies },
-                        .{ .name = "logger", .module = perf_mods.shared.logger },
-                    },
-                }) },
+                .{ .name = "supervisor", .module = supervisor_mod },
+                .{ .name = "ingest_harness", .module = ingest_harness_mod },
                 .{ .name = "util", .module = perf_mods.shared.util },
                 .{ .name = "topologies", .module = perf_mods.shared.topologies },
             },

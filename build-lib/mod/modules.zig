@@ -11,6 +11,7 @@ pub const Shared = struct {
     topologies: *std.Build.Module,
     agent_decision: *std.Build.Module,
     replay_decision: *std.Build.Module,
+    portfolio_stub: *std.Build.Module,
     audit_schema: *std.Build.Module,
     audit_consts: *std.Build.Module,
     audit_mod: *std.Build.Module,
@@ -24,6 +25,7 @@ pub const Shared = struct {
     doctor_checks: *std.Build.Module,
     doctor_output: *std.Build.Module,
     classification: *std.Build.Module,
+    gics: *std.Build.Module,
     capability: *std.Build.Module,
     thesis: *std.Build.Module,
     catalog_schema: *std.Build.Module,
@@ -86,6 +88,17 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         },
     });
 
+    // The shared GICS sector enum (values from tk_gics.h via audit_mod).
+    // classification derives its known sector list from it.
+    const gics_mod = b.addModule("gics", .{
+        .root_source_file = b.path("src/tickoni/schema/gics/gics.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "audit_mod", .module = audit_mod },
+        },
+    });
+
     const c_abi_mod = b.addModule("c_abi", .{
         .root_source_file = b.path("src/tickoni/c_abi/c_abi.zig"),
         .target = target,
@@ -93,6 +106,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .imports = &.{
             .{ .name = "audit_mod", .module = audit_mod },
             .{ .name = "currency", .module = currency_mod },
+            .{ .name = "gics", .module = gics_mod },
         },
     });
     const util_mod = b.addModule("util", .{
@@ -210,7 +224,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     // build_options, not the audit_schema module, so the CLI does not depend on
     // the audit infrastructure; test-version checks that it equals
     // AUDIT_SCHEMA_VERSION in audit_schema.h.
-    const audit_schema_version_value: u16 = 3;
+    const audit_schema_version_value: u16 = 4;
     version_opts.addOption(u16, "AUDIT_SCHEMA_VERSION", audit_schema_version_value);
 
     const version_mod = b.addModule("version", .{
@@ -259,6 +273,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .optimize = optimize,
         .imports = &.{
             .{ .name = "fixture_paths", .module = fixture_paths_mod },
+            .{ .name = "gics", .module = gics_mod },
         },
     });
     const capability_mod = b.addModule("capability", .{
@@ -340,8 +355,21 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "audit_mod", .module = audit_mod },
         },
     });
+    // The tkport stub's portfolio answers (and the C hook table tkport applies
+    // them through); the app reaches it through the tiles module.
+    const portfolio_stub_mod = b.addModule("portfolio_stub", .{
+        .root_source_file = b.path("src/tickoni/tiles/portfolio/stub.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "audit_mod", .module = audit_mod },
+            .{ .name = "portfolio", .module = portfolio_mod },
+            .{ .name = "catalog", .module = catalog_mod },
+            .{ .name = "gics", .module = gics_mod },
+        },
+    });
     const tiles_mod = b.addModule("tiles", .{
-        .root_source_file = b.path("src/tickoni/tiles/payment_pipeline/mod.zig"),
+        .root_source_file = b.path("src/tickoni/tiles/event_spine/mod.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -356,6 +384,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "logger", .module = logger_mod },
             .{ .name = "agent_decision", .module = agent_decision_mod },
             .{ .name = "replay_decision", .module = replay_decision_mod },
+            .{ .name = "portfolio_stub", .module = portfolio_stub_mod },
         },
     });
     const tile_registry_mod = b.addModule("tile_registry", .{
@@ -386,12 +415,14 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .topologies = topologies_named_mod,
         .agent_decision = agent_decision_mod,
         .replay_decision = replay_decision_mod,
+        .portfolio_stub = portfolio_stub_mod,
         .tile_registry = tile_registry_mod,
         .tkpoly_bounded = tkpoly_bounded_mod,
         .audit_schema = audit_schema_mod,
         .audit_consts = audit_consts_mod,
         .audit_mod = audit_mod,
         .currency = currency_mod,
+        .gics = gics_mod,
         .audit_codec = audit_codec_mod,
         .audit = audit_mod_s,
         .host = host_mod,

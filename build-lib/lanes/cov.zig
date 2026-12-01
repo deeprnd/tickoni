@@ -120,8 +120,8 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
-        .name = "test-payment-pipeline",
-        .source_file = "src/tickoni/tiles/payment_pipeline/mod.zig",
+        .name = "test-event-spine",
+        .source_file = "src/tickoni/tiles/event_spine/mod.zig",
         .imports = &.{
             .{ .name = "audit", .module = shared.audit },
             .{ .name = "runtime", .module = shared.runtime },
@@ -129,6 +129,7 @@ pub fn strategy(
             .{ .name = "audit_mod", .module = shared.audit_mod },
             .{ .name = "agent_decision", .module = shared.agent_decision },
             .{ .name = "replay_decision", .module = shared.replay_decision },
+            .{ .name = "portfolio_stub", .module = shared.portfolio_stub },
             .{ .name = "c_abi", .module = shared.c_abi },
             .{ .name = "util", .module = shared.util },
             .{ .name = "logger", .module = shared.logger },

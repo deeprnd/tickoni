@@ -26,6 +26,7 @@ pub const shim_c_files = &.{
     "tk_case_stem.c",
     "tk_repl_stem.c",
     "tk_pass_stem.c",
+    "tk_port_stem.c",
     "tk_diag_stem.c",
     "ballet.c",
 };
@@ -125,7 +126,7 @@ pub fn addPlainTestRun(
 /// 48+ test binaries chain their stdout/stderr — the buffer fills and
 /// blocks the writer before the reader can drain it.
 /// Most test binaries one chained series (and so one lane) can hold.
-pub const max_test_run_series: usize = 80;
+pub const max_test_run_series: usize = 96;
 
 pub fn addPlainTestRunSeries(
     b: *std.Build,

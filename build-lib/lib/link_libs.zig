@@ -146,6 +146,7 @@ pub fn addTickoniSupervisorShimLibrary(
         "src/tickoni/c_abi/shim/tk_case_stem.c",
         "src/tickoni/c_abi/shim/tk_repl_stem.c",
         "src/tickoni/c_abi/shim/tk_pass_stem.c",
+        "src/tickoni/c_abi/shim/tk_port_stem.c",
         "src/tickoni/c_abi/shim/tk_diag_stem.c",
     });
 }

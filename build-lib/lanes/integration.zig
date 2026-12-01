@@ -79,7 +79,7 @@ pub fn strategy(
     });
 
     // ingest_harness — the external producer on tkings's input link, its only
-    // source in every topology: payment events for the payment pipelines and
+    // source in every topology: payment events for the event spine and minimal topologies and
     // agent-request events for the agent topologies.
     const ingest_harness_mod = b.createModule(.{
         .root_source_file = b.path("src/tickoni/test/integration/ingest_harness.zig"),

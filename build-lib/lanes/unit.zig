@@ -51,7 +51,7 @@ pub fn strategy(
     });
     run_count += 1;
 
-    // app/topologies.zig — the concrete product topologies (payment pipeline,
+    // app/topologies.zig — the concrete product topologies (event spine,
     // agent process graph for 1..11 tkmodl instances, investment workflow). These
     // tests were only wired into the coverage lane, which does not run on every
     // host; they run here so the graph shapes and link bounds are always checked.
@@ -321,10 +321,10 @@ pub fn strategy(
     run_sequence[run_count] = test_audit;
     run_count += 1;
 
-    // payment_pipeline/mod.zig — needs audit, runtime, c_abi, logger, util.
+    // event_spine/mod.zig — needs audit, runtime, c_abi, logger, util.
     // audit_consts resolved via build-module (shared.audit_consts).
     const pp_mod_root = b.createModule(.{
-        .root_source_file = b.path("src/tickoni/tiles/payment_pipeline/mod.zig"),
+        .root_source_file = b.path("src/tickoni/tiles/event_spine/mod.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -334,6 +334,7 @@ pub fn strategy(
             .{ .name = "audit_mod", .module = shared.audit_mod },
             .{ .name = "agent_decision", .module = shared.agent_decision },
             .{ .name = "replay_decision", .module = shared.replay_decision },
+            .{ .name = "portfolio_stub", .module = shared.portfolio_stub },
             .{ .name = "c_abi", .module = shared.c_abi },
             .{ .name = "logger", .module = shared.logger },
             .{ .name = "util", .module = shared.util },
@@ -453,6 +454,32 @@ pub fn strategy(
     run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-tkrepl-identity",
         .source_file = "src/tickoni/c_abi/tkrepl.zig",
+        .imports = &.{
+            .{ .name = "audit_mod", .module = shared.audit_mod },
+        },
+        .linkage = .{ .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
+    // tiles/portfolio/stub.zig — the tkport stub's portfolio answers.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-portfolio-stub",
+        .source_file = "src/tickoni/tiles/portfolio/stub.zig",
+        .imports = &.{
+            .{ .name = "audit_mod", .module = shared.audit_mod },
+            .{ .name = "portfolio", .module = shared.portfolio },
+            .{ .name = "catalog", .module = shared.catalog },
+            .{ .name = "gics", .module = shared.gics },
+        },
+        .linkage = .{ .needs_codec = true },
+    });
+    run_count += 1;
+
+    // c_abi/tkport.zig — identity, scratch contract, hook refusal and the
+    // fail-closed exposure answer of the portfolio stem shim.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-tkport-identity",
+        .source_file = "src/tickoni/c_abi/tkport.zig",
         .imports = &.{
             .{ .name = "audit_mod", .module = shared.audit_mod },
         },
@@ -693,6 +720,16 @@ pub fn strategy(
     run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-currency",
         .source_file = "src/tickoni/schema/currency/currency.zig",
+        .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
+        .linkage = .{ .needs_codec = true },
+    });
+    run_count += 1;
+
+    // schema/gics/gics.zig — the shared GICS sector enum; audit_mod for the
+    // tk_gics.h codes it takes its values from.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-gics",
+        .source_file = "src/tickoni/schema/gics/gics.zig",
         .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
         .linkage = .{ .needs_codec = true },
     });
