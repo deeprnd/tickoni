@@ -32,6 +32,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
@@ -87,6 +88,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     var workspace_buf: [16]u8 = undefined;
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = events.len,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),

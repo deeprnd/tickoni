@@ -65,6 +65,7 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,

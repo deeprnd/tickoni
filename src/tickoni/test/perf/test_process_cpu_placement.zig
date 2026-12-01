@@ -45,6 +45,7 @@ fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u
     const port = util.nextMetricPort();
     try sup.startProcess(io, topo, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .metric_port = port,

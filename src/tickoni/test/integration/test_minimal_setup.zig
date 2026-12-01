@@ -49,6 +49,7 @@ test "minimal_setup_integration: tkings → tkaudt + metric observer" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -126,6 +127,7 @@ test "minimal_setup_integration: tkgate → tkings → tkaudt + metric observer"
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -196,6 +198,7 @@ test "minimal_setup_integration: tkings → tknorm → tkaudt + metric observer"
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -285,6 +288,7 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkaudt + metri
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -377,6 +381,7 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -487,6 +492,7 @@ test "minimal_setup_integration: harness → tkgate → spine → tkdisp → tka
     };
     const run_config = supervisor_mod.ProcessConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -613,6 +619,7 @@ fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.Pa
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = path_buf[0..len],
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),

@@ -142,6 +142,7 @@ fn pipelineConfig(
 ) supervisor_mod.ProcessConfig {
     return .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(ws_buf),

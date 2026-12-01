@@ -30,6 +30,7 @@ fn startIdlePipeline(sup: *Supervisor, run_dir: []const u8) !void {
     // Idle (event_count 0): no events, so no producer on tkings's input.
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",

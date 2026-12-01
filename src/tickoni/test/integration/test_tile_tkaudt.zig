@@ -119,6 +119,7 @@ test "tkaudt_integration: Audit record allocation and counting stub" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -190,6 +191,7 @@ test "tkaudt_integration: Hash chain verification" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -289,6 +291,7 @@ test "tkaudt_integration: the final event is committed (event_count = 1)" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -351,6 +354,7 @@ test "tkaudt_integration: committed record count matches the audited counter" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -432,6 +436,7 @@ test "tkaudt_integration: a payment record names the payment policy version it w
     var ws_buf: [16]u8 = undefined;
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = events.len,
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -465,4 +470,74 @@ test "tkaudt_integration: a payment record names the payment policy version it w
     feed.finish();
     try sup.stopProcess();
     stopped = true;
+}
+
+// ===========================================================================
+// Test: every record names the release and the manifest it ran under
+// (doc/knowledge/version-identity.md, section 3)
+// ===========================================================================
+
+const identity_event_count: u64 = 4;
+
+/// Runs tkings -> tkaudt under `manifest` and returns each record's hash, after
+/// checking that every record carries this binary's release and that manifest.
+fn auditUnder(manifest: runtime.manifest.Manifest) ![identity_event_count]u64 {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.minimalProcess());
+    defer sup.deinit();
+    var stopped = false;
+    defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+
+    var ws_buf: [16]u8 = undefined;
+    var feed: Harness = .{};
+    defer feed.finish();
+    try ingest.startPaymentRun(&sup, &feed, .{
+        .run_dir = run_dir,
+        .manifest = manifest,
+        .event_count = identity_event_count,
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .metric_port = util.nextMetricPort(),
+    }, .{});
+
+    var poll: u32 = 0;
+    while (poll < MAX_POLL) : (poll += 1) {
+        if (sup.snapshotProcessMetrics().audited >= identity_event_count) break;
+        util.process.sleepNanos(POLL_INTERVAL);
+    }
+    const scratch = try auditScratch(&sup);
+    try std.testing.expectEqual(@as(usize, identity_event_count), try auditRecordCount(&sup));
+
+    var hashes: [identity_event_count]u64 = undefined;
+    for (&hashes, 0..) |*h, i| {
+        var ev: c_abi.tkaudit.CAuditEvent = undefined;
+        c_abi.tkaudit.recordCopy(scratch, i, &ev);
+        try std.testing.expectEqualStrings(runtime.release.version, std.mem.sliceTo(&ev.header.version, 0));
+        try std.testing.expectEqualStrings(runtime.release.commit, std.mem.sliceTo(&ev.header.release_digest, 0));
+        try std.testing.expectEqualSlices(u8, &manifest.id, &ev.header.manifest_id);
+        h.* = c_abi.tkaudit.recordHash(scratch, i);
+    }
+
+    feed.finish();
+    try sup.stopProcess();
+    stopped = true;
+    return hashes;
+}
+
+test "tkaudt_integration: every record names this release and the run's manifest, and the chain depends on both" {
+    const same_a = try auditUnder(runtime.manifest.testing);
+    const same_b = try auditUnder(runtime.manifest.testing);
+    try std.testing.expectEqualSlices(u64, &same_a, &same_b);
+
+    // A staging manifest that approves this very build: a different manifest
+    // id, so every record hash differs from the development run's.
+    var json_buf: [256]u8 = undefined;
+    const json = try std.fmt.bufPrint(&json_buf, "{{\"manifest_schema\":1,\"environment\":\"staging\",\"release\":\"{s}\"}}", .{runtime.release.commit});
+    const staging = try runtime.manifest.parse(std.testing.allocator, json, runtime.release.commit);
+    const other = try auditUnder(staging);
+    for (same_a, other) |a, b| try std.testing.expect(a != b);
 }

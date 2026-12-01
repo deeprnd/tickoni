@@ -43,6 +43,7 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .faults = &.{.{ .tile = victim, .alloc_guard_self_test = mode }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,

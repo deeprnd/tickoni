@@ -45,6 +45,7 @@ fn startPipeline(sup: *Supervisor, feed: *Harness, run_dir: []const u8) !void {
     var workspace_buf: [16]u8 = undefined;
     try ingest.startPaymentRun(sup, feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         // These are lifecycle and fan-in contracts, not a latency budget: the
         // liveness threshold keeps a host scheduler stall (a VM pauses its
@@ -190,6 +191,7 @@ test "tkdiag_integration: a frozen tkdiag never stalls the event path, and catch
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = flood_event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
@@ -232,6 +234,7 @@ fn startIdle(sup: *Supervisor, run_dir: []const u8) !void {
     // Idle (event_count 0): no events, so no producer on tkings's input.
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",

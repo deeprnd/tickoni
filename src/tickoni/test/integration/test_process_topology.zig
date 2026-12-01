@@ -42,6 +42,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -106,6 +107,7 @@ test "process_topology_integration: supervisor marks a truly stuck tile stale wh
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .heartbeat_interval_ns = 50 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 1 * std.time.ns_per_s,
@@ -175,6 +177,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .faults = &.{.{ .tile = .{ .name = tile_ids.tkrepl }, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
@@ -228,6 +231,7 @@ fn expectKilledTileReported(idx: usize) !void {
     // Idle (event_count 0): every tile loops until it is killed or halted.
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",

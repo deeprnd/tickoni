@@ -16,6 +16,12 @@ const std = @import("std");
 const c_abi = @import("c_abi");
 const runtime = @import("runtime");
 const tile_ids = runtime.tile_ids;
+
+/// The identity the directly built topologies here carry: a fixed release
+/// under the test manifest.
+fn testIdentity() runtime.run_identity.RunIdentity {
+    return runtime.run_identity.RunIdentity.init("0.0.0-test", "0123456789abcdef0123456789abcdef01234567", runtime.manifest.testing) catch unreachable;
+}
 const supervisor_mod = @import("supervisor");
 const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
@@ -148,7 +154,7 @@ test "metric topology finalizes exact scratch requirements identically" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&parent_ws),
-        .{},
+        .{ .identity = testIdentity() },
     );
     defer parent.deinit(std.testing.allocator);
 
@@ -159,7 +165,7 @@ test "metric topology finalizes exact scratch requirements identically" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&child_ws),
-        .{},
+        .{ .identity = testIdentity() },
     );
     defer child.deinit(std.testing.allocator);
 
@@ -221,7 +227,7 @@ test "every scratch-owning tile object is laid out at its required alignment" {
         std.testing.allocator,
         topologies.paymentPipelineProcess(),
         util.nextWorkspaceName(&wksp_name),
-        .{},
+        .{ .identity = testIdentity() },
     );
     defer built.deinit(std.testing.allocator);
 
@@ -296,7 +302,7 @@ test "metric topology preserves descriptor identity, CNC ownership, CPU placemen
     };
     const topology = runtime.topology.Topology{ .tiles = &tiles, .channels = &channels };
     var ws_buf: [16]u8 = undefined;
-    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), .{});
+    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), .{ .identity = testIdentity() });
     defer built.deinit(std.testing.allocator);
 
     var name_buf: [8]u8 = undefined;
@@ -360,6 +366,7 @@ test "metric_tile_integration: topology with metric builds and starts" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 1000,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -413,6 +420,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -507,6 +515,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -564,6 +573,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -633,6 +643,7 @@ test "metric_tile_integration: workspace join completeness" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -704,6 +715,7 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -781,6 +793,7 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -882,6 +895,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
         defer feed.finish();
         try ingest.startPaymentRun(&sup, &feed, .{
             .run_dir = iter_run_dir,
+            .manifest = runtime.manifest.testing,
             .event_count = event_count,
             .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
             .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -994,6 +1008,7 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = tkdiag_metrics_event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -1052,6 +1067,7 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 0,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -1100,6 +1116,7 @@ test "metric_tile_integration: a workspace that cannot be created fails the star
     var ws_buf: [16]u8 = undefined;
     try std.testing.expectError(error.WkspCreateFailed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 1,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),

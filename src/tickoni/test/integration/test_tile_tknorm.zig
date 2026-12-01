@@ -58,6 +58,7 @@ test "tknorm_integration: stem tile processes all events" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -125,6 +126,7 @@ test "tknorm_integration: stem tile rejects malformed framing" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -192,6 +194,7 @@ test "tknorm_integration: pipeline completes without crashes or hangs" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -254,6 +257,7 @@ test "tknorm_integration: CNC HALT stops tile cleanly" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -313,6 +317,7 @@ test "tknorm_integration: sequential runs on same workspace" {
         defer feed.finish();
         try ingest.startPaymentRun(&sup, &feed, .{
             .run_dir = run_dir,
+            .manifest = runtime.manifest.testing,
             .event_count = per_run_events,
             .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
             .workspace_name = workspace_name,
@@ -378,6 +383,7 @@ test "tknorm_integration: the final event is published (event_count = 1)" {
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,

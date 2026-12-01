@@ -51,6 +51,7 @@ const Run = struct {
         self.feed = .{};
         try self.sup.startProcess(std.testing.io, .{
             .run_dir = run_dir,
+            .manifest = rt.manifest.testing,
             .event_count = events.len,
             .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
             .workspace_name = util.nextWorkspaceName(&self.workspace_buf),

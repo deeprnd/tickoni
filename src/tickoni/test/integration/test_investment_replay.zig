@@ -286,7 +286,7 @@ test "investment_replay_integration: tamper detection reports first divergent ha
     try std.testing.expectEqual(@as(u64, 7), audit_chain.events[14].payload.replay_result.first_divergent_seq);
 }
 
-test "gen audit allowed trade jsonl" {
+test "investment_replay_integration: the allowed-trade audit chain matches its committed JSONL fixture" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
 
@@ -329,23 +329,26 @@ test "gen audit allowed trade jsonl" {
         &no_divergence,
     );
 
+    var generated: std.Io.Writer.Allocating = .init(allocator);
+    defer generated.deinit();
+    for (chain.events) |event| try audit.formatJsonLine(event, &generated.writer);
+
+    // The committed fixture is compared, never silently rewritten: with the
+    // release identity in the record hash, a rewrite on every run would hide
+    // drift (release-identity-and-manifest-story.md, M5).
     const path = "src/tickoni/test/fixtures/investment/scenarios/fixture_audit_allowed_2000.jsonl";
-    const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{ .truncate = true });
-    defer std.Io.File.close(file, std.testing.io);
-
-    var write_buf: [4096]u8 = undefined;
-    var w = std.Io.File.Writer.init(file, std.testing.io, &write_buf);
-    // safe: flush errors here only affect buffer persistence; content is already
-    // written to the file's page cache, and downstream audit-jsonl tests will
-    // fail if the file content is incorrect.
-    defer w.interface.flush() catch |err| std.log.err("defer flush: {any}", .{err});
-
-    for (chain.events) |event| {
-        var line_buf: [4096]u8 = undefined;
-        var lw = std.Io.Writer.fixed(&line_buf);
-        try audit.formatJsonLine(event, &lw);
-        try w.interface.writeAll(lw.buffered());
+    if (rt.test_build.gen_fixtures) {
+        const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{ .truncate = true });
+        defer std.Io.File.close(file, std.testing.io);
+        try file.writePositionalAll(std.testing.io, generated.written(), 0);
+        return;
     }
+    const committed = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, allocator, .limited(64 * 1024));
+    defer allocator.free(committed);
+    std.testing.expectEqualStrings(committed, generated.written()) catch |err| {
+        std.debug.print("{s} differs from the generated chain; review the change and run `just gen-audit-fixtures`\n", .{path});
+        return err;
+    };
 }
 
 test "investment_replay_integration: audit jsonl hash chain is consistent" {

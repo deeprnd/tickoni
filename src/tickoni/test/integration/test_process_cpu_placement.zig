@@ -61,6 +61,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     defer feed.finish();
     try ingest.startPaymentRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -130,6 +131,7 @@ test "process_cpu_placement_integration: a malformed (out-of-range) cpu id fails
     const port = util.nextMetricPort();
     try std.testing.expectError(error.CpuIdMalformed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = "bogus",
         .metric_port = port,
@@ -236,6 +238,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     defer feed.finish();
     try ingest.startPaymentRun(&floating_sup, &feed, .{
         .run_dir = floating_run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&floating_ws_buf),
@@ -282,6 +285,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     defer feed2.finish();
     try ingest.startPaymentRun(&shared_sup, &feed2, .{
         .run_dir = shared_run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&shared_ws_buf),

@@ -72,6 +72,7 @@ test "shutdown_reap: non-zero exit before force-phase reap is preserved as crash
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
@@ -152,6 +153,7 @@ test "shutdown_reap: child exits between running-check and kill → was_forced=f
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
@@ -213,6 +215,7 @@ test "shutdown_reap: pre-existing crash survives stopProcess" {
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .faults = &.{.{ .tile = tkings, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
@@ -279,6 +282,7 @@ test "shutdown_reap: externally reaped child classified as .unknown not .exited_
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .heartbeat_interval_ns = 20 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 1 * std.time.ns_per_ms,
@@ -345,6 +349,7 @@ test "shutdown_reap: final timeout reap classifies still-running child as .unkno
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .heartbeat_interval_ns = 50 * std.time.ns_per_ms,
         .heartbeat_stale_after_ns = 2 * std.time.ns_per_s,
@@ -413,6 +418,7 @@ test "shutdown_reap: HALT concurrent with tile failure retains crash evidence" {
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,
@@ -492,6 +498,7 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     defer feed.finish();
     try spawnPipeline(&sup, &feed, std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 16,
         .faults = &.{.{ .tile = tkrepl, .crash_after_heartbeats = 1 }},
         .heartbeat_interval_ns = 10 * std.time.ns_per_ms,

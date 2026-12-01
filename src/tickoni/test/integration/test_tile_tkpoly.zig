@@ -17,6 +17,7 @@ const ProcessConfig = supervisor_mod.ProcessConfig;
 /// configured to generate events.
 const RunConfig = struct {
     run_dir: []const u8,
+    manifest: rt.manifest.Manifest,
     event_count: u64 = 10_000,
     policy_limit_cents: i64 = 100_000,
     workspace_name: ?[]const u8 = null,
@@ -28,6 +29,7 @@ const RunConfig = struct {
     fn process(self: RunConfig) ProcessConfig {
         return .{
             .run_dir = self.run_dir,
+            .manifest = self.manifest,
             .event_count = self.event_count,
             .workspace_name = self.workspace_name,
             .tile_exe_path = self.tile_exe_path,
@@ -169,7 +171,7 @@ test "tkpoly_integration: equality at the signed limit allows" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -198,7 +200,7 @@ test "tkpoly_integration: signed amount above limit denies" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 999 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1, .policy_limit_cents = 999 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -228,6 +230,7 @@ test "tkpoly_integration: malformed decision has precedence and keeps tknorm att
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 1,
         .inject_malformed = true,
     };
@@ -261,6 +264,7 @@ test "tkpoly_integration: duplicate has precedence over an amount denial" {
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 2,
         .policy_limit_cents = 999,
         .duplicate = .{ .offset = 1, .source = 0 },
@@ -296,6 +300,7 @@ test "tkpoly_integration: combined branch evidence preserves sequence and chain"
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 8,
         .duplicate = .{ .offset = 3, .source = 1 },
         .inject_malformed = true,
@@ -345,7 +350,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly after fina
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -380,7 +385,7 @@ test "tkpoly_integration: non-default limit in child allows 1000/1001 denies 100
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 4, .policy_limit_cents = 1_001 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 4, .policy_limit_cents = 1_001 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -422,6 +427,7 @@ test "tkpoly_integration: configuration does not leak between runs" {
     // --- Run 1: limit=1001, N=4 → 2 allowed / 2 denied ---
     const config1 = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 4,
         .policy_limit_cents = 1_001,
         .workspace_name = workspace_name,
@@ -451,6 +457,7 @@ test "tkpoly_integration: configuration does not leak between runs" {
     // not carried over from the previous run's 1001.
     const config2 = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 4,
         .policy_limit_cents = 999,
         .workspace_name = workspace_name,
@@ -494,6 +501,7 @@ test "tkpoly_integration: malformed-only self-exit" {
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 1,
         .inject_malformed = true,
     };
@@ -537,6 +545,7 @@ test "tkpoly_integration: duplicate-final self-exit" {
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 2,
         .duplicate = .{ .offset = 1, .source = 0 },
     };
@@ -590,6 +599,7 @@ test "tkpoly_integration: bounded credit turnover N=128" {
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 128,
     };
 
@@ -622,7 +632,7 @@ test "tkpoly_integration: positive event count naturally stops tkpoly at N=1" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -664,6 +674,7 @@ test "tkpoly_integration: administrative HALT with zero event count" {
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
     };
 
@@ -722,6 +733,7 @@ test "tkpoly_integration: final counters survive child reaping" {
     // N=8 with mix: offset 0,1,2,4,6 allowed; offset 3 duplicate; offset 5 malformed; offset 7 deny
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 8,
         .duplicate = .{ .offset = 3, .source = 1 },
         .inject_malformed = true,
@@ -793,7 +805,7 @@ test "tkpoly_integration: final counters survive reaping — single allow" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -838,7 +850,7 @@ test "tkpoly_integration: final counters survive reaping — single deny" {
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
-    const config = RunConfig{ .run_dir = run_dir, .event_count = 1, .policy_limit_cents = 999 };
+    const config = RunConfig{ .run_dir = run_dir, .manifest = rt.manifest.testing, .event_count = 1, .policy_limit_cents = 999 };
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
     defer {
@@ -942,6 +954,7 @@ test "tkpoly_integration: identical input yields an identical audit chain across
     var workspace_buf: [16]u8 = undefined;
     const config = RunConfig{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = replay_event_count,
         .duplicate = .{ .offset = 3, .source = 1 },
         .inject_malformed = true,
@@ -1034,6 +1047,7 @@ fn startEvents(sup: *Supervisor, feed: *Harness, run_dir: []const u8, events: []
     var workspace_buf: [16]u8 = undefined;
     try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = events.len,
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
