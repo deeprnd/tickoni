@@ -19,7 +19,7 @@
 # callback, counter schema, and link cardinality. See src/app/tickoni/
 # tile_registry.zig for the actual registry entries.
 #
-# Phase 0 tiles (8 total, indices 0–7):
+# Core payment-topology tiles (8 total, indices 0–7):
 #   0: tkings   - ingest    (in:0, out:1)   counters: [produced]
 #   1: tkrnorm  - normalize (in:1, out:1)   counters: [normalized, invalid]
 #   2: tkdedu   - dedupe    (in:1, out:1)   counters: [duplicates]
@@ -149,10 +149,10 @@ shutdown = "graceful"
 [sandbox]
 
 # Sandbox settings per tile (V2.14.S8.T4).
-# sandbox_enabled = false: no seccomp-Landlock entry (current Phase 0 default)
-# sandbox_enabled = true: tk_sandbox_enter called via the harness adapter,
-#   using a tile-specific generated seccomp-BPF policy from
-#   contrib/security/codegen/generate_filters.py
+# sandbox_enabled = false: retail process isolation does not use Linux-only
+# seccomp or Landlock; see doc/knowledge/platform-tiers.md.
+# The Linux-only tk_sandbox_enter/seccomp path is reserved for a future
+# server-only profile; it is not a retail configuration option.
 
 [tile.tkings.sandbox]
 enabled = false
@@ -190,7 +190,7 @@ policy = "none"
 
 # The harness adapter (src/tickoni/c_abi/topo_run.zig + shim/topo_run.c)
 # is the only layer that knows about fd_topo_t, fd_topo_tile_t, and
-# fd_topo_run_tile. Each Phase 0 tile's process-mode lifecycle is driven
+# fd_topo_run_tile. Each configured tile's process-mode lifecycle is driven
 # by:
 #
 #   fd_topo_join_tile_workspaces(topo, tile, core_dump_level)

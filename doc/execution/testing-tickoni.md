@@ -49,6 +49,11 @@ The [Testing Firedancer](../testing.md) page is the Firedancer-style test
 guide. This file is intentionally separate for now so the current `justfile`
 command matrix can be documented without merging those two views.
 
+The E2E badge reflects the aggregate recipe's exit status. Both component E2E
+recipes currently return `@true`, so a green badge is not evidence that an E2E
+scenario ran. Use the named integration, system, or CI lane results for the
+coverage they actually provide.
+
 ## Test-Driven Development
 
 Tickoni development should follow test-driven development. After planning a
@@ -69,7 +74,7 @@ appropriate.
 The repository currently has:
 
 - Harness unit tests for Tickoni-owned supervisor, topology, queue, sandbox,
-  Phase 0 payment pipeline, audit, case, disp, schema, model, adapter, and
+  synthetic payment pipeline, audit, case, disp, schema, model, adapter, and
   evidence module behavior
 - Qt harness tests for the Qt terminal CMake build tree
 - **CLI unit and integration tests** — fixture-backed, no llama.cpp or
@@ -137,14 +142,14 @@ Current placeholder test recipes:
 - `just test-integration-fd` — no-op (`@true`). Firedancer does not have a
   separate repo-facing intermediate integration layer.
 - `just test-e2e-tk` — no-op (`@true`). Tickoni e2e is currently folded into
-  `test-integration-cli` and `test-e2e-fd` (which is also a no-op). E2E-tk is
-  waiting for 3rd-party system integrations to be available locally.
+  `test-integration-cli`; that lane does not substitute for an E2E check.
+  E2E-tk is waiting for third-party system integrations to be available locally.
 - `just test-system-fd` — no-op (`@true`). Firedancer system testing uses
   `test-e2e-fd` (also a no-op locally; CI exercises Firedancer integration-test directly).
 - `just test-e2e-fd` — no-op (`@true`). E2E-fd is stubbed for good cause:
-  these are Firedancer internals and we don't need to e2e-test them here. CI
-  exercises Firedancer's `integration-test` target directly through the build
-  stage rather than this local recipe.
+  CI exercises Firedancer's `integration-test` target directly through the
+  build stage rather than this local recipe. The local recipe provides no test
+  evidence.
 
 Placeholder commands return `@true` in the `justfile`, following the repo
 tooling rule that no-op component variants live in the `justfile` and not in
@@ -386,7 +391,7 @@ current test task source of truth is the repository root `justfile`; run these
 commands from the repository root unless noted otherwise.
 
 - Tickoni Zig supervisor, topology, tile lifecycle, queue wrapper, sandbox
-  wrapper, Phase 0 payment pipeline, schema, model, adapter, or evidence
+  wrapper, synthetic payment pipeline, schema, model, adapter, or evidence
   change: `just test-unit-tk`
 - Tickoni coverage-sensitive change: `just test-cov-tk`
 - Firedancer-derived C infrastructure, tango, disco, waltz, util, or ballet

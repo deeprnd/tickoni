@@ -1742,7 +1742,7 @@ diagnostic field, audit record, or log.
 Use the observability surfaces already in this repository:
 
 - Tickoni runtime snapshots in `PaymentPipelineState`, `tkmetr`, and `tkdiag`
-  for Phase 0.
+  for the synthetic payment topology.
 - Firedancer-style per-tile metrics, generated definitions, and shared metrics
   memory under `src/disco/metrics` when moving toward production `tkmetr`.
 - Firedancer logging conventions and severity behavior at C substrate edges.

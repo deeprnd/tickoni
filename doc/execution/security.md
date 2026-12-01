@@ -31,10 +31,11 @@ Security posture:
 - denied actions are logged
 - replay divergence is treated as a serious event
 
-Phase 0 currently runs a synthetic payment pipeline in dev/test mode. It proves
-bounded queues, stable event hashes, append-only audit records, replay checks,
-observable backpressure, and crash diagnostics. It does not yet grant agents
-tool authority or privileged external actions.
+The synthetic payment topology runs as isolated tile processes over bounded
+Tango links. It exercises stable event hashes, append-only audit records,
+backpressure, and crash diagnostics. Replay requires a connected case capsule;
+the payment process topology's unlinked `tkrepl` does not prove a replay
+verdict. Agents have no direct privileged external-action authority.
 
 Tickoni's security model draws on CPMI-IOSCO PFMI Principle 17 for operational
 risk in financial infrastructure, ISO/IEC 5055:2021 for software quality, and
@@ -311,16 +312,16 @@ No-nos:
 
 ## Isolation Boundary
 
-Tickoni follows Firedancer's process-oriented isolation principles. The Phase 0
-implementation still runs tiles as in-process Zig threads for spike and test
-simplicity, but the architecture remains tile-shaped:
+Tickoni follows Firedancer's process-oriented isolation principles. The
+supported runtime starts one supervisor-managed OS process per configured
+tile. An older in-process Zig harness remains for focused tests:
 
 ```text
 tkings -> tknorm -> tkdedu -> tkpoly -> tkaudt
                          \-> tkrepl / tkmetr / tkdiag
 ```
 
-Each future process tile must have:
+Each process tile must have:
 
 - one responsibility
 - owned mutable state
@@ -368,6 +369,13 @@ The aggregate command is badge-wrapped through
 `contrib/tool/readme/run-badged-command.py` so README security status is updated by
 the same command developers run locally.
 
+This aggregate currently includes `@true` component recipes. Its exit status
+and badge therefore do not establish CodeQL coverage, a Tickoni seccomp check,
+or a Tickoni proof check. Treat those checks as open tooling gaps; the active
+Firedancer seccomp and proof checks have their own commands below. The
+outstanding Tickoni and CodeQL items are tracked in
+[`audit-debt-tracking.md`](plans/audit-debt-tracking.md).
+
 ## Scanner Scope
 
 Gitleaks:
@@ -397,7 +405,10 @@ Seccomp:
 - `security-seccomp-check-fd` runs
   `bash contrib/security/security.sh seccomp-check-fd`
 - `security-seccomp-check-tk` is currently a no-op (`@true`) because there is
-  no Tickoni-owned Zig seccomp policy checker yet
+  no Tickoni-owned Zig seccomp policy checker. Retail Tickoni does not use
+  seccomp or Landlock on any supported OS; see
+  [`platform-tiers.md`](../knowledge/platform-tiers.md). This recipe does not
+  prove portable process isolation.
 
 Proof:
 

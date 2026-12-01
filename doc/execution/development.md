@@ -148,13 +148,13 @@ template, and set `QT_USERNAME` + `QT_TOKEN` as repository secrets for CI.
 
 ## Run
 
-Print the Phase 0 Tickoni topology:
+Print the configured Tickoni topology:
 
 ```bash
 zig build run -- status
 ```
 
-Run the Phase 0 payment pipeline as isolated OS processes:
+Run the synthetic payment topology as isolated OS processes:
 
 ```bash
 zig build run -- start-process <run-dir>
@@ -169,7 +169,7 @@ zig build run -- doctor
 The supervisor currently supports:
 
 - `status` — print topology tile names
-- `start-process <run-dir>` — run the Phase 0 pipeline as isolated OS processes over Tango shared memory
+- `start-process <run-dir>` — run the synthetic payment topology as isolated OS processes over Tango shared memory
 - `doctor` — run environment checks
 - `--version` — print version information
 
@@ -359,7 +359,7 @@ Tickoni-owned areas:
 - `justfile`: repo-facing developer commands
 - `src/app/tickoni/`: supervisor CLI and startup
 - `src/tickoni/runtime/`: topology and tile runtime abstractions
-- `src/tickoni/tiles/`: Phase 0 payment pipeline tile logic
+- `src/tickoni/tiles/`: Tickoni tile logic, including the synthetic payment pipeline
 - `src/tickoni/c_abi/`: narrow C ABI declarations for selected runtime primitives
 - `src/tickoni/codec/`: Tickoni-owned codec bindings and C codec implementations
 - `src/app/tickoni_cli/`: separate Tickoni CLI utility
