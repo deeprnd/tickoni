@@ -15,7 +15,7 @@
    fragment of exactly sizeof(TkEvent), a known version, kind and flags, source
    TK_EVENT_SOURCE_TKGATE (a user request; replay enters through tkrepl, never
    here), a nonzero idempotency key, and the actor attribution the kind
-   requires: a known role and workflow on a payment or policy update, none on
+   requires: a known role and workflow on an order intent or policy update, none on
    an agent request (tk_event_attribution_ok).  The terminal tile will set the
    attribution from the authenticated session; tkgate has no session of its
    own to stamp it from.  A fragment that fails is dropped and

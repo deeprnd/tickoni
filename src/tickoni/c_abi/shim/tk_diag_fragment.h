@@ -56,7 +56,8 @@ enum {
     TK_DIAG_TYPE_DISPATCH  = 8,
     TK_DIAG_TYPE_AGENT     = 9,
     TK_DIAG_TYPE_MODEL     = 10,
-    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_MODEL
+    TK_DIAG_TYPE_PORTFOLIO = 11,
+    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_PORTFOLIO
 };
 
 /* Diagnostic link shape.  The MTU is sizeof(diag_fragment_t). */
@@ -114,6 +115,7 @@ tk_diag_type_for_tile_name( char const * name ) {
     if( strcmp( name, TILE_ID_TKDISP )==0 ) return TK_DIAG_TYPE_DISPATCH;
     if( strcmp( name, TILE_ID_TKAGNT )==0 ) return TK_DIAG_TYPE_AGENT;
     if( strcmp( name, TILE_ID_TKMODL )==0 ) return TK_DIAG_TYPE_MODEL;
+    if( strcmp( name, TILE_ID_TKPORT )==0 ) return TK_DIAG_TYPE_PORTFOLIO;
     return 0U;
 }
 

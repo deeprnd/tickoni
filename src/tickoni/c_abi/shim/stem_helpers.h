@@ -84,6 +84,24 @@ stk_out_find_consumer( fd_topo_t const * topo, fd_topo_tile_t const * tile, char
     return found;
 }
 
+/* The input of `tile` that tile `name` produces, or ULONG_MAX when there is
+   none.  Fails the tile when `name` feeds it twice. */
+static inline ulong
+stk_in_find_producer( fd_topo_t const * topo, fd_topo_tile_t const * tile, char const * name ) {
+    ulong found = ULONG_MAX;
+    for( ulong i=0UL; i<tile->in_cnt; i++ )
+        for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+            fd_topo_tile_t const * other = &topo->tiles[t];
+            if( strcmp( other->name, name ) ) continue;
+            for( ulong o=0UL; o<other->out_cnt; o++ )
+                if( other->out_link_id[o]==tile->in_link_id[i] ) {
+                    if( FD_UNLIKELY( found!=ULONG_MAX ) ) FD_LOG_ERR(( "%s: more than one input from %s", tile->name, name ));
+                    found = i;
+                }
+        }
+    return found;
+}
+
 // ── Context, Workspace, and CNC ──
 
 /* ─── Context retrieval ───

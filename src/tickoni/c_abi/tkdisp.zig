@@ -41,7 +41,7 @@ pub fn scratchAlign() usize {
 
 pub const TemplateError = error{ BadRequest, BadPromptRef, Unknown };
 
-/// Installs the template tkdisp sends for each payment event it receives
+/// Installs the template tkdisp sends for each order intent it receives
 /// (decision O2). The tier, scope and prompt reference come from the template,
 /// never from the event's contents; tkdisp stamps the run and trace ids.
 pub fn setTemplate(req: *const audit_mod.TkAgentRequestMsg) TemplateError!void {

@@ -107,7 +107,8 @@ test "diag fragment — type codes: the spine in pipeline order, then the runtim
     try std.testing.expectEqual(@as(u32, 8), audit_mod.TK_DIAG_TYPE_DISPATCH);
     try std.testing.expectEqual(@as(u32, 9), audit_mod.TK_DIAG_TYPE_AGENT);
     try std.testing.expectEqual(@as(u32, 10), audit_mod.TK_DIAG_TYPE_MODEL);
-    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_MODEL), audit_mod.TK_DIAG_TYPE_LAST);
+    try std.testing.expectEqual(@as(u32, 11), audit_mod.TK_DIAG_TYPE_PORTFOLIO);
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_PORTFOLIO), audit_mod.TK_DIAG_TYPE_LAST);
     // tkdiag can bind one input per producer type.
     try std.testing.expect(audit_mod.TKDIAG_MAX_INPUTS >= audit_mod.TK_DIAG_TYPE_LAST);
 }
@@ -128,6 +129,7 @@ test "diag fragment — tile names map to their type code, anything else to zero
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_DISPATCH), f("tkdisp"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_AGENT), f("tkagnt"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_MODEL), f("tkmodl"));
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_PORTFOLIO), f("tkport"));
     try std.testing.expectEqual(@as(u32, 0), f("tktool"));
     try std.testing.expectEqual(@as(u32, 0), f("tkadpt"));
     try std.testing.expectEqual(@as(u32, 0), f("tkrepl"));
@@ -140,7 +142,7 @@ test "diag fragment — tile names map to their type code, anything else to zero
 // Aggregation (tkdiag_agg_*)
 // ---------------------------------------------------------------------------
 
-/// Five inputs bound as the payment process topology binds them: tkings,
+/// Five inputs bound as the event spine process topology binds them: tkings,
 /// tknorm, tkdedu, tkpoly, tkaudt, with Firedancer tile ids 0..4.
 const bound_ids = [_]u32{ 0, 1, 2, 3, 4 };
 const bound_types = [_]u32{
@@ -201,7 +203,7 @@ test "tkdiag agg — binds one input per producer type, spine and runtime, and a
     try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_agg_init(&agg, ids.len, &ids, &types));
     var f = std.mem.zeroes(Frag);
     f.tile_id = ids[ids.len - 1];
-    f.tile_type = audit_mod.TK_DIAG_TYPE_MODEL;
+    f.tile_type = audit_mod.TK_DIAG_TYPE_LAST;
     f.seq = 1;
     try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_agg_accept(&agg, ids.len - 1, &f));
     try std.testing.expectEqual(@as(u64, 1), agg.tiles_reporting);

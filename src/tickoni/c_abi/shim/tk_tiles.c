@@ -15,6 +15,7 @@
 #include "../topo_run/tk_case_stem.h"
 #include "../topo_run/tk_repl_stem.h"
 #include "../topo_run/tk_pass_stem.h"
+#include "../topo_run/tk_port_stem.h"
 #include "../topo_run/tk_diag_stem.h"
 #include "../topo_run/tk_ingest_stem.h"
 #include "../topo_run/tk_gate_stem.h"
@@ -47,6 +48,7 @@ static tk_tile_t const TK_TILES[] = {
   { &TK_NORM_RUN,   tk_tile_configure_tickoni },
   { &TK_DEDU_RUN,   tk_tile_configure_tickoni },
   { &TK_POLICY_RUN, tk_tile_configure_tickoni },
+  { &TK_PORT_RUN,   tk_tile_configure_tickoni },
   { &TK_AUDIT_RUN,  tk_tile_configure_tickoni },
   { &TK_CASE_RUN,   tk_tile_configure_tickoni },
   { &TK_DISP_RUN,   tk_tile_configure_tickoni },

@@ -243,7 +243,7 @@ static fd_topo_obj_callbacks_t tk_obj_cb_cnc = {
 };
 
 /* Parent-side callbacks (supervisor): includes cnc so the supervisor
-   initializes all CNC objects during startPaymentPipelineProcess. */
+   initializes all CNC objects during Supervisor.startProcess. */
 static fd_topo_obj_callbacks_t * TK_CALLBACKS[] = {
   &tk_obj_cb_mcache,
   &tk_obj_cb_dcache,

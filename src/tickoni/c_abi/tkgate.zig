@@ -25,13 +25,13 @@ pub fn wireOk(ev: *const TkEvent) bool {
 fn validEvent() TkEvent {
     var ev = std.mem.zeroes(TkEvent);
     ev.version = audit_mod.TK_EVENT_WIRE_VERSION;
-    ev.kind = audit_mod.TK_EVENT_KIND_PAYMENT;
+    ev.kind = audit_mod.TK_EVENT_KIND_ORDER_INTENT;
     ev.source = audit_mod.TK_EVENT_SOURCE_TKGATE;
     ev.idempotency_key = 1;
     ev.trace_id = trace_id.fromInt(1);
     ev.actor_id = 7;
-    ev.actor_role = audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR;
-    ev.workflow = audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION;
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    ev.workflow = audit_mod.TK_WORKFLOW_TRADING_CONTROL;
     return ev;
 }
 
@@ -66,10 +66,10 @@ test "tkgate wire: a user request passes, of every kind" {
     try std.testing.expect(wireOk(&agent));
 }
 
-test "tkgate wire: a payment or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
+test "tkgate wire: an order intent or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
     const roles = [_]u8{ audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN, audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER };
     const workflows = [_]u8{ audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION, audit_mod.TK_WORKFLOW_RECONCILIATION_BREAK, audit_mod.TK_WORKFLOW_TRADING_CONTROL, audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION };
-    for ([_]u8{ audit_mod.TK_EVENT_KIND_PAYMENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
+    for ([_]u8{ audit_mod.TK_EVENT_KIND_ORDER_INTENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
         // Any known role with any known workflow: the pairing is policy, not the gate's.
         for (roles) |role| {
             for (workflows) |wf| {

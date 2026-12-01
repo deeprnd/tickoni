@@ -212,7 +212,7 @@ test "TopologySpec carries the run identity across the file round trip, and refu
         .{ .id = 1, .name = tile_ids.tknorm },
     };
     const channels = [_]link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("wkinvest") },
     };
     var spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity());
     try spec.writeToFile(std.testing.io, tmp.dir, "identity.spec");
@@ -226,7 +226,7 @@ test "TopologySpec carries the run identity across the file round trip, and refu
     try std.testing.expectError(error.TopologySpecMalformed, TopologySpec.readFromFile(std.testing.io, tmp.dir, "no_env.spec"));
 }
 
-test "TopologySpec round-trips through a file for the linear payment chain" {
+test "TopologySpec round-trips through a file for the linear event spine" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
@@ -236,8 +236,8 @@ test "TopologySpec round-trips through a file for the linear payment chain" {
         .{ .id = 2, .name = tile_ids.tkdedu },
     };
     const channels = [_]link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
-        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("tkpay0") },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("wkinvest") },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = try link.WorkspaceName.parse("wkinvest") },
     };
     const topo = topology.Topology{ .tiles = &tiles, .channels = &channels };
 
@@ -258,7 +258,7 @@ test "TopologySpec round-trips through a file for the linear payment chain" {
     try std.testing.expectEqual(@as(usize, 2), rebuilt.channels.len);
     try std.testing.expectEqual(@as(u32, 0), rebuilt.channels[0].src_idx);
     try std.testing.expectEqual(@as(u32, 1), rebuilt.channels[0].dst_idx);
-    try std.testing.expectEqualStrings("tkpay0", rebuilt.channels[0].workspace_name.slice());
+    try std.testing.expectEqualStrings("wkinvest", rebuilt.channels[0].workspace_name.slice());
     // event_count must survive the round-trip: a child that reads back a
     // different value than the supervisor wrote derives a different tkdedu
     // scratch footprint, and every object offset after it shifts.
@@ -272,7 +272,7 @@ test "TopologySpec round-trips each channel's reliability, so a child rebuilds t
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    const wksp = try link.WorkspaceName.parse("tkpay0");
+    const wksp = try link.WorkspaceName.parse("wkinvest");
     const tiles = [_]tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkings },
         .{ .id = 1, .name = tile_ids.tknorm },
@@ -298,7 +298,7 @@ test "TopologySpec round-trips each channel's reliability, so a child rebuilds t
 }
 
 test "TopologySpec validate rejects an unknown channel reliability code" {
-    const wksp = try link.WorkspaceName.parse("tkpay0");
+    const wksp = try link.WorkspaceName.parse("wkinvest");
     const tiles = [_]tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkings },
         .{ .id = 1, .name = tile_ids.tknorm },
@@ -316,7 +316,7 @@ test "TopologySpec bounds the event count on write and on read" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
 
-    const wksp = try link.WorkspaceName.parse("tkpay0");
+    const wksp = try link.WorkspaceName.parse("wkinvest");
     const tiles = [_]tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkings },
         .{ .id = 1, .name = tile_ids.tknorm },
@@ -378,7 +378,7 @@ fn agentGraph(
     tiles: *[agent_graph_tile_cnt]tile.TileDescriptor,
     channels: *[agent_graph_channel_cnt]link.Channel,
 ) !topology.Topology {
-    const wksp = try link.WorkspaceName.parse("tkpay0");
+    const wksp = try link.WorkspaceName.parse("wkinvest");
     tiles[0] = .{ .id = 0, .name = tile_ids.tkings };
     tiles[1] = .{ .id = 1, .name = tile_ids.tkagnt };
     tiles[2] = .{ .id = 2, .name = tile_ids.tkaudt };
@@ -446,7 +446,7 @@ test "TopologySpec holds the approved capacity of 32 tiles and 64 channels" {
             .dst_idx = @intCast(1 + i % (max_tiles - 1)),
             .depth = 32,
             .mtu = 256,
-            .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+            .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         };
     }
     const spec = try TopologySpec.fromTopology(.{ .tiles = &tiles, .channels = &channels }, util.nextMetricPort(), 0, testIdentity());

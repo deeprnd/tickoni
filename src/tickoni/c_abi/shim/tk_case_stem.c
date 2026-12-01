@@ -11,7 +11,7 @@
      case_id, a random nonzero u64 (the way tkgate fills in a missing trace id:
      a case is a generic identifier, not derived from what it touches), and
      records the scope the event names: workflow, actor and account of an
-     agent request's scope, or a payment's account.  The case is then active.
+     agent request's scope, or an order intent's account.  The case is then active.
    - Event attachment.  Every event is stamped with the case_id and forwarded,
      otherwise unchanged except pipeline_hops, to tkpoly.
      Malformed and duplicate events are attached and forwarded too: tkpoly
@@ -284,8 +284,8 @@ tkcase_case_id_generate( fd_rng_t * rng ) {
 }
 
 /* The scope the opening event names.  An agent request carries its workflow,
-   actor and account in its model-request scope; a payment names only its
-   account.  An event of another kind names none. */
+   actor and account in its model-request scope; an order intent names only
+   its account.  An event of another kind names none. */
 static void
 tkcase_scope_from_event( TkCaseScope * scope, TkEvent const * ev ) {
     memset( scope->workflow, 0, sizeof(scope->workflow) );
@@ -296,8 +296,8 @@ tkcase_scope_from_event( TkCaseScope * scope, TkEvent const * ev ) {
         memcpy( scope->workflow, s->workflow, sizeof(scope->workflow) );
         scope->actor_id   = s->actor_id;
         scope->account_id = s->account_id;
-    } else if( ev->kind==TK_EVENT_KIND_PAYMENT ) {
-        scope->account_id = ev->body.payment.account_id;
+    } else if( ev->kind==TK_EVENT_KIND_ORDER_INTENT ) {
+        scope->account_id = ev->body.order_intent.account_id;
     }
 }
 

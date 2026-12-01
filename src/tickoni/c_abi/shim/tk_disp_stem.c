@@ -7,9 +7,9 @@
  * (scope + prompt reference; prompt bytes never travel here):
  *
  *   agent request event   the event's own request (plan v2.NN rev 2, D5);
- *   payment event         the fixed template from the run configuration
- *                         (tkdisp_set_template), resolved decision O2: how a
- *                         payment should become an agent request is not yet
+ *   order intent event    the fixed template from the run configuration
+ *                         (tkdisp_set_template), resolved decision O2: how an
+ *                         order should become an agent request is not yet
  *                         defined, so the tier, scope and prompt reference come
  *                         from the template, never from the event.
  *
@@ -157,12 +157,12 @@ tkdisp_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return fd_ulong_align_up( footprint, tkdisp_scratch_align_tile() );
 }
 
-/* The payment-event template (decision O2): one agent request, set once by the
+/* The order-intent template (decision O2): one agent request, set once by the
    Zig child from the run configuration. */
 static TkAgentRequestMsg tkdisp_template;
 static int               tkdisp_template_set;
 
-/* Installs the payment-event template.  Returns 0, or nonzero (and installs
+/* Installs the order-intent template.  Returns 0, or nonzero (and installs
    nothing) if it is not a well-formed agent request with a prompt reference. */
 int
 tkdisp_set_template( TkAgentRequestMsg const * req ) {
@@ -208,7 +208,7 @@ tkdisp_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     if( FD_UNLIKELY( tile->in_cnt!=2UL ) )
         FD_LOG_ERR(( "tkdisp: expected two inputs (events, results), found %lu", tile->in_cnt ));
     if( FD_UNLIKELY( !tkdisp_template_set ) )
-        FD_LOG_ERR(( "tkdisp: the payment-event template was not set" ));
+        FD_LOG_ERR(( "tkdisp: the order-intent template was not set" ));
 
     ctx->event_in  = ULONG_MAX;
     ctx->result_in = ULONG_MAX;
@@ -278,7 +278,7 @@ tkdisp_during_frag( tkdisp_ctx_t * ctx,
         if( ev->kind==TK_EVENT_KIND_RUN_END ) {
             if( !tk_event_run_end_ok( ev ) ) return;
         } else if( ev->version!=TK_EVENT_WIRE_VERSION ||
-                   (ev->kind!=TK_EVENT_KIND_PAYMENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+                   (ev->kind!=TK_EVENT_KIND_ORDER_INTENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
                    ev->decision!=(uint8_t)POLICY_ALLOW ||
                    !(ev->flags & TK_EVENT_FLAG_DISPATCHED) ||
                    memcmp( ev->decided_by, TILE_ID_TKPOLY, sizeof(ev->decided_by) ) ||

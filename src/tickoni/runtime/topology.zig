@@ -150,7 +150,7 @@ test "validate rejects out-of-range channel src" {
 }
 
 test "validate accepts an externally produced channel" {
-    const wksp = try WorkspaceName.parse("tkpay0");
+    const wksp = try WorkspaceName.parse("wkinvest");
     const topo = Topology{
         .tiles = &.{
             .{ .id = 0, .name = test_name_foo },

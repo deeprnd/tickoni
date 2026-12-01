@@ -58,6 +58,9 @@ message PolicyDecisionPayload {
   bytes  taxonomy_id            = 6;
   uint32 taxonomy_version       = 7;
   bytes  classification_code    = 8;
+  int64  account_value_cents    = 9;
+  int64  ticker_exposure_cents  = 10;
+  int64  sector_exposure_cents  = 11;
 }
 
 message ModelCallPayload {

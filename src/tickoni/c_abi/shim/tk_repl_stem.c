@@ -22,7 +22,7 @@
      slots 1 (replay_match) and then 0 (replay_checked), which tkdiag and the
      supervisor read.  Then the tile stops: one case per run.
 
-   A topology without tkcase (the payment pipeline) gives tkrepl no link at
+   A topology without tkcase (the event spine) gives tkrepl no link at
    all: it observes nothing and stops on CNC HALT.
 
    Follows the fd_stem callback contract in stem_helpers.h: DURING_FRAG stages a

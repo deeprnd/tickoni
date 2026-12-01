@@ -3,7 +3,7 @@
    tkgate, tkcase, tkdisp, tkagnt, tkmodl).
 
    A producer's diagnostic link is OPTIONAL: it exists only in a topology that
-   wires the tile to tkdiag (paymentPipelineProcess(), investmentWorkflow()).  stk_diag_out_init finds
+   wires the tile to tkdiag (eventSpineProcess(), investmentWorkflow()).  stk_diag_out_init finds
    it by its consumer's identity, not by position, and leaves `present` at 0 when
    there is none; stk_diag_publish is then a no-op, so the same tile runs
    unchanged in the minimal topologies and in the full workflow.  An all-zero
@@ -53,7 +53,7 @@
 #include "tango/mcache/fd_mcache.h"
 
 /* Inputs whose backlog a tile tracks.  tkaudt has the most (one per audit
-   producer); eight covers every payment topology. */
+   producer); eight covers every event spine topology. */
 #define STK_DIAG_MAX_IN FD_TOPO_MAX_TILE_IN_LINKS
 
 typedef struct {

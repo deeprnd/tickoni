@@ -130,16 +130,17 @@ pub fn faultUnblockName(shmem_path: [*:0]const u8, name: [*:0]const u8) void {
 
 // ---------------------------------------------------------------------------
 // Canonical workspace names for Tickoni topology.
-// These mirror Firedancer's workspace name conventions used by
-// the metric tile (fd_tile_metric.name = "metric") and the
-// metric_in workspace that collects metric tile outputs.
+// Tickoni workspace names carry a `wk` prefix so they never read as tile ids
+// (`tk*`). They keep Firedancer's split: the metric tile's own workspace and
+// the workspace holding every tile's metrics region, which Firedancer names
+// "metric" and "metric_in".
 //
 // topo_build.zig and supervisor.zig use these constants instead
 // of raw string literals to keep topology declaration centralized.
 // ---------------------------------------------------------------------------
 
-pub const wksp_name_metric: [*:0]const u8 = "metric";
-pub const wksp_name_metric_in: [*:0]const u8 = "metric_in";
+pub const wksp_name_metric: [*:0]const u8 = "wkmetric";
+pub const wksp_name_metric_in: [*:0]const u8 = "wkmetric_in";
 
 // ---------------------------------------------------------------------------
 // Tests — constants only; no C linkage required

@@ -47,6 +47,11 @@ enum { TK_CNC_TKDEDU_DUPLICATES = 0 };
 enum { TK_CNC_TKAUDT_AUDITED = 0 };
 enum { TK_CNC_TKCASE_FORWARDED = 0 };
 enum { TK_CNC_TKDISP_SCHEDULED = 0 };
+enum {
+    TK_CNC_TKPORT_ANSWERED = 0,
+    TK_CNC_TKPORT_UNKNOWN  = 1,
+    TK_CNC_TKPORT_REJECTED = 2
+};
 /* tktool and tkadpt share one implementation (tk_pass_stem.c). */
 enum { TK_CNC_TKPASS_CONSUMED = 0 };
 enum {
