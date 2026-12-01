@@ -191,7 +191,10 @@ Its ten tiles connect `tkgate -> tkings -> tknorm -> tkdedu -> tkpoly ->
 unlinked. The topology has ten reliable links and seven lossy diagnostic
 links, all in the `wkinvest` workspace. It does not contain `tkcase` or
 `tkdisp`. The separately wired `investmentWorkflow()` contains `tkcase`,
-`tkdisp`, and the `tkcase -> tkrepl -> tkaudt` replay side channel.
+`tkdisp`, and the `tkcase -> tkrepl -> tkaudt` replay side channel. In that
+workflow, the harness feeds `tkterm`, which stamps event-level attribution from
+one configured session and forwards to `tkgate`. The agent topology and event
+spine still feed `tkgate` directly.
 
 ```text
 synthetic order intent
@@ -658,12 +661,13 @@ prompt hash, request id, token limits and timeouts. They identify the event or
 its content, not the scope that was checked, and the record already carries
 them.
 
-The producer sets the actor id, role and workflow of an order intent, policy
-update or agent tier update on the event; tkgate and tkings refuse one whose role or workflow is
-not a known code (`TK_ACTOR_ROLE_*`, `TK_WORKFLOW_*` in `tk_event_wire.h`). An
+In `investmentWorkflow()`, the `tkterm` stub overwrites the actor id, role
+and workflow of an order intent, policy update or agent tier update from its
+configured session. In topologies without `tkterm`, the external producer
+supplies those fields. `tkgate` and `tkings` refuse an unknown role or workflow (`TK_ACTOR_ROLE_*`, `TK_WORKFLOW_*` in `tk_event_wire.h`). An
 agent request names its actor only in its scope, and its event-level actor
-fields must be zero. Once the terminal tile authenticates sessions, it sets
-these fields from the session.
+fields must be zero. The stub forwards agent requests unchanged; real session
+authentication belongs to the later Qt UI.
 
 <!-- cspell:ignore capenv -->
 **Encoding.** `capability_envelope_id = SipHash1-3(AUDIT_HASH_K0,

@@ -19,6 +19,7 @@
     "tktool",
     "tkadpt",
     "tkgate",
+    "tkterm",
     "tkexec",
     "agentops",
     "caseops",
