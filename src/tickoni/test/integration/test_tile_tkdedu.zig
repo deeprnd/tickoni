@@ -57,7 +57,7 @@ test "tkdedu_integration: stem tile processes all events" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -128,7 +128,7 @@ test "tkdedu_integration: pipeline completes without crashes or hangs" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -198,7 +198,7 @@ test "tkdedu_integration: CNC HALT stops tile cleanly" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -258,7 +258,7 @@ test "tkdedu_integration: sequential runs on same workspace" {
         const workspace_name = util.nextWorkspaceName(&ws_buf);
         var feed: Harness = .{};
         defer feed.finish();
-        try ingest.startPaymentRun(&sup, &feed, .{
+        try ingest.startOrderRun(&sup, &feed, .{
             .run_dir = run_dir,
             .manifest = runtime.manifest.testing,
             .event_count = per_run_events,
@@ -326,7 +326,7 @@ test "tkdedu_integration: the final event is published (event_count = 1)" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -398,7 +398,7 @@ test "tkdedu_integration: self-exits on event-count exhaustion" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,

@@ -16,11 +16,11 @@ const util = @import("util");
 const Supervisor = supervisor_mod.Supervisor;
 const SelfTest = rt.launch_spec.AllocGuardSelfTest;
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 
-/// tkrepl is off the payment spine, so the run completes without it.
+/// tkrepl is off the event spine, so the run completes without it.
 const victim: rt.tile.TileIdentity = .{ .name = tile_ids.tkrepl };
 
 fn expectGuardKillsTile(mode: SelfTest) !void {
@@ -30,7 +30,7 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
     const victim_idx = sup.positionOf(victim).?;
@@ -41,7 +41,7 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,

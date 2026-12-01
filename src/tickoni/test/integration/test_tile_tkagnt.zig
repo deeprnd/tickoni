@@ -171,7 +171,7 @@ fn startAgentRunSeeded(
         .workspace_name = workspace_name,
         .metric_port = util.nextMetricPort(),
         .model_configs = run.built.configs,
-        // tkdisp needs its payment template even when only agent requests arrive.
+        // tkdisp needs its dispatch template even when only agent requests arrive.
         .dispatch_template = source,
         .agent_prompts = run.built.prompts,
         .case_rng_seed = case_rng_seed,

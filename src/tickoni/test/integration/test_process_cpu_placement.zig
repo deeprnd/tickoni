@@ -14,13 +14,13 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
 
-/// Same 9 tiles as topologies.paymentPipelineProcess(), except tkings and
+/// Same 10 tiles as topologies.eventSpineProcess(), except tkings and
 /// tknorm both declare an explicit shared placement on CPU 0.
 const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 0, .name = tile_ids.tkings, .cpu_placement = .{ .shared = 0 } },
@@ -32,6 +32,7 @@ const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric },
     .{ .id = 7, .name = tile_ids.tkdiag },
     .{ .id = 8, .name = tile_ids.tkgate },
+    .{ .id = 9, .name = tile_ids.tkport },
 };
 
 test "process_cpu_placement_integration: two tiles sharing one cpu get distinct pids and still complete" {
@@ -48,7 +49,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     // process-mode channel shape and only override the tile placements.
     const topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     var sup = try Supervisor.init(std.testing.allocator, topo);
@@ -59,7 +60,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -70,7 +71,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
 
     const report = sup.processPlacementReport().?;
     try std.testing.expectEqual(@as(usize, 2), report.shared_count);
-    try std.testing.expectEqual(@as(usize, 7), report.floating_count);
+    try std.testing.expectEqual(@as(usize, 8), report.floating_count);
     try std.testing.expect(report.shared_core);
 
     const tkings_pid = sup.monitor()[0].pid.?;
@@ -119,10 +120,11 @@ test "process_cpu_placement_integration: a malformed (out-of-range) cpu id fails
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &bogus_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     var sup = try Supervisor.init(std.testing.allocator, topo);
@@ -169,10 +171,11 @@ test "process_cpu_placement_integration: shared-core rejected when sharing is no
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &undeclared_collide_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     // Supervisor.init() runs topo.validate(), which calls
@@ -197,10 +200,11 @@ test "process_cpu_placement_integration: exclusive and shared on the same cpu co
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &mixed_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     try std.testing.expectError(error.CpuPlacementConflict, Supervisor.init(std.testing.allocator, topo));
@@ -228,7 +232,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const floating_len = try tmp_floating.dir.realPath(std.testing.io, &floating_path_buf);
     const floating_run_dir = floating_path_buf[0..floating_len];
 
-    const floating_topo = topologies.paymentPipelineProcess();
+    const floating_topo = topologies.eventSpineProcess();
     var floating_sup = try Supervisor.init(std.testing.allocator, floating_topo);
     defer floating_sup.deinit();
 
@@ -236,7 +240,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     var floating_ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&floating_sup, &feed, .{
+    try ingest.startOrderRun(&floating_sup, &feed, .{
         .run_dir = floating_run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -275,7 +279,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
 
     const shared_topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
     var shared_sup = try Supervisor.init(std.testing.allocator, shared_topo);
     defer shared_sup.deinit();
@@ -283,7 +287,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     var shared_ws_buf: [16]u8 = undefined;
     var feed2: Harness = .{};
     defer feed2.finish();
-    try ingest.startPaymentRun(&shared_sup, &feed2, .{
+    try ingest.startOrderRun(&shared_sup, &feed2, .{
         .run_dir = shared_run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -320,7 +324,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     try std.testing.expect(!floating_report_opt.?.shared_core);
     try std.testing.expect(shared_report_opt != null);
     try std.testing.expectEqual(@as(usize, 2), shared_report_opt.?.shared_count);
-    try std.testing.expectEqual(@as(usize, 7), shared_report_opt.?.floating_count);
+    try std.testing.expectEqual(@as(usize, 8), shared_report_opt.?.floating_count);
     try std.testing.expect(shared_report_opt.?.shared_core);
 
     // --- Verify both runs completed successfully with identical counts ---

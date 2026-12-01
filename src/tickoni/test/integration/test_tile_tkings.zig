@@ -20,7 +20,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
         sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
@@ -30,7 +30,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     // on the CNC HALT sent by stopProcess.
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = 0,
@@ -66,9 +66,9 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    const cfg = @import("tiles").PaymentPipelineConfig{ .event_count = 8 };
+    const cfg = @import("tiles").OrderStreamConfig{ .event_count = 8 };
     var events: [7]ingest.TkEvent = undefined;
-    for (&events, 0..) |*e, i| e.* = ingest.paymentEvent(cfg, i);
+    for (&events, 0..) |*e, i| e.* = ingest.orderEvent(cfg, i);
     events[0].trace_id = c_abi.trace_id.fromInt(11);
     events[1].version += 1; // unknown wire version
     events[2].trace_id = c_abi.trace_id.fromInt(12);

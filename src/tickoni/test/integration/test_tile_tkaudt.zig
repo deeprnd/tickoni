@@ -118,7 +118,7 @@ test "tkaudt_integration: Audit record allocation and counting stub" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -190,7 +190,7 @@ test "tkaudt_integration: Hash chain verification" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -293,7 +293,7 @@ test "tkaudt_integration: the final event is committed (event_count = 1)" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -356,7 +356,7 @@ test "tkaudt_integration: committed record count matches the audited counter" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = runtime.manifest.testing,
         .event_count = event_count,
@@ -387,7 +387,7 @@ test "tkaudt_integration: committed record count matches the audited counter" {
 }
 
 // ===========================================================================
-// Test: a payment record names the policy it was decided under (MNT-02)
+// Test: an order record names the policy it was decided under (MNT-02)
 // ===========================================================================
 
 /// The host platform tkaudt writes into every record's `platform_tier`:
@@ -416,7 +416,7 @@ fn expectRecordPolicy(scratch: ?*anyopaque, idx: usize, version: u32, policy_ver
     try std.testing.expectEqualStrings("", std.mem.sliceTo(&ev.header.isolation_tier, 0));
 }
 
-test "tkaudt_integration: a payment record names the payment policy version it was decided under, and the host platform" {
+test "tkaudt_integration: an order record names the trading order policy version it was decided under, and the host platform" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -425,14 +425,14 @@ test "tkaudt_integration: a payment record names the payment policy version it w
     const policy = ingest.policyUpdateEvent;
     const key = ingest.policy_key_base;
     const events = [_]ingest.TkEvent{
-        ingest.paymentEvent(.{ .event_count = 1_000 }, 0), // no policy yet: version 0
-        policy(.{ .op = c_abi.tkpoly.op_create, .limit_cents = 100_000, .idempotency_key = key }, 1_000),
-        ingest.paymentEvent(.{ .event_count = 1_000 }, 1), // version 1
-        policy(.{ .op = c_abi.tkpoly.op_update, .limit_cents = 200_000, .idempotency_key = key + 1 }, 1_001),
-        ingest.paymentEvent(.{ .event_count = 1_000 }, 2), // version 2
+        ingest.orderEvent(.{ .event_count = 1_000 }, 0), // no policy yet: version 0
+        policy(.{ .op = c_abi.tkpoly.op_create, .max_order_notional_cents = 100_000, .max_ticker_bps = ingest.default_max_ticker_bps, .max_sector_bps = ingest.default_max_sector_bps, .idempotency_key = key }, 1_000),
+        ingest.orderEvent(.{ .event_count = 1_000 }, 1), // version 1
+        policy(.{ .op = c_abi.tkpoly.op_update, .max_order_notional_cents = 200_000, .max_ticker_bps = ingest.default_max_ticker_bps, .max_sector_bps = ingest.default_max_sector_bps, .idempotency_key = key + 1 }, 1_001),
+        ingest.orderEvent(.{ .event_count = 1_000 }, 2), // version 2
     };
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer sup.deinit();
     var stopped = false;
     defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
@@ -463,32 +463,32 @@ test "tkaudt_integration: a payment record names the payment policy version it w
     const scratch = try auditScratch(&sup);
     try std.testing.expectEqual(@as(usize, events.len), try auditRecordCount(&sup));
     try std.testing.expectEqual(c_abi.tkaudit.POLICY_DENY, c_abi.tkaudit.recordOutcome(scratch, 0));
-    try expectRecordPolicy(scratch, 0, 0, "payment.v0");
-    try expectRecordPolicy(scratch, 1, 1, "payment.v1"); // the create
+    try expectRecordPolicy(scratch, 0, 0, "trading_order.v0");
+    try expectRecordPolicy(scratch, 1, 1, "trading_order.v1"); // the create
     try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 2));
-    try expectRecordPolicy(scratch, 2, 1, "payment.v1");
-    try expectRecordPolicy(scratch, 3, 2, "payment.v2"); // the update
+    try expectRecordPolicy(scratch, 2, 1, "trading_order.v1");
+    try expectRecordPolicy(scratch, 3, 2, "trading_order.v2"); // the update
     try std.testing.expectEqual(c_abi.tkaudit.POLICY_ALLOW, c_abi.tkaudit.recordOutcome(scratch, 4));
-    try expectRecordPolicy(scratch, 4, 2, "payment.v2");
+    try expectRecordPolicy(scratch, 4, 2, "trading_order.v2");
 
     // The audit header copies tkpoly's content id. Policy updates use the
-    // version before the mutation; payments use the version they see.
+    // version before the mutation; orders use the version they see.
     const versions = [_]u32{ 0, 0, 1, 1, 2 };
     for (events, versions, 0..) |ev, version, i| {
         var pv: [32]u8 = undefined;
         const common = capenv.Envelope{
-            .capability = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy.modify" else "payment_retry.propose",
+            .capability = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy.modify" else "trading_order.propose",
             .actor_id = ev.actor_id,
-            .actor_role = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_admin" else "payment_exception_investigator",
-            .workflow = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_administration" else "payment_exception",
+            .actor_role = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_admin" else "trading_ops_reviewer",
+            .workflow = if (ev.kind == c_abi.tkpoly.kind_policy_update) "policy_administration" else "trading_control",
             .case_id = ev.case_id,
             .run_id = 0,
             .environment = runtime.manifest.testing.environment,
-            .policy_version = capenv.paymentPolicyVersion(&pv, version),
+            .policy_version = capenv.orderPolicyVersion(&pv, version),
             .scope = if (ev.kind == c_abi.tkpoly.kind_policy_update)
-                .{ .policy = .{ .op = ev.body.policy_update.op, .currency = ev.body.policy_update.currency, .limit_cents = ev.body.policy_update.limit_cents } }
+                .{ .policy = .{ .op = ev.body.policy_update.op, .currency = ev.body.policy_update.currency, .max_order_notional_cents = ev.body.policy_update.max_order_notional_cents, .max_ticker_bps = ev.body.policy_update.max_ticker_bps, .max_sector_bps = ev.body.policy_update.max_sector_bps } }
             else
-                .{ .payment = .{ .account_id = ev.body.payment.account_id, .currency = ev.body.payment.currency, .amount_cents = ev.body.payment.amount_cents } },
+                .{ .order = .{ .account_id = ev.body.order_intent.account_id, .currency = ev.body.order_intent.currency, .side = ev.body.order_intent.side, .sector = ev.body.order_intent.sector, .industry = ev.body.order_intent.industry, .ticker = &ev.body.order_intent.ticker, .notional_cents = ev.body.order_intent.notional_cents } },
         };
         try std.testing.expectEqual(capenv.id(common), c_abi.tkaudit.recordCapabilityEnvelope(scratch, i));
     }
@@ -521,7 +521,7 @@ fn auditUnder(manifest: runtime.manifest.Manifest) ![identity_event_count]u64 {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = manifest,
         .event_count = identity_event_count,

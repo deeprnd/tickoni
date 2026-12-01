@@ -11,7 +11,7 @@
 ///   - Pre-existing crashed handle (tile crashes before stopProcess)
 ///   - HALT concurrent with tile failure (crash races with shutdown)
 ///
-/// All tests use the payment-pipeline process topology so the supervisor
+/// All tests use the event spine process topology so the supervisor
 /// has real child processes, CNC channels, and workspace state.
 const std = @import("std");
 const rt = @import("runtime");
@@ -22,7 +22,7 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 
@@ -44,7 +44,7 @@ fn spawnPipeline(
     config: ProcessConfig,
 ) !void {
     _ = io;
-    try ingest.startPaymentRun(sup, feed, config, .{});
+    try ingest.startOrderRun(sup, feed, config, .{});
 }
 
 // ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@ test "shutdown_reap: non-zero exit before force-phase reap is preserved as crash
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -142,7 +142,7 @@ test "shutdown_reap: child exits between running-check and kill → was_forced=f
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -203,7 +203,7 @@ test "shutdown_reap: pre-existing crash survives stopProcess" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -271,7 +271,7 @@ test "shutdown_reap: externally reaped child classified as .unknown not .exited_
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -337,7 +337,7 @@ test "shutdown_reap: final timeout reap classifies still-running child as .unkno
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -404,7 +404,7 @@ test "shutdown_reap: HALT concurrent with tile failure retains crash evidence" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -485,7 +485,7 @@ test "shutdown_reap: non-zero exit during grace → force-phase preserves .exite
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 

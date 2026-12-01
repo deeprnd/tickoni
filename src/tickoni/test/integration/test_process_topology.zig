@@ -14,7 +14,7 @@ const topologies = @import("topologies");
 const util = @import("util");
 const stem_liveness = @import("stem_liveness");
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 
@@ -30,7 +30,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -40,7 +40,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -91,7 +91,7 @@ test "process_topology_integration: supervisor marks a truly stuck tile stale wh
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -105,7 +105,7 @@ test "process_topology_integration: supervisor marks a truly stuck tile stale wh
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = 16,
@@ -163,7 +163,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
@@ -175,7 +175,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -215,7 +215,7 @@ test "process_topology_integration: a self-exiting tile is reported crashed via 
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 }
 
-/// Kills tile `idx` of an idle paymentPipelineProcess() and returns after the
+/// Kills tile `idx` of an idle eventSpineProcess() and returns after the
 /// supervisor reports it. `start-process` (main.zig) prints exactly these
 /// lines: the state change while it samples, the crashed tiles after it stops.
 fn expectKilledTileReported(idx: usize) !void {
@@ -224,7 +224,7 @@ fn expectKilledTileReported(idx: usize) !void {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
     var ws_buf: [16]u8 = undefined;
@@ -242,7 +242,7 @@ fn expectKilledTileReported(idx: usize) !void {
     defer if (!stopped) sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     try stem_liveness.expectStemTilesAlive(&sup);
 
-    var last_state: [topologies.paymentPipelineProcess().tiles.len]rt.tile.TileState = undefined;
+    var last_state: [topologies.eventSpineProcess().tiles.len]rt.tile.TileState = undefined;
     for (sup.monitor(), &last_state) |h, *st| st.* = h.state;
     // The kill is a signal on POSIX and an exit code on Windows; the report
     // must name whichever one ended the tile.
@@ -290,19 +290,19 @@ test "process_topology_integration: a killed first tile is reported by name and 
     try expectKilledTileReported(0);
 }
 
-test "process_topology_integration: a killed last tile (tkgate) is reported by name and cause, during the run and after the stop" {
+test "process_topology_integration: a killed last tile (tkport) is reported by name and cause, during the run and after the stop" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     const last = topo.tiles.len - 1;
-    try std.testing.expectEqualStrings(tile_ids.tkgate.slice(), topo.tiles[last].name.slice());
+    try std.testing.expectEqualStrings(tile_ids.tkport.slice(), topo.tiles[last].name.slice());
     try expectKilledTileReported(last);
 }
 
 test "process_topology_integration: process mode refuses to start with a missing workspace name" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
-    const base = topologies.paymentPipelineProcess();
+    const base = topologies.eventSpineProcess();
     var channels: [4]rt.topology.Channel = undefined;
     @memcpy(&channels, base.channels[0..4]);
     channels[0].workspace_name = .{};

@@ -1,5 +1,5 @@
 /// Minimal integration tests: (harness) → tkings → tkaudt, with and without
-/// the metric observer and tkgate, and the payment pipeline without the
+/// the metric observer and tkgate, and the event spine without the
 /// metric tile. No tile is mandatory: every tile gets its metrics object from
 /// fd_topob_tile whether or not a metric tile exists.
 const std = @import("std");
@@ -15,7 +15,7 @@ const tiles = @import("tiles");
 const mrs = tiles.model_request_source;
 const ingest = @import("ingest_harness");
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 const Harness = ingest.Harness;
@@ -47,7 +47,7 @@ test "minimal_setup_integration: tkings → tkaudt + metric observer" {
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -125,7 +125,7 @@ test "minimal_setup_integration: tkgate → tkings → tkaudt + metric observer"
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -196,7 +196,7 @@ test "minimal_setup_integration: tkings → tknorm → tkaudt + metric observer"
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -286,7 +286,7 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkaudt + metri
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -360,15 +360,16 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    // Minimal 6-tile topology: tkings → tknorm → tkdedu → tkpoly → tkaudt + metric (observer only)
+    // Minimal 7-tile topology: the event path, tkport, and metric observer.
     const topo = topologies.minimalWithPolyProcess();
-    try std.testing.expectEqual(@as(usize, 6), topo.tiles.len);
+    try std.testing.expectEqual(@as(usize, 7), topo.tiles.len);
     try std.testing.expectEqualStrings(tile_ids.tkings.slice(), topo.tiles[0].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tknorm.slice(), topo.tiles[1].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkdedu.slice(), topo.tiles[2].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkpoly.slice(), topo.tiles[3].name.slice());
     try std.testing.expectEqualStrings(tile_ids.tkaudt.slice(), topo.tiles[4].name.slice());
     try std.testing.expectEqualStrings(tile_ids.metric.slice(), topo.tiles[5].name.slice());
+    try std.testing.expectEqualStrings(tile_ids.tkport.slice(), topo.tiles[6].name.slice());
 
     var sup = try Supervisor.initForTest(std.testing.allocator, topo);
     defer sup.deinit();
@@ -379,7 +380,7 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
     const workspace_name = util.nextWorkspaceName(&ws_buf);
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -395,9 +396,9 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkpoly → tka
 
     const supervisor_pid = c_abi.sandbox.getpid();
 
-    // Verify exactly 6 child processes, parented by the supervisor
-    try std.testing.expectEqual(@as(usize, 6), sup.monitor().len);
-    var seen_pids: [6]std.process.Child.Id = undefined;
+    // Verify exactly 7 child processes, parented by the supervisor.
+    try std.testing.expectEqual(@as(usize, 7), sup.monitor().len);
+    var seen_pids: [7]std.process.Child.Id = undefined;
     for (sup.monitor(), 0..) |h, i| {
         const child_id = h.pid orelse return error.MissingPid;
         for (seen_pids[0..i]) |other| try std.testing.expect(other != child_id);
@@ -462,7 +463,7 @@ test "minimal_setup_integration: harness → tkgate → spine → tkdisp → tka
     // observer. The test harness publishes the requests on tkgate's input,
     // standing in for the terminal tile; tkgate feeds tkings.
     const topo = topologies.agentProcess(1);
-    const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkdisp, tile_ids.tkagnt, tile_ids.tkmodl, tile_ids.metric, tile_ids.tkgate };
+    const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkdisp, tile_ids.tkagnt, tile_ids.tkmodl, tile_ids.metric, tile_ids.tkgate, tile_ids.tkport };
     try std.testing.expectEqual(names.len, topo.tiles.len);
     for (names, topo.tiles) |want, t| try std.testing.expectEqualStrings(want.slice(), t.name.slice());
 
@@ -602,11 +603,11 @@ fn withoutTile(
     return .{ .tiles = tiles_buf[0..tile_cnt], .channels = channels_buf[0..channel_cnt] };
 }
 
-/// Runs `topo` over `event_count` payments (with duplicate injection when
+/// Runs `topo` over `event_count` orders (with duplicate injection when
 /// asked) until the supervisor reports the run complete, and returns its
 /// metrics. Fails if the run does not complete within the bound or any tile
 /// crashed.
-fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.PaymentOptions) !Supervisor.ProcessMetricSnapshot {
+fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.OrderOptions) !Supervisor.ProcessMetricSnapshot {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -617,7 +618,7 @@ fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.Pa
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = path_buf[0..len],
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -648,10 +649,10 @@ test "minimal_setup_integration: tkings → tkaudt runs to completion with no me
     try std.testing.expectEqual(event_count, metrics.audited);
 }
 
-test "minimal_setup_integration: the payment pipeline runs to completion with no metric tile" {
+test "minimal_setup_integration: the event spine runs to completion with no metric tile" {
     var tiles_buf: [rt.topology_spec.max_tiles]rt.tile.TileDescriptor = undefined;
     var channels_buf: [rt.topology_spec.max_channels]rt.link.Channel = undefined;
-    const full = topologies.paymentPipelineProcess();
+    const full = topologies.eventSpineProcess();
     const topo = withoutTile(full, tile_ids.metric, &tiles_buf, &channels_buf);
     try std.testing.expectEqual(full.tiles.len - 1, topo.tiles.len);
     for (topo.tiles) |t| try std.testing.expect(!t.name.eql(tile_ids.metric));

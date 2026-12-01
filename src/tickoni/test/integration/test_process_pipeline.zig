@@ -1,7 +1,8 @@
-/// v2.14.S1 M4 acceptance proof: process-mode payment pipeline (real
+/// v2.14.S1 M4 acceptance proof: process-mode event spine with a synthetic
+/// order-intent fixture (real
 /// supervisor-managed OS processes connected by Firedancer Tango shared
 /// memory) produces the same decision counts as the thread-mode spike in
-/// src/tickoni/tiles/payment_pipeline/runtime.zig for the same synthetic
+/// src/tickoni/tiles/event_spine/synthetic_orders.zig for the same synthetic
 /// input. Runs through production-like Tickoni internals (real
 /// fork+exec, real mcache/dcache/fseq/cnc); the only substitution is a
 /// scratch FD_SHMEM_PATH directory instead of an operator-managed host
@@ -16,13 +17,13 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
-/// The harness creates the payment policy ahead of the payments: the spine
+/// The harness creates the trading policy ahead of the orders: the spine
 /// carries one more event than `event_count`.
 const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
 
-test "process_pipeline_integration: process-mode payment pipeline matches expected decision counts" {
+test "event_spine_process_integration: synthetic orders match expected decision counts" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
@@ -31,7 +32,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
         sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
@@ -43,7 +44,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,
@@ -75,7 +76,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     // crashes as clean .stopped states. If a tile crashed during the
     // poll window, we must fail the test here.
     if (sup.hasCrashed()) {
-        std.debug.print("process_pipeline_integration: CRASH DETECTED\n", .{});
+        std.debug.print("event_spine_process_integration: CRASH DETECTED\n", .{});
         for (sup.monitor()) |h| {
             if (h.state == .crashed) {
                 std.debug.print(
@@ -104,14 +105,14 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     feed.finish();
     try sup.stopProcess();
 
-    // Matches src/tickoni/tiles/payment_pipeline/runtime.zig's
-    // syntheticPayment for event_count=32 with the default policy limit and
+    // Matches src/tickoni/tiles/event_spine/synthetic_orders.zig's
+    // syntheticOrderIntent for event_count=32 with the default policy limit and
     // the duplicate injection requested above: offset 3 duplicates offset 1's
     // idempotency key, offset 7 exceeds the default policy_limit_cents.
     // 30 allowed + 1 denied + 1 duplicate = 32 audited. See the equivalent
     // thread-mode assertions in
     // src/app/tickoni/supervisor.zig's "Supervisor starts and stops
-    // payment pipeline without crashes" test for the shared expectation
+    // synthetic order fixture without crashes" test for the shared expectation
     // shape (there event_count=16; here 32 to also exercise the deny
     // case at offset 7).
     try std.testing.expectEqual(@as(u64, 32 + policy_events), metrics.produced);
@@ -128,7 +129,7 @@ test "process_pipeline_integration: process-mode payment pipeline matches expect
     }
 }
 
-test "process_pipeline_integration: stopProcess prefers clean exit over transient stale classification" {
+test "event_spine_process_integration: stopProcess prefers clean exit over transient stale classification" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
@@ -137,7 +138,7 @@ test "process_pipeline_integration: stopProcess prefers clean exit over transien
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
         sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
@@ -149,7 +150,7 @@ test "process_pipeline_integration: stopProcess prefers clean exit over transien
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
         .manifest = rt.manifest.testing,
         .event_count = event_count,

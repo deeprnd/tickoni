@@ -148,7 +148,7 @@ fn pipelineConfig(
         .workspace_name = util.nextWorkspaceName(ws_buf),
         .metric_port = util.nextMetricPort(),
         .model_configs = configs,
-        // tkdisp's payment template; every event here is an agent request.
+        // tkdisp's dispatch template; every event here is an agent request.
         .dispatch_template = sourceOf(&.{.valid_replay}),
         .agent_prompts = prompts,
     };
