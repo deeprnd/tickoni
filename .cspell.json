@@ -556,6 +556,8 @@
     "UMEM",
     "unallowlisted",
     "unauditable",
+    "unwired",
+    "UNWIRED",
     "uncited",
     "unconfigured",
     "unmodeled",

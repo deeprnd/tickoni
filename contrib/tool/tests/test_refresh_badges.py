@@ -1,4 +1,4 @@
-"""Badge status must not claim tests ran when an E2E lane is unwired."""
+"""Placeholder E2E recipe success must keep the existing unknown badge."""
 
 import importlib.util
 from pathlib import Path
@@ -18,14 +18,14 @@ def badge_doc() -> str:
     )
 
 
-def test_successful_unwired_e2e_lane_is_neutral(tmp_path):
+def test_successful_placeholder_e2e_lane_is_unknown(tmp_path):
     doc = tmp_path / "testing.md"
     doc.write_text(badge_doc())
     refresh_badges.update_badge("e2e", 0, doc)
-    assert "e2e%20tests-not%20wired-lightgrey" in doc.read_text()
+    assert "e2e%20tests-unknown-lightgrey" in doc.read_text()
 
 
-def test_failed_unwired_e2e_lane_is_red(tmp_path):
+def test_failed_placeholder_e2e_lane_is_red(tmp_path):
     doc = tmp_path / "testing.md"
     doc.write_text(badge_doc())
     refresh_badges.update_badge("e2e", 1, doc)

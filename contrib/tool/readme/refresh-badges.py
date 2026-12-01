@@ -18,10 +18,8 @@ SHIELDS_STYLE = "flat-square"
 BOOLEAN_SUCCESS = ("passing", "brightgreen")
 BOOLEAN_FAILURE = ("failing", "red")
 UNKNOWN = ("unknown", "lightgrey")
-UNWIRED = ("not wired", "lightgrey")
 
 # (alt_text, label, type, coverage_json_path | None)
-# Keep e2e "unwired" until its recipes execute a real scenario.
 BADGE_SPECS = {
     "build":       ("Build",             "build",             "boolean",  None),
     "unit":        ("Unit Tests",        "unit tests",        "boolean",  None),
@@ -29,7 +27,7 @@ BADGE_SPECS = {
     "quality":     ("Quality",           "quality",           "boolean",  None),
     "security":    ("Security",          "security",          "boolean",  None),
     "system":      ("System Tests",      "system tests",      "boolean",  None),
-    "e2e":         ("E2E Tests",         "e2e tests",         "unwired",   None),
+    "e2e":         ("E2E Tests",         "e2e tests",         "boolean",  None),
     "cov-fd":      ("Engine Coverage",   "engine coverage",      "coverage", REPO_ROOT / "build/coverage/fd/coverage-summary.json"),
     "cov-tk":      ("Tests Coverage",    "tests coverage",       "coverage", REPO_ROOT / "build/coverage/tk/coverage-summary.json"),
 }
@@ -83,11 +81,6 @@ def _read_coverage_pct(path: Path) -> float | None:
 
 def badge_for_exit_code(alt: str, label: str, exit_code: int) -> str:
     message, color = BOOLEAN_SUCCESS if exit_code == 0 else BOOLEAN_FAILURE
-    return build_badge(alt, label, message, color)
-
-
-def badge_for_unwired(alt: str, label: str, exit_code: int) -> str:
-    message, color = UNWIRED if exit_code == 0 else BOOLEAN_FAILURE
     return build_badge(alt, label, message, color)
 
 
@@ -145,10 +138,11 @@ def update_badge(name: str, exit_code: int, doc_path: Path | None = None) -> Non
     doc_path = doc_path or README_PATH
     doc_text = doc_path.read_text(encoding="utf-8")
     alt, label, badge_type, cov_path = BADGE_SPECS[name]
-    if badge_type == "coverage":
+    if name == "e2e" and exit_code == 0:
+        # Placeholder recipes exit successfully without running an E2E scenario.
+        badge_line = badge_unknown(alt, label)
+    elif badge_type == "coverage":
         badge_line = badge_for_coverage(alt, label, exit_code, cov_path)
-    elif badge_type == "unwired":
-        badge_line = badge_for_unwired(alt, label, exit_code)
     else:
         badge_line = badge_for_exit_code(alt, label, exit_code)
     updated = replace_badge_block(doc_text, name, badge_line)
