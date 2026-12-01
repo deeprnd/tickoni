@@ -177,6 +177,10 @@ The payment role and workflow codes are reserved for a future payment story;
 the current event spine has no payment event kind. `policy_admin` is the only
 role that may change the trading order policy, through
 the `policy.modify` capability in the `policy_administration` workflow. The
+same rule covers the agent's model tier: only `policy_admin` may change it,
+through the `agent_tier.update` capability. The agent, not the request, picks
+the tier: tkagnt serves every chat request at its current tier, which the run
+configuration sets and an allowed agent tier update event changes. The
 gate checks only that a role and a workflow are known values, not that they
 belong together: that pairing is policy.
 

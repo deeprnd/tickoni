@@ -640,26 +640,26 @@ id never folds in limits or any other part of the grant.
 
 Fields, in hash order:
 
-| Field | Order intent event | Agent request event | Policy update event |
-|---|---|---|---|
-| `capability` | `trading_order.propose` | `scope.capability` | `policy.modify` |
-| `actor_id` | the event's (`TkEvent.actor_id`) | `scope.actor_id` | the event's |
-| `actor_role` | the event's role code, by name | `scope.actor_role` | the event's role code, by name |
-| `workflow` | the event's workflow code, by name | `scope.workflow` | the event's workflow code, by name |
-| `case_id` | `TkEvent.case_id` | `TkEvent.case_id` (tkdisp copies it into `scope.case_id`) | `TkEvent.case_id` |
-| `run_id` | 0 | the run tkdisp gives the request (`source_offset + 1`, `scope.run_id`) | 0 |
-| `environment` | the deployment manifest's (`tk_environment.h`) | the same | the same |
-| `policy_version` | `trading_order.v<N>`, the trading policy it is decided under | `scope.policy_version` | `trading_order.v<N>`, the policy before the update |
-| `budget_id` | empty | `scope.budget_id` | empty |
-| domain scope | order: `account_id`, `currency`, `side`, `sector`, `industry`, `ticker`, `notional_cents` | model: `account_id`, `model_id` | policy: `op`, `currency`, `max_order_notional_cents`, `max_ticker_bps`, `max_sector_bps` |
+| Field | Order intent event | Agent request event | Policy update event | Agent tier update event |
+|---|---|---|---|---|
+| `capability` | `trading_order.propose` | `scope.capability` | `policy.modify` | `agent_tier.update` |
+| `actor_id` | the event's (`TkEvent.actor_id`) | `scope.actor_id` | the event's | the event's |
+| `actor_role` | the event's role code, by name | `scope.actor_role` | the event's role code, by name | the event's role code, by name |
+| `workflow` | the event's workflow code, by name | `scope.workflow` | the event's workflow code, by name | the event's workflow code, by name |
+| `case_id` | `TkEvent.case_id` | `TkEvent.case_id` (tkdisp copies it into `scope.case_id`) | `TkEvent.case_id` | `TkEvent.case_id` |
+| `run_id` | 0 | the run tkdisp gives the request (`source_offset + 1`, `scope.run_id`) | 0 | 0 |
+| `environment` | the deployment manifest's (`tk_environment.h`) | the same | the same | the same |
+| `policy_version` | `trading_order.v<N>`, the trading policy it is decided under | `scope.policy_version` | `trading_order.v<N>`, the policy before the update | `trading_order.v<N>`, the trading policy it is decided under |
+| `budget_id` | empty | `scope.budget_id` | empty | empty |
+| domain scope | order: `account_id`, `currency`, `side`, `sector`, `industry`, `ticker`, `notional_cents` | model: `account_id`, `model_id` | policy: `op`, `currency`, `max_order_notional_cents`, `max_ticker_bps`, `max_sector_bps` | agent tier: `tier` |
 
 Not in the envelope: the idempotency key, trace id, source offset, event hash,
 prompt hash, request id, token limits and timeouts. They identify the event or
 its content, not the scope that was checked, and the record already carries
 them.
 
-The producer sets the actor id, role and workflow of an order intent or policy
-update on the event; tkgate and tkings refuse one whose role or workflow is
+The producer sets the actor id, role and workflow of an order intent, policy
+update or agent tier update on the event; tkgate and tkings refuse one whose role or workflow is
 not a known code (`TK_ACTOR_ROLE_*`, `TK_WORKFLOW_*` in `tk_event_wire.h`). An
 agent request names its actor only in its scope, and its event-level actor
 fields must be zero. Once the terminal tile authenticates sessions, it sets
@@ -671,9 +671,11 @@ AUDIT_HASH_K1, encoding)`. The encoding is the tag `tk.capenv` and an encoding
 version byte (2), then every field in the order above: integers as fixed-width
 little-endian (`u64` ids, `u8` environment), strings as a `u8` length and the
 bytes up to the first NUL, then the scope kind (`u8`: model 2, policy 3,
-order 4) and that kind's fields (`account_id` `u32` for an order and `u64`
+order 4, agent tier 5) and that kind's fields (`account_id` `u32` for an order and `u64`
 for a model scope; `currency`, `op`, `side`, `sector`, and `industry` as `u8`;
-concentration caps as `u16`; amounts as `i64`). A change to the
+concentration caps as `u16`; amounts as `i64`; `tier` as `u8`). Adding a
+scope kind leaves every existing encoding unchanged and cannot collide with
+one, so it keeps the encoding version. A change to the
 encoding is a new encoding version, never a silent collision. There is one C
 implementation, `tk_capability_envelope_hash()` (`tk_capability_envelope.h`),
 and one Zig mirror (`src/tickoni/schema/capability/envelope.zig`) for the
@@ -685,11 +687,12 @@ record records no capability decision:
 
 | Record | `capability_envelope_id` |
 |---|---|
-| Payment, agent-request and policy-update decisions (tkpoly) | the event's envelope id, stamped on `TkEvent.capability_envelope_id` by tkpoly and copied by tkaudt |
+| Payment, agent-request, policy-update and agent-tier-update decisions (tkpoly) | the event's envelope id, stamped on `TkEvent.capability_envelope_id` by tkpoly and copied by tkaudt |
 | An upstream verdict tkpoly preserves | 0: tkpoly reached no decision of its own |
 | tknorm and tkdedu drops (malformed, duplicate) | 0: the event never reached a capability decision |
 | Model call and model denial (tkmodl) | the envelope id of the agent request it serves |
 | Agent proposal and denial (tkagnt) | the same id; 0 for a request whose scope is malformed |
+| Agent tier change (tkagnt, applying an allowed tier update) | 0: it applies tkpoly's decision and records none of its own; the policy decision record of the same event carries the id |
 | Case creation and completion, replay result | 0 |
 
 tkpoly's decision on an agent request, its model record and its agent record

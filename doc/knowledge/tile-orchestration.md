@@ -391,8 +391,10 @@ facts rather than as part of the list above: `tkmodl` (`shim/tk_model_stem.c`),
 **fixture/replay only** — it has no provider I/O and rejects a live-provider
 configuration, so the non-blocking-provider rule for `tkmodl` below is not yet
 exercised; `tkagnt` (`shim/tk_agent_stem.c`), the active agent worker that
-admits requests, routes them through Zig-owned hooks, dispatches to the `tkmodl`
-instance that serves the requested tier, correlates results and delivers one
+admits requests, routes them through Zig-owned hooks, dispatches each chat
+request to the `tkmodl` instance that serves tkagnt's current tier (the agent
+picks the tier, not the request: the run configuration sets it and an allowed
+agent tier update event changes it), correlates results and delivers one
 terminal result per accepted request after its audit record is committed; and
 `tkdisp` (`shim/tk_disp_stem.c`), the bounded sink for those terminal results,
 which in the full workflow is also the scheduler that sends one agent request
