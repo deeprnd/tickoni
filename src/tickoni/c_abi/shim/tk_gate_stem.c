@@ -1,12 +1,12 @@
 /* tkgate: the CaseOps gate tile on Firedancer's fd_stem loop -- the boundary
-   between the terminal tile (the Qt CaseOps desktop application, which owns
-   HTTP, WebSocket and authentication) and the deterministic spine.
+   between tkterm (currently a session-stamping stub, later the Qt CaseOps
+   application) and the deterministic spine.
 
-     terminal tile --(TkEvent)--> tkgate --(TkEvent)--> tkings
+     tkterm --(TkEvent)--> tkgate --(TkEvent)--> tkings
 
    tkgate has no sockets: it sees only TkEvent fragments on its one input link.
-   Its input is fed from outside the tile graph (permit_no_producers) until the
-   terminal tile exists; the integration test harness stands in for it.  Its
+   In the investment workflow its input is fed by tkterm; smaller topologies
+   still feed it from outside the tile graph (permit_no_producers).  Its
    one output is tkings's input, a reliable link: when tkings is behind, fd_stem
    stops tkgate from polling its input until credits return, so tkgate waits and
    never drops.
@@ -16,9 +16,8 @@
    TK_EVENT_SOURCE_TKGATE (a user request; replay enters through tkrepl, never
    here), a nonzero idempotency key, and the actor attribution the kind
    requires: a known role and workflow on an order intent or policy update, none on
-   an agent request (tk_event_attribution_ok).  The terminal tile will set the
-   attribution from the authenticated session; tkgate has no session of its
-   own to stamp it from.  A fragment that fails is dropped and
+   an agent request (tk_event_attribution_ok).  tkterm stamps event-level attribution
+   from its configured session; tkgate has no session of its own.  A fragment that fails is dropped and
    counted (CNC slot 1, wire_invalid).  One that passes is published to tkings
    unchanged (CNC slot 0, published), except that a request that arrives with
    an all-zero trace id is given 16 random bytes: the producer owns the trace

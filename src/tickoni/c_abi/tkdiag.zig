@@ -108,7 +108,8 @@ test "diag fragment — type codes: the spine in pipeline order, then the runtim
     try std.testing.expectEqual(@as(u32, 9), audit_mod.TK_DIAG_TYPE_AGENT);
     try std.testing.expectEqual(@as(u32, 10), audit_mod.TK_DIAG_TYPE_MODEL);
     try std.testing.expectEqual(@as(u32, 11), audit_mod.TK_DIAG_TYPE_PORTFOLIO);
-    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_PORTFOLIO), audit_mod.TK_DIAG_TYPE_LAST);
+    try std.testing.expectEqual(@as(u32, 12), audit_mod.TK_DIAG_TYPE_TERMINAL);
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_TERMINAL), audit_mod.TK_DIAG_TYPE_LAST);
     // tkdiag can bind one input per producer type.
     try std.testing.expect(audit_mod.TKDIAG_MAX_INPUTS >= audit_mod.TK_DIAG_TYPE_LAST);
 }
@@ -130,6 +131,7 @@ test "diag fragment — tile names map to their type code, anything else to zero
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_AGENT), f("tkagnt"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_MODEL), f("tkmodl"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_PORTFOLIO), f("tkport"));
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_TERMINAL), f("tkterm"));
     try std.testing.expectEqual(@as(u32, 0), f("tktool"));
     try std.testing.expectEqual(@as(u32, 0), f("tkadpt"));
     try std.testing.expectEqual(@as(u32, 0), f("tkrepl"));

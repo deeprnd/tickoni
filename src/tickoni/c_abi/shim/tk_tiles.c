@@ -19,6 +19,7 @@
 #include "../topo_run/tk_diag_stem.h"
 #include "../topo_run/tk_ingest_stem.h"
 #include "../topo_run/tk_gate_stem.h"
+#include "../topo_run/tk_term_stem.h"
 
 /* A Tickoni tile takes the run's event count and case seed. */
 static void
@@ -43,6 +44,7 @@ tk_tile_configure_metric( fd_topo_tile_t * tile, tk_tile_config_t const * config
 }
 
 static tk_tile_t const TK_TILES[] = {
+  { &TK_TERM_RUN,   tk_tile_configure_tickoni },
   { &TK_GATE_RUN,   tk_tile_configure_tickoni },
   { &TK_INGEST_RUN, tk_tile_configure_tickoni },
   { &TK_NORM_RUN,   tk_tile_configure_tickoni },

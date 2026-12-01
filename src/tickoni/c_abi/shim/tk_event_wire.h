@@ -21,8 +21,9 @@
                role and a known workflow (TK_ACTOR_ROLE_*, TK_WORKFLOW_*); an agent request
                names its actor only in its scope, and leaves the three
                event-level fields zero, so one event cannot claim two actors.
-               The terminal tile owns authentication; until it exists the
-               producer sets these fields.
+               In the investment workflow tkterm stamps the event-level
+               actor fields from its configured session. Real authentication
+               belongs to the later Qt UI.
      tkgate,   refuse an event whose actor attribution breaks the rule above
      tkings    (tk_event_framing.h).
      tkings    validates framing (size, version, kind, source, flags,

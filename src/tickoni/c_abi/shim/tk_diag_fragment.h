@@ -43,7 +43,7 @@
 #include <string.h>
 
 /* Tile type codes.  Append-only: a code never changes meaning.  1 to 5 are
-   the spine in pipeline order; 6 to 10 the runtime tiles in request-flow order.
+   the spine in pipeline order; 6 to 12 the runtime tile types (append-only).
    Valid codes are TK_DIAG_TYPE_INGEST..TK_DIAG_TYPE_LAST. */
 enum {
     TK_DIAG_TYPE_INGEST    = 1,
@@ -57,7 +57,8 @@ enum {
     TK_DIAG_TYPE_AGENT     = 9,
     TK_DIAG_TYPE_MODEL     = 10,
     TK_DIAG_TYPE_PORTFOLIO = 11,
-    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_PORTFOLIO
+    TK_DIAG_TYPE_TERMINAL  = 12,
+    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_TERMINAL
 };
 
 /* Diagnostic link shape.  The MTU is sizeof(diag_fragment_t). */
@@ -66,7 +67,7 @@ enum {
     TK_DIAG_LINK_MTU   = 128
 };
 
-/* Most inputs tkdiag aggregates: one per diagnostic producer type (ten), with
+/* Most inputs tkdiag aggregates: one per diagnostic producer type, with
    headroom. */
 enum { TKDIAG_MAX_INPUTS = 16 };
 
@@ -111,6 +112,7 @@ tk_diag_type_for_tile_name( char const * name ) {
     if( strcmp( name, TILE_ID_TKPOLY )==0 ) return TK_DIAG_TYPE_POLICY;
     if( strcmp( name, TILE_ID_TKAUDT )==0 ) return TK_DIAG_TYPE_AUDIT;
     if( strcmp( name, TILE_ID_TKGATE )==0 ) return TK_DIAG_TYPE_GATE;
+    if( strcmp( name, TILE_ID_TKTERM )==0 ) return TK_DIAG_TYPE_TERMINAL;
     if( strcmp( name, TILE_ID_TKCASE )==0 ) return TK_DIAG_TYPE_CASE;
     if( strcmp( name, TILE_ID_TKDISP )==0 ) return TK_DIAG_TYPE_DISPATCH;
     if( strcmp( name, TILE_ID_TKAGNT )==0 ) return TK_DIAG_TYPE_AGENT;

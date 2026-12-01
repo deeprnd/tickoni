@@ -34,6 +34,7 @@ pub const environment = @import("environment.zig");
 pub const attribution = @import("attribution.zig");
 pub const tknorm = @import("tknorm.zig");
 pub const tkgate = @import("tkgate.zig");
+pub const tkterm = @import("tkterm.zig");
 pub const tkings = @import("tkings.zig");
 pub const trace_id = @import("trace_id.zig");
 pub const os = @import("os.zig");
