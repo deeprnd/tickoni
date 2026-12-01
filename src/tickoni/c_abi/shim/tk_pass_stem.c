@@ -211,6 +211,20 @@ fd_topo_run_tile_t sym = {                                         \
 TKPASS_RUN_TILE( TK_TOOL_RUN, TILE_ID_TKTOOL );
 TKPASS_RUN_TILE( TK_ADPT_RUN, TILE_ID_TKADPT );
 
+STK_DEFINE_RUN_TILE_ACCESSORS(
+    tk_get_tool,
+    TK_TOOL_RUN,
+    tktool_tile_scratch_align,
+    tktool_tile_scratch_footprint
+)
+
+STK_DEFINE_RUN_TILE_ACCESSORS(
+    tk_get_adpt,
+    TK_ADPT_RUN,
+    tkadpt_tile_scratch_align,
+    tkadpt_tile_scratch_footprint
+)
+
 /* One scratch layout for both identities. */
 ulong tkpass_tile_scratch_align( void )     { return tkpass_scratch_align_tile(); }
 ulong tkpass_tile_scratch_footprint( ulong event_count ) { (void)event_count; return tkpass_scratch_footprint_tile( NULL ); }

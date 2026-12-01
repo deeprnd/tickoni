@@ -22,10 +22,10 @@ extern void * tk_get_disp_run_unprivileged_init( void );
 extern ulong tkdisp_tile_scratch_align( void );
 extern ulong tkdisp_tile_scratch_footprint( ulong event_count );
 
-/* Installs the template a tkdisp sends for every PAYMENT event (decision O2:
-   the tier, scope and prompt reference come from here, never from the event;
-   an agent-request event carries its own request).  Returns 0, or nonzero and
-   installs nothing for a request that is not well formed. */
+/* Installs the template a tkdisp sends for every order intent event (decision
+   O2: the tier, scope and prompt reference come from here, never from the
+   event; an agent-request event carries its own request).  Returns 0, or
+   nonzero and installs nothing for a request that is not well formed. */
 extern int tkdisp_set_template( TkAgentRequestMsg const * req );
 
 /* Requests sent and events seen. */
