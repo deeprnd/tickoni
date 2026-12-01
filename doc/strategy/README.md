@@ -284,7 +284,7 @@ the decision can be replayed.
 
 The current repository contains the Agave-free Tickoni runtime foundation under
 `src/app/tickoni/` and `src/tickoni/`. The active implementation is the
-Zig-native `tickoni-supervisor` and Phase 0 financial event spike.
+Zig-native `tickoni-supervisor` and synthetic financial-event runtime.
 
 The intended V1 is a narrow, opinionated implementation focused on:
 

@@ -300,7 +300,7 @@ a separate decision from this consolidation.
 
 ## 6. Suggested Phased Rollout
 
-1. **Phase 0 (no behavior change):** Add `contrib/platform.sh`. Update `zigw.sh` and
+1. **Preparation (no behavior change):** Add `contrib/platform.sh`. Update `zigw.sh` and
    `fd-build-windows.sh` to call it instead of their own detection. Delete
    `detect-windows-arch.sh`, `fd-build-linux.sh`, `fd-build-windows.ps1` (D2),
    `install-zig-bootstrap.py` (D1), and the corresponding "local bootstrap" section of `ci.md`.

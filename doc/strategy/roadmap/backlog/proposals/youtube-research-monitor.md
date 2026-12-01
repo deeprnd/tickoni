@@ -57,7 +57,10 @@ It is not just "a YouTube scraper" or "generic agent automation" because the ent
 
 ## Current Gap
 
-Tickoni has no external-source monitoring capability. The current Phase 0 tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`, `tkaudt`, `tkrepl`, `tkmetr`, `tkdiag`) handle internal financial event streams but have no ingestion path for structured external research data. There is no:
+At the time of this proposal, Tickoni had no external-source monitoring
+capability. The payment event tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`,
+`tkaudt`, `tkrepl`, `tkmetr`, `tkdiag`) handled internal events without an
+ingestion path for structured external research data. The proposal identified:
 
 - YouTube or external-source adapter (`tkadpt` path for YouTube Data API)
 - Research-signal capability definition in the capability model
