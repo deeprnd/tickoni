@@ -600,6 +600,14 @@ pub fn strategy(
     run_count += 1;
 
     run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-tkterm-identity",
+        .source_file = "src/tickoni/c_abi/tkterm.zig",
+        .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
+        .linkage = .{ .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
+    run_sequence[run_count] = tb.registerRunTest(.{
         .name = "test-tkings-identity",
         .source_file = "src/tickoni/c_abi/tkings.zig",
         .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
