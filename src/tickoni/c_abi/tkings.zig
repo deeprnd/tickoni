@@ -24,6 +24,19 @@ fn validEvent() TkEvent {
     ev.kind = audit_mod.TK_EVENT_KIND_PAYMENT;
     ev.source = audit_mod.TK_EVENT_SOURCE_TKGATE;
     ev.trace_id = trace_id.fromInt(1);
+    ev.actor_id = 7;
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR;
+    ev.workflow = audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION;
+    return ev;
+}
+
+/// A valid agent request: its actor is in its scope, none on the event.
+fn agentEvent() TkEvent {
+    var ev = validEvent();
+    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
+    ev.actor_id = 0;
+    ev.actor_role = 0;
+    ev.workflow = 0;
     return ev;
 }
 
@@ -32,14 +45,14 @@ test "tkings stem descriptor and event ABI" {
     try std.testing.expect(tk_get_ingest_run_tile() != null);
     try std.testing.expect(tkings_tile_scratch_align() > 0);
     try std.testing.expect(tkings_tile_scratch_footprint(0) > 0);
-    try std.testing.expectEqual(@as(usize, 416), @sizeOf(TkEvent));
+    try std.testing.expectEqual(@as(usize, 432), @sizeOf(TkEvent));
     try std.testing.expect(@sizeOf(TkEvent) <= audit_mod.TK_EVENT_LINK_MTU);
 }
 
 test "tkings framing: a canonical event passes, from tkgate or tkrepl" {
-    var ev = validEvent();
+    var ev = agentEvent();
     try std.testing.expect(framingOk(&ev));
-    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
+    ev = validEvent();
     try std.testing.expect(framingOk(&ev));
     ev.source = audit_mod.TK_EVENT_SOURCE_TKREPL;
     ev.flags = audit_mod.TK_EVENT_FLAG_REPLAY;
@@ -55,6 +68,52 @@ test "tkings framing: any nonzero trace id byte is a trace; all zero is none" {
     }
     ev.trace_id = std.mem.zeroes(trace_id.Bytes);
     try std.testing.expect(!framingOk(&ev));
+}
+
+test "tkings framing: a payment or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
+    const roles = [_]u8{ audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN, audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER };
+    const workflows = [_]u8{ audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION, audit_mod.TK_WORKFLOW_RECONCILIATION_BREAK, audit_mod.TK_WORKFLOW_TRADING_CONTROL, audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION };
+    for ([_]u8{ audit_mod.TK_EVENT_KIND_PAYMENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
+        // Any known role with any known workflow: the pairing is policy, not the gate's.
+        for (roles) |role| {
+            for (workflows) |wf| {
+                var ev = validEvent();
+                ev.kind = kind;
+                ev.actor_role = role;
+                ev.workflow = wf;
+                try std.testing.expect(framingOk(&ev));
+            }
+        }
+        // An absent or unknown role or workflow is refused.
+        for ([_]u8{ audit_mod.TK_ACTOR_ROLE_NONE, audit_mod.TK_ACTOR_ROLE_CNT, 0xff }) |bad| {
+            var ev = validEvent();
+            ev.kind = kind;
+            ev.actor_role = bad;
+            try std.testing.expect(!framingOk(&ev));
+        }
+        for ([_]u8{ audit_mod.TK_WORKFLOW_NONE, audit_mod.TK_WORKFLOW_CNT, 0xff }) |bad| {
+            var ev = validEvent();
+            ev.kind = kind;
+            ev.workflow = bad;
+            try std.testing.expect(!framingOk(&ev));
+        }
+        // The actor id is the producer's: any value passes.
+        var any_actor = validEvent();
+        any_actor.kind = kind;
+        any_actor.actor_id = 0;
+        try std.testing.expect(framingOk(&any_actor));
+    }
+    // An agent request claims its actor in its scope only.
+    var agent = agentEvent();
+    try std.testing.expect(framingOk(&agent));
+    agent.actor_id = 1;
+    try std.testing.expect(!framingOk(&agent));
+    agent = agentEvent();
+    agent.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    try std.testing.expect(!framingOk(&agent));
+    agent = agentEvent();
+    agent.workflow = audit_mod.TK_WORKFLOW_TRADING_CONTROL;
+    try std.testing.expect(!framingOk(&agent));
 }
 
 test "tkings framing: each malformed envelope field fails closed" {

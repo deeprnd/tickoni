@@ -148,13 +148,13 @@ pub const cnc_slot_policy_version: u8 = audit_mod.TK_CNC_TKPOLY_POLICY_VERSION;
 pub const cnc_slot_limit0: u8 = audit_mod.TK_CNC_TKPOLY_LIMIT0;
 
 /// The policy update wire values (shim/tk_event_wire.h), for producers and
-/// tests: the kind, the operations, the one authorized role and the results
-/// tkpoly stamps.
+/// tests: the kind, the operations, the one role authorized to change the
+/// policy (an event-level TkEvent.actor_role) and the results tkpoly stamps.
 pub const kind_policy_update: u8 = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
 pub const op_create: u8 = audit_mod.TK_POLICY_OP_CREATE;
 pub const op_update: u8 = audit_mod.TK_POLICY_OP_UPDATE;
 pub const op_delete: u8 = audit_mod.TK_POLICY_OP_DELETE;
-pub const role_admin: u8 = audit_mod.TK_POLICY_ROLE_ADMIN;
+pub const role_admin: u8 = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
 pub const result_applied: u8 = audit_mod.TK_POLICY_RESULT_APPLIED;
 pub const result_denied_role: u8 = audit_mod.TK_POLICY_RESULT_DENIED_ROLE;
 pub const result_denied_exists: u8 = audit_mod.TK_POLICY_RESULT_DENIED_EXISTS;

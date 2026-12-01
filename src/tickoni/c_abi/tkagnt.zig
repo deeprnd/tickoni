@@ -30,6 +30,8 @@ extern fn tkagnt_transport_dropped(scratch: ?*anyopaque) usize;
 extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub const wire_version: u16 = audit_mod.TK_AGENT_WIRE_VERSION;
+/// TkAgentRequestMsg.request_type of a chat request.
+pub const request_chat: u8 = audit_mod.TK_AGENT_REQ_CHAT;
 
 /// A prompt by reference (tk_agent_wire.h) and the prompt table's bounds.
 pub const PromptRef = audit_mod.TkPromptRef;

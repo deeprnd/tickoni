@@ -334,9 +334,10 @@ fn policyUpdateFixture(op: u8, limit_cents: i64) TkEvent {
     var ev = makeFixture();
     ev.kind = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
     ev.body = std.mem.zeroes(@TypeOf(ev.body));
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+    ev.workflow = audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION;
     const u = &ev.body.policy_update;
     u.op = op;
-    u.actor_role = audit_mod.TK_POLICY_ROLE_ADMIN;
     u.currency = audit_mod.TK_CURRENCY_USD;
     u.limit_cents = limit_cents;
     return ev;
@@ -368,7 +369,7 @@ test "tknorm validates a policy update's shape, not who may send it" {
 
     // The role is tkpoly's to judge: a non-admin update is still well formed.
     var other_role = policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1);
-    other_role.body.policy_update.actor_role = 0;
+    other_role.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
     try std.testing.expect(eventValid(&other_role));
 }
 
@@ -384,9 +385,10 @@ test "a policy update's hash is its request: not what tkpoly stamps, not padding
 
     try std.testing.expect(eventHash(&base) != eventHash(&policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_001)));
     try std.testing.expect(eventHash(&base) != eventHash(&policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 5_000)));
+    // The body byte that held the role until wire version 3 is padding.
     var role = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
-    role.body.policy_update.actor_role = 2;
-    try std.testing.expect(eventHash(&base) != eventHash(&role));
+    role.body.policy_update._pad1 = 2;
+    try std.testing.expectEqual(eventHash(&base), eventHash(&role));
     var eur = policyUpdateFixture(audit_mod.TK_POLICY_OP_UPDATE, 5_000);
     eur.body.policy_update.currency = audit_mod.TK_CURRENCY_EUR;
     try std.testing.expect(eventHash(&base) != eventHash(&eur));
@@ -394,4 +396,19 @@ test "a policy update's hash is its request: not what tkpoly stamps, not padding
     try std.testing.expectEqual(eventHash(&base), eventHash(&stamped));
     // The kind is part of the hash.
     try std.testing.expect(eventHash(&base) != eventHash(&makeFixture()));
+}
+
+test "no kind's hash covers the event-level actor id, role or workflow (D2)" {
+    // A retried request from the same source still deduplicates.
+    var agent = makeFixture();
+    agent.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
+    agent.body = std.mem.zeroes(@TypeOf(agent.body));
+    for ([_]TkEvent{ makeFixture(), policyUpdateFixture(audit_mod.TK_POLICY_OP_CREATE, 1), agent }) |base| {
+        var other = base;
+        other.actor_id = 99;
+        other.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+        other.workflow = audit_mod.TK_WORKFLOW_TRADING_CONTROL;
+        other.capability_envelope_id = 0x1234; // tkpoly's, stamped after the hash
+        try std.testing.expectEqual(eventHash(&base), eventHash(&other));
+    }
 }

@@ -29,6 +29,19 @@ fn validEvent() TkEvent {
     ev.source = audit_mod.TK_EVENT_SOURCE_TKGATE;
     ev.idempotency_key = 1;
     ev.trace_id = trace_id.fromInt(1);
+    ev.actor_id = 7;
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR;
+    ev.workflow = audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION;
+    return ev;
+}
+
+/// A valid agent request: its actor is in its scope, none on the event.
+fn agentEvent() TkEvent {
+    var ev = validEvent();
+    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
+    ev.actor_id = 0;
+    ev.actor_role = 0;
+    ev.workflow = 0;
     return ev;
 }
 
@@ -45,10 +58,58 @@ test "tkgate stem descriptor and scratch" {
 test "tkgate wire: a user request passes, of every kind" {
     var ev = validEvent();
     try std.testing.expect(wireOk(&ev));
-    ev.kind = audit_mod.TK_EVENT_KIND_AGENT_REQUEST;
-    try std.testing.expect(wireOk(&ev));
     ev.kind = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
+    ev.actor_role = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+    ev.workflow = audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION;
     try std.testing.expect(wireOk(&ev));
+    const agent = agentEvent();
+    try std.testing.expect(wireOk(&agent));
+}
+
+test "tkgate wire: a payment or policy update needs a known role and workflow; an agent request names none (D7, D8)" {
+    const roles = [_]u8{ audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN, audit_mod.TK_ACTOR_ROLE_PAYMENT_EXCEPTION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_RECONCILIATION_INVESTIGATOR, audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER };
+    const workflows = [_]u8{ audit_mod.TK_WORKFLOW_PAYMENT_EXCEPTION, audit_mod.TK_WORKFLOW_RECONCILIATION_BREAK, audit_mod.TK_WORKFLOW_TRADING_CONTROL, audit_mod.TK_WORKFLOW_POLICY_ADMINISTRATION };
+    for ([_]u8{ audit_mod.TK_EVENT_KIND_PAYMENT, audit_mod.TK_EVENT_KIND_POLICY_UPDATE }) |kind| {
+        // Any known role with any known workflow: the pairing is policy, not the gate's.
+        for (roles) |role| {
+            for (workflows) |wf| {
+                var ev = validEvent();
+                ev.kind = kind;
+                ev.actor_role = role;
+                ev.workflow = wf;
+                try std.testing.expect(wireOk(&ev));
+            }
+        }
+        // An absent or unknown role or workflow is refused.
+        for ([_]u8{ audit_mod.TK_ACTOR_ROLE_NONE, audit_mod.TK_ACTOR_ROLE_CNT, 0xff }) |bad| {
+            var ev = validEvent();
+            ev.kind = kind;
+            ev.actor_role = bad;
+            try std.testing.expect(!wireOk(&ev));
+        }
+        for ([_]u8{ audit_mod.TK_WORKFLOW_NONE, audit_mod.TK_WORKFLOW_CNT, 0xff }) |bad| {
+            var ev = validEvent();
+            ev.kind = kind;
+            ev.workflow = bad;
+            try std.testing.expect(!wireOk(&ev));
+        }
+        // The actor id is the producer's: any value passes.
+        var any_actor = validEvent();
+        any_actor.kind = kind;
+        any_actor.actor_id = 0;
+        try std.testing.expect(wireOk(&any_actor));
+    }
+    // An agent request claims its actor in its scope only.
+    var agent = agentEvent();
+    try std.testing.expect(wireOk(&agent));
+    agent.actor_id = 1;
+    try std.testing.expect(!wireOk(&agent));
+    agent = agentEvent();
+    agent.actor_role = audit_mod.TK_ACTOR_ROLE_TRADING_OPS_REVIEWER;
+    try std.testing.expect(!wireOk(&agent));
+    agent = agentEvent();
+    agent.workflow = audit_mod.TK_WORKFLOW_TRADING_CONTROL;
+    try std.testing.expect(!wireOk(&agent));
 }
 
 test "tkgate wire: an absent trace id passes, to be filled in" {
