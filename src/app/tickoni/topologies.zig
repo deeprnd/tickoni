@@ -676,6 +676,127 @@ pub fn minimalWithPolyProcess() Topology {
     };
 }
 
+/// Minimal 8-tile topology for testing tkcase in the event pipeline:
+/// tkings → tknorm → tkdedu → tkcase → tkpoly → tkaudt, tkcase → tkaudt (the
+/// case lifecycle records), tkpoly ↔ tkport (+ metric observer, which is
+/// optional). tkcase's outputs must feed tkpoly then tkaudt, and tkpoly does
+/// not start without tkport.
+const minimal_with_case_tiles = [_]TileDescriptor{
+    .{ .id = 0, .name = tile_ids.tkings },
+    .{ .id = 1, .name = tile_ids.tknorm },
+    .{ .id = 2, .name = tile_ids.tkdedu },
+    .{ .id = 3, .name = tile_ids.tkcase },
+    .{ .id = 4, .name = tile_ids.tkpoly },
+    .{ .id = 5, .name = tile_ids.tkaudt },
+    .{ .id = 6, .name = tile_ids.metric },
+    .{ .id = 7, .name = tile_ids.tkport },
+};
+const minimal_with_case_channels = [_]Channel{
+    investmentLink(0, 1, 64, event_link_mtu),
+    investmentLink(1, 2, 64, event_link_mtu),
+    investmentLink(2, 3, 64, event_link_mtu),
+    investmentLink(3, 4, 64, event_link_mtu),
+    investmentLink(4, 5, 64, event_link_mtu),
+    investmentLink(4, 7, port_link_depth, port_link_mtu),
+    investmentLink(7, 4, port_link_depth, port_link_mtu),
+    investmentLink(3, 5, case_audit_link_depth, case_audit_link_mtu),
+    investmentLink(1, 5, 64, event_link_mtu),
+    investmentLink(2, 5, 64, event_link_mtu),
+    ingestInput("wkinvest"),
+};
+
+/// Minimal 8-tile topology (tkings → tknorm → tkdedu → tkcase → tkpoly → tkaudt, tkcase → tkaudt, tkpoly ↔ tkport + metric observer).
+pub fn minimalWithCaseProcess() Topology {
+    return .{
+        .tiles = &minimal_with_case_tiles,
+        .channels = &minimal_with_case_channels,
+    };
+}
+
+/// Minimal 9-tile topology for testing tkrepl: minimalWithCaseProcess plus
+/// the replay side-channel, tkcase → tkrepl (the case capsule, tkcase's third
+/// output) and tkrepl → tkaudt (the replay verdict). tkrepl replays only what
+/// tkcase streams it, so it has no smaller linked topology.
+const minimal_with_repl_tiles = minimal_with_case_tiles ++ [_]TileDescriptor{
+    .{ .id = 8, .name = tile_ids.tkrepl },
+};
+const minimal_with_repl_channels = minimal_with_case_channels[0 .. minimal_with_case_channels.len - 1].* ++ [_]Channel{
+    investmentLink(3, 8, replay_capsule_link_depth, replay_capsule_link_mtu),
+    investmentLink(8, 5, replay_audit_link_depth, replay_audit_link_mtu),
+    ingestInput("wkinvest"),
+};
+
+/// Minimal 9-tile topology (minimalWithCaseProcess + tkcase → tkrepl → tkaudt).
+pub fn minimalWithReplProcess() Topology {
+    return .{
+        .tiles = &minimal_with_repl_tiles,
+        .channels = &minimal_with_repl_channels,
+    };
+}
+
+/// Minimal 4-tile topology for testing tkdiag: tkings → tkaudt (+ metric
+/// observer), and one lossy diagnostic link from each of tkings and tkaudt to
+/// tkdiag, each its producer's last output.
+const minimal_with_diag_tiles = [_]TileDescriptor{
+    .{ .id = 0, .name = tile_ids.tkings },
+    .{ .id = 1, .name = tile_ids.tkaudt },
+    .{ .id = 2, .name = tile_ids.metric },
+    .{ .id = 3, .name = tile_ids.tkdiag },
+};
+/// The lossy diagnostic link from `src` to tkdiag (`minimal_with_diag_tiles[3]`).
+fn diagLinkMinimal(src: u32) Channel {
+    return .{
+        .src_idx = src,
+        .dst_idx = 3,
+        .depth = diag_link_depth,
+        .mtu = diag_link_mtu,
+        .reliability = .lossy,
+        .workspace_name = WorkspaceName.parse("wkinvest") catch unreachable,
+    };
+}
+const minimal_with_diag_channels = [_]Channel{
+    investmentLink(0, 1, 64, event_link_mtu),
+    diagLinkMinimal(0),
+    diagLinkMinimal(1),
+    ingestInput("wkinvest"),
+};
+
+/// Minimal 4-tile topology (tkings → tkaudt, both → tkdiag + metric observer).
+pub fn minimalWithDiagProcess() Topology {
+    return .{
+        .tiles = &minimal_with_diag_tiles,
+        .channels = &minimal_with_diag_channels,
+    };
+}
+
+/// Topology for testing tktool and tkadpt: agentProcess(1) plus tkagnt →
+/// tktool → tkadpt and tktool, tkadpt → tkaudt, the investment workflow's
+/// idle tool and adapter links. tktool's only producer is tkagnt, so the agent
+/// graph is the smallest topology that runs them.
+const MinimalToolGraph = struct {
+    const G = AgentGraph(1);
+    const idx_tool: u32 = G.tile_cnt;
+    const idx_adpt: u32 = G.tile_cnt + 1;
+    const tiles = G.tiles ++ [_]TileDescriptor{
+        .{ .id = idx_tool, .name = tile_ids.tktool },
+        .{ .id = idx_adpt, .name = tile_ids.tkadpt },
+    };
+    const channels = G.channels ++ [_]Channel{
+        investmentLink(G.idx_agent, idx_tool, 32, 512),
+        investmentLink(idx_tool, idx_adpt, 32, 512),
+        investmentLink(idx_tool, G.idx_audit, 32, 256),
+        investmentLink(idx_adpt, G.idx_audit, 32, 256),
+    };
+};
+
+/// agentProcess(1) + tkagnt → tktool → tkadpt, tktool, tkadpt → tkaudt.
+pub fn minimalWithToolProcess() Topology {
+    return .{
+        .tiles = &MinimalToolGraph.tiles,
+        .channels = &MinimalToolGraph.channels,
+    };
+}
+
 // ── Tests ──
 
 test "eventSpineProcess has the order-intent spine, tkport, its observers and tkgate" {
@@ -801,16 +922,28 @@ test "the diagnostic link MTU is the diagnostic fragment size" {
     try std.testing.expectEqual(@as(u32, @sizeOf(audit_mod.diag_fragment_t)), diag_link_mtu);
 }
 
-test "only the event spine and investment workflows carry diagnostic links" {
+test "only the event spine, investment workflow and tkdiag fixture carry diagnostic links" {
     // The minimal topologies keep their pipeline-only shape: the diag links are specified for the
-    // event-spine and investment-process topologies.
-    const others = [_]Topology{ minimalProcess(), minimalWithApiProcess(), minimalWithNormProcess(), minimalWithDeduProcess(), minimalWithPolyProcess() };
+    // event-spine and investment-process topologies, and minimalWithDiagProcess isolates tkdiag.
+    const others = [_]Topology{ minimalProcess(), minimalWithApiProcess(), minimalWithNormProcess(), minimalWithDeduProcess(), minimalWithPolyProcess(), minimalWithCaseProcess(), minimalWithReplProcess(), minimalWithToolProcess() };
     for (others) |topo| {
         for (topo.tiles, 0..) |t, i| {
             if (!t.name.eql(tile_ids.tkdiag)) continue;
             for (topo.channels) |ch| try std.testing.expect(ch.dst_idx != i and ch.src_idx != i);
         }
     }
+}
+
+test "minimalWithDiagProcess fans tkings and tkaudt in to tkdiag on lossy links and passes validation" {
+    const topo = minimalWithDiagProcess();
+    try topo.validate();
+    var diag_links: usize = 0;
+    for (topo.channels) |ch| {
+        if (!topo.tiles[ch.dst_idx].name.eql(tile_ids.tkdiag)) continue;
+        diag_links += 1;
+        try std.testing.expectEqual(rt.link.LinkReliability.lossy, ch.reliability);
+    }
+    try std.testing.expectEqual(@as(usize, 2), diag_links);
 }
 
 test "investmentWorkflow fans one diagnostic link per producer tile to tkdiag" {
@@ -888,6 +1021,8 @@ test "tkcase feeds tkpoly and tkaudt in that order in both workflow topologies, 
     try expectCaseOutputs(investmentWorkflow(), 3, 4, 5, 11);
     const G = AgentGraph(2);
     try expectCaseOutputs(agentProcess(2), G.idx_case, G.idx_poly, G.idx_audit, null);
+    try expectCaseOutputs(minimalWithCaseProcess(), 3, 4, 5, null);
+    try expectCaseOutputs(minimalWithReplProcess(), 3, 4, 5, 8);
 }
 
 test "agentProcess routes every event through the spine and agent requests only through tkdisp" {
@@ -974,7 +1109,7 @@ test "agentProcess links are reliable shared-memory links sized for their record
 }
 
 test "every topology with tkpoly has tkport, linked both ways, tkpoly's query last among its pipeline outputs" {
-    const with_poly = [_]Topology{ eventSpineProcess(), investmentWorkflow(), agentProcess(1), agentProcess(4), minimalWithPolyProcess() };
+    const with_poly = [_]Topology{ eventSpineProcess(), investmentWorkflow(), agentProcess(1), agentProcess(4), minimalWithPolyProcess(), minimalWithCaseProcess(), minimalWithReplProcess(), minimalWithToolProcess() };
     for (with_poly) |topo| {
         var poly: ?u32 = null;
         var port: ?u32 = null;
@@ -1001,7 +1136,7 @@ test "every topology with tkpoly has tkport, linked both ways, tkpoly's query la
 }
 
 test "every product topology feeds tkgate from outside the tile graph, and tkgate alone feeds tkings" {
-    const product = [_]Topology{ eventSpineProcess(), minimalWithApiProcess(), investmentWorkflow(), agentProcess(1) };
+    const product = [_]Topology{ eventSpineProcess(), minimalWithApiProcess(), investmentWorkflow(), agentProcess(1), minimalWithToolProcess() };
     for (product) |topo| {
         var external: usize = 0;
         var into_ings: usize = 0;
@@ -1023,7 +1158,7 @@ test "every product topology feeds tkgate from outside the tile graph, and tkgat
 }
 
 test "the isolation fixtures without tkgate feed tkings from outside the tile graph, and only tkings" {
-    const fixtures = [_]Topology{ minimalProcess(), minimalWithNormProcess(), minimalWithDeduProcess(), minimalWithPolyProcess() };
+    const fixtures = [_]Topology{ minimalProcess(), minimalWithNormProcess(), minimalWithDeduProcess(), minimalWithPolyProcess(), minimalWithCaseProcess(), minimalWithReplProcess(), minimalWithDiagProcess() };
     for (fixtures) |topo| {
         var external: usize = 0;
         for (topo.channels) |ch| {
