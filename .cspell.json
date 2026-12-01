@@ -1051,6 +1051,8 @@
     "oneline",
     "passthroughs",
     "tkport",
+    "wkinvest",
+    "wkmetric",
     "pathed",
     "pgid",
     "pidfd",
