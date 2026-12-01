@@ -449,6 +449,15 @@ pub fn strategy(
     });
     run_count += 1;
 
+    // c_abi/tkpass.zig — identity and the shared scratch contract of the
+    // tktool and tkadpt placeholder stem shim.
+    run_sequence[run_count] = tb.registerRunTest(.{
+        .name = "test-tkpass-identity",
+        .source_file = "src/tickoni/c_abi/tkpass.zig",
+        .linkage = .{ .needs_firedancer = true, .needs_topo_run = true },
+    });
+    run_count += 1;
+
     // c_abi/tkrepl.zig — identity, scratch contract, hook refusal and wire sizes
     // of the replay stem shim.
     run_sequence[run_count] = tb.registerRunTest(.{
