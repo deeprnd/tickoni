@@ -603,6 +603,13 @@ tk_audit_compute_record_hash( AuditEvent * event ) {
         fd_siphash13_append( sip, (uchar *)&p->total_allocated_cents, sizeof(p->total_allocated_cents) );
         break;
     }
+    case RECORD_AGENT_TIER_CHANGE: {
+        /* Matches hash.zig case 15 (wire.AgentTierChangePayload field order). */
+        WireAgentTierChangePayload const * p = &event->agent_tier_change;
+        fd_siphash13_append( sip, (uchar *)&p->previous_tier, sizeof(p->previous_tier) );
+        fd_siphash13_append( sip, (uchar *)&p->tier,          sizeof(p->tier) );
+        break;
+    }
     default: {
         tk_audit_hash_policy_decision( sip, &event->policy_decision );
         break;
@@ -749,7 +756,8 @@ tk_audit_build_agent( tk_audit_ctx_t * ctx, AuditEvent * event, void const * fra
     TkAgentAuditMsg a;
     memcpy( &a, frag, sizeof(a) );
     if( a.version!=TK_AGENT_WIRE_VERSION ) return 0;
-    if( a.record_type!=RECORD_PROPOSAL && a.record_type!=RECORD_DENIAL ) return 0;
+    if( a.record_type!=RECORD_PROPOSAL && a.record_type!=RECORD_DENIAL &&
+        a.record_type!=RECORD_AGENT_TIER_CHANGE ) return 0;
     if( a.agent_seq==0UL ) return 0;
 
     memcpy( event->header.trace_id, a.trace_id, sizeof(event->header.trace_id) );
@@ -761,8 +769,9 @@ tk_audit_build_agent( tk_audit_ctx_t * ctx, AuditEvent * event, void const * fra
             sizeof(event->header.policy_version) );
     event->header.capability_envelope_id = a.capability_envelope_hash;
     event->record_type = a.record_type;
-    if( a.record_type==RECORD_PROPOSAL ) event->proposal = a.payload.proposal;
-    else                                 event->denial   = a.payload.denial;
+    if( a.record_type==RECORD_PROPOSAL )               event->proposal          = a.payload.proposal;
+    else if( a.record_type==RECORD_AGENT_TIER_CHANGE ) event->agent_tier_change = a.payload.agent_tier_change;
+    else                                               event->denial            = a.payload.denial;
     ctx->stage_seq       = a.agent_seq;
     ctx->stage_has_model = a.has_model_record ? 1 : 0;
     return 1;
@@ -790,6 +799,21 @@ tk_audit_build_policy_update( AuditEvent * event, TkEventPolicyUpdate const * u 
                        op==TK_POLICY_OP_UPDATE ? "policy_update.update" :
                        op==TK_POLICY_OP_DELETE ? "policy_update.delete" : "policy_update";
     memcpy( event->policy_decision.classification_code, cls, strlen( cls ) );
+}
+
+/* An agent tier update records the capability it asked for
+   (classification_code) and, when tkpoly denied it, the dimension that failed:
+   the actor's role, the only one tkpoly checks.  The tier is not in the
+   record; the source event hash identifies the request that carries it, and
+   tkagnt's agent_tier_change record (or its denial) says what it did. */
+static void
+tk_audit_build_agent_tier_update( AuditEvent * event, uint8_t decision ) {
+    static char const cls[] = TK_CAPABILITY_AGENT_TIER_UPDATE;
+    memcpy( event->policy_decision.classification_code, cls, sizeof(cls)-1UL );
+    if( decision==(uint8_t)POLICY_DENY ) {
+        static char const dim[] = "actor_role";
+        memcpy( event->policy_decision.failed_scope_dim, dim, sizeof(dim)-1UL );
+    }
 }
 
 /* The failed_scope_dim name of a TK_ORDER_SCOPE_* code; NULL for none. */
@@ -841,10 +865,11 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
     if( decision>POLICY_REQUIRE_MORE_EVIDENCE ) return 0;
     if( msg->source==0U || msg->source>=TK_EVENT_SOURCE_CNT ) return 0;
     if( msg->kind!=TK_EVENT_KIND_ORDER_INTENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
-        msg->kind!=TK_EVENT_KIND_POLICY_UPDATE ) return 0;
+        msg->kind!=TK_EVENT_KIND_POLICY_UPDATE && msg->kind!=TK_EVENT_KIND_AGENT_TIER_UPDATE ) return 0;
     if( (msg->flags & TK_EVENT_FLAG_DISPATCHED) &&
         (decision!=(uint8_t)POLICY_ALLOW ||
-         (msg->kind!=TK_EVENT_KIND_ORDER_INTENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+         (msg->kind!=TK_EVENT_KIND_ORDER_INTENT && msg->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+          msg->kind!=TK_EVENT_KIND_AGENT_TIER_UPDATE) ||
          memcmp( msg->decided_by, TILE_ID_TKPOLY, sizeof(msg->decided_by) )) ) return 0;
     ctx->stage_source = msg->source;
     ctx->stage_ordinal = msg->global_ordinal;
@@ -882,6 +907,8 @@ tk_audit_build_event( tk_audit_ctx_t * ctx, AuditEvent * event, TkEvent const * 
 
     if( msg->kind==TK_EVENT_KIND_POLICY_UPDATE )
         tk_audit_build_policy_update( event, &msg->body.policy_update );
+    if( msg->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE )
+        tk_audit_build_agent_tier_update( event, decision );
     return 1;
 }
 

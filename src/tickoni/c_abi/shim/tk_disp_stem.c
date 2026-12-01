@@ -10,8 +10,14 @@
  *   order intent event    the fixed template from the run configuration
  *                         (tkdisp_set_template), resolved decision O2: how an
  *                         order should become an agent request is not yet
- *                         defined, so the tier, scope and prompt reference come
- *                         from the template, never from the event.
+ *                         defined, so the scope and prompt reference come from
+ *                         the template, never from the event.  tkagnt picks
+ *                         the tier (plan v2.NN-investment-full-workflow-stubs,
+ *                         Task 15), so the template's is not used.
+ *   agent tier update     a TK_AGENT_REQ_TIER_UPDATE request naming the new
+ *                         tier in requested_tier: no scope, no prompt.  tkagnt
+ *                         applies it in request order and answers it with one
+ *                         terminal result, like any other request.
  *
  * Either way tkdisp stamps the request's run id (the event's source offset plus
  * one, so a terminal result correlates back to the event) and its trace id
@@ -278,7 +284,8 @@ tkdisp_during_frag( tkdisp_ctx_t * ctx,
         if( ev->kind==TK_EVENT_KIND_RUN_END ) {
             if( !tk_event_run_end_ok( ev ) ) return;
         } else if( ev->version!=TK_EVENT_WIRE_VERSION ||
-                   (ev->kind!=TK_EVENT_KIND_ORDER_INTENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST) ||
+                   (ev->kind!=TK_EVENT_KIND_ORDER_INTENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+                    ev->kind!=TK_EVENT_KIND_AGENT_TIER_UPDATE) ||
                    ev->decision!=(uint8_t)POLICY_ALLOW ||
                    !(ev->flags & TK_EVENT_FLAG_DISPATCHED) ||
                    memcmp( ev->decided_by, TILE_ID_TKPOLY, sizeof(ev->decided_by) ) ||
@@ -311,13 +318,20 @@ tkdisp_after_frag( tkdisp_ctx_t *      ctx,
 
     if( !ctx->stage_is_result ) {
         /* before_frag guaranteed room.  The request is the event's own for an
-           agent request, else the template; tkdisp stamps only its run, trace
-           and case ids. */
+           agent request, a tier update for an agent tier update, else the
+           template; tkdisp stamps only its run, trace and case ids. */
         TkEvent const * ev = &ctx->stage_event;
         if( ev->kind==TK_EVENT_KIND_RUN_END ) { ctx->end_seen = 1; return; }
         ulong tail = (ctx->queue_head + ctx->queue_cnt) % TKDISP_QUEUE_CAPACITY;
         TkAgentRequestMsg * req = &ctx->queue[tail];
-        *req = ev->kind==TK_EVENT_KIND_AGENT_REQUEST ? ev->body.agent_request : tkdisp_template;
+        if( ev->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE ) {
+            memset( req, 0, sizeof(*req) );
+            req->version        = TK_AGENT_WIRE_VERSION;
+            req->request_type   = TK_AGENT_REQ_TIER_UPDATE;
+            req->requested_tier = ev->body.agent_tier_update.tier;
+        } else {
+            *req = ev->kind==TK_EVENT_KIND_AGENT_REQUEST ? ev->body.agent_request : tkdisp_template;
+        }
         req->scope.run_id   = tk_event_agent_run_id( ev );   /* tkpoly hashed this run into the envelope */
         memcpy( req->scope.trace_id, ev->trace_id, sizeof(req->scope.trace_id) );
         req->scope.case_id  = ev->case_id;

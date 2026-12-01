@@ -1,8 +1,19 @@
 /* tk_agent_stem.c — fd_stem agent-worker tile for tkagnt.
  *
  * tkagnt accepts agent requests, dispatches each to the tkmodl instance that
- * serves the tier it names, correlates the model's result, and delivers one
- * terminal result per accepted request.  It is proposal-first: it reaches no
+ * serves its current tier, correlates the model's result, and delivers one
+ * terminal result per accepted request.
+ *
+ * The agent picks the tier, not the request (plan v2.NN-investment-full-
+ * workflow-stubs, Task 15).  Every chat request goes to the current tier,
+ * whatever tier it names; an embedding request goes to the embedding tier.
+ * The current tier starts as the one the run configuration installs
+ * (tkagnt_set_tier) and changes only on a tier update request: tkdisp sends
+ * one for each agent tier update event tkpoly allowed.  tkagnt applies it at
+ * admission, so every request admitted after it uses the new tier, and
+ * answers it like any request: an agent_tier_change audit record and an ok
+ * terminal result, or, for a tier no tkmodl instance serves, a denial and the
+ * tier unchanged.  It makes no model call.  It is proposal-first: it reaches no
  * provider, adapter or executor, and decides nothing about routing or about
  * what a result means -- those are Zig-owned (src/tickoni/tiles/agent/
  * decision.zig) and arrive through the two hooks in tk_agent_hooks.h, the one
@@ -114,7 +125,7 @@ typedef struct {
     uint8_t   confidence;
     uint8_t   recommended_tier;
     uint8_t   source_tier;
-    uint8_t   _pad;
+    uint8_t   previous_tier;      /* tier update: the current tier before it */
     uint32_t  response_len;
     uint32_t  total_tokens;
     uint64_t  agent_seq;
@@ -160,6 +171,11 @@ typedef struct {
     tk_mp_tx_t tx[TK_AGENT_TIER_COUNT];
     int        tx_active[TK_AGENT_TIER_COUNT];
     int        inst_busy[TK_AGENT_TIER_COUNT];
+
+    /* The tier every chat request is served at: the configured starting tier
+       until an applied tier update replaces it.  Always a configured chat
+       tier. */
+    uint8_t   tier;
 
     /* Topology binding, resolved at init from verified link endpoints. */
     uint16_t  configured_mask;
@@ -296,6 +312,8 @@ static TkAgentHooks  tkagnt_hooks_param;
 static int           tkagnt_hooks_set;
 static int           tkagnt_route_set[TK_AGENT_TIER_COUNT];
 static uint8_t       tkagnt_route_kind[TK_AGENT_TIER_COUNT];
+static uint8_t       tkagnt_tier_param;
+static int           tkagnt_tier_set;
 
 /* Registers the Zig-owned decision hooks.  Returns 0 on success, nonzero if
    either hook is missing. */
@@ -318,6 +336,17 @@ tkagnt_set_route( uint8_t tier, uint8_t kind_id ) {
         if( tkagnt_route_set[t] && tkagnt_route_kind[t]==kind_id ) return 3;
     tkagnt_route_set[tier]  = 1;
     tkagnt_route_kind[tier] = kind_id;
+    return 0;
+}
+
+/* Installs the tier the tile serves chat requests at when it starts.  Returns
+   0, or 1 (and installs nothing) for a tier that is not a chat tier.  The tile
+   refuses to start without one, or with one no tkmodl instance serves. */
+int
+tkagnt_set_tier( uint8_t tier ) {
+    if( !tk_agent_tier_is_chat( tier ) ) return 1;
+    tkagnt_tier_param = tier;
+    tkagnt_tier_set   = 1;
     return 0;
 }
 
@@ -399,9 +428,12 @@ tkagnt_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
        routing itself, which this file must never do. */
     if( FD_UNLIKELY( !tkagnt_hooks_set ) )
         FD_LOG_ERR(( "tkagnt: Zig decision hooks were not registered" ));
+    if( FD_UNLIKELY( !tkagnt_tier_set ) )
+        FD_LOG_ERR(( "tkagnt: no starting tier was installed" ));
 
     memset( ctx, 0, sizeof(*ctx) );
     ctx->hooks       = tkagnt_hooks_param;
+    ctx->tier        = tkagnt_tier_param;
     ctx->event_count = tile->tickoni.event_count;
     ctx->environment = tile->tickoni.environment;
     if( FD_UNLIKELY( !tk_environment_known( ctx->environment ) ) )
@@ -570,6 +602,8 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     ulong model_outs, tool_outs;
     tkagnt_bind_outputs( ctx, topo, tile, pipeline_out_cnt, &model_outs, &tool_outs );
     ulong tiers = tkagnt_check_tiers( ctx, tile, pipeline_out_cnt, model_outs, tool_outs );
+    if( FD_UNLIKELY( !tkagnt_tier_configured( ctx, ctx->tier ) ) )
+        FD_LOG_ERR(( "tkagnt: no tkmodl instance serves the starting tier %u", (uint)ctx->tier ));
 
     /* Read-only join of the committed-order watermark tkaudt publishes. */
     ulong wm_obj = tk_topo_audit_watermark_obj( topo );
@@ -579,8 +613,8 @@ tkagnt_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     if( FD_UNLIKELY( !ctx->watermark ) )
         FD_LOG_ERR(( "tkagnt: cannot join the audit watermark" ));
 
-    FD_LOG_NOTICE(( "tkagnt: unprivileged init tiers=%lu mask=0x%x req_in=%lu audit_out=%lu term_out=%lu",
-                    tiers, (uint)ctx->configured_mask, ctx->req_in, ctx->audit_out, ctx->term_out ));
+    FD_LOG_NOTICE(( "tkagnt: unprivileged init tiers=%lu mask=0x%x tier=%u req_in=%lu audit_out=%lu term_out=%lu",
+                    tiers, (uint)ctx->configured_mask, (uint)ctx->tier, ctx->req_in, ctx->audit_out, ctx->term_out ));
 }
 
 /* Lossless backpressure for new agent requests.  A request is left queued
@@ -700,9 +734,38 @@ tkagnt_stage_model_request( tkagnt_ctx_t * ctx, tkagnt_run_t * r, TkAgentRequest
     r->state       = RUN_ADMITTED;
 }
 
+/* A tier update request: make its tier current if one of this tile's tkmodl
+   instances serves it, else refuse it and keep the current tier.  Either way
+   the run resolves here, with no model record. */
+static void tkagnt_copy_text( uint8_t * dst, ulong dst_sz, char const * src );
+
+static void
+tkagnt_apply_tier_update( tkagnt_ctx_t * ctx, tkagnt_run_t * r, TkAgentRequestMsg const * req ) {
+    uint8_t const tier = req->requested_tier;
+    r->request_type  = TK_AGENT_REQ_TIER_UPDATE;
+    r->previous_tier = ctx->tier;
+    if( req->version!=TK_AGENT_WIRE_VERSION || !tk_agent_tier_is_chat( tier ) ) {
+        tkagnt_copy_text( r->failed_scope_dim, sizeof(r->failed_scope_dim), "tier" );
+        tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_INVALID_REQUEST, 0 );
+        return;
+    }
+    r->tier = tier;
+    if( !tkagnt_tier_configured( ctx, tier ) ) {
+        tkagnt_copy_text( r->failed_scope_dim, sizeof(r->failed_scope_dim), "tier" );
+        tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_ABSENT_TIER, 0 );
+        return;
+    }
+    ctx->tier      = tier;
+    r->source_tier = tier;
+    FD_LOG_NOTICE(( "tkagnt: tier %u -> %u (run %lu)", (uint)r->previous_tier, (uint)tier, (ulong)r->run_id ));
+    tkagnt_resolve( ctx, r, TK_AGENT_OUT_OK, 0 );
+}
+
 /* A whole agent request is staged.  Accept it as the next run: assign its
-   admission ordinal, resolve its prompt, ask the Zig router where it goes, and
-   either stage its model request in a slot or resolve it as denied. */
+   admission ordinal.  A tier update is applied here.  Any other request has its
+   prompt resolved and asks the Zig router where it goes (the current tier, not
+   the tier it names), then either stages its model request in a slot or
+   resolves as denied. */
 static void
 tkagnt_admit( tkagnt_ctx_t * ctx ) {
     TkAgentRequestMsg const * req = &ctx->stage_req;
@@ -731,6 +794,8 @@ tkagnt_admit( tkagnt_ctx_t * ctx ) {
        own audited terminal result. */
     if( ctx->draining )                    { tkagnt_resolve( ctx, r, TK_AGENT_OUT_SHUTDOWN, 0 ); return; }
 
+    if( req->request_type==TK_AGENT_REQ_TIER_UPDATE ) { tkagnt_apply_tier_update( ctx, r, req ); return; }
+
     if( !well_formed ) {
         tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_INVALID_REQUEST, 0 );
         return;
@@ -750,8 +815,11 @@ tkagnt_admit( tkagnt_ctx_t * ctx ) {
         return;
     }
 
-    /* Where does it go?  The router is Zig's; this file only checks the answer. */
-    TkAgentRouteDirective d = tkagnt_route( ctx, req->request_type, req->requested_tier );
+    /* Where does it go?  The router is Zig's; this file only checks the answer.
+       A chat request asks for the current tier, never the one it names; an
+       embedding request names none. */
+    uint8_t const tier = req->request_type==TK_AGENT_REQ_CHAT ? ctx->tier : (uint8_t)TK_AGENT_TIER_NONE;
+    TkAgentRouteDirective d = tkagnt_route( ctx, req->request_type, tier );
     if( d.verdict==TK_AGENT_ROUTE_DENY_ABSENT_TIER ) {
         r->tier = d.tier;
         tkagnt_resolve( ctx, r, TK_AGENT_OUT_DENY_ABSENT_TIER, 0 );
@@ -957,7 +1025,8 @@ tkagnt_copy_text( uint8_t * dst, ulong dst_sz, char const * src ) {
 }
 
 /* The audit record for a resolved run: a proposal for a completed one, a
-   denial for any other outcome.  Hashes and attribution only. */
+   tier change for an applied tier update, a denial for any other outcome.
+   Hashes and attribution only. */
 static void
 tkagnt_build_audit( tkagnt_run_t const * r, TkAgentAuditMsg * a ) {
     memset( a, 0, sizeof(*a) );
@@ -969,7 +1038,19 @@ tkagnt_build_audit( tkagnt_run_t const * r, TkAgentAuditMsg * a ) {
     a->case_id                  = r->case_id;
     memcpy( a->trace_id, r->trace_id, sizeof(a->trace_id) );
     memcpy( a->policy_version, r->policy_version, sizeof(a->policy_version) );
-    if( r->outcome==TK_AGENT_OUT_OK ) {
+    if( r->request_type==TK_AGENT_REQ_TIER_UPDATE ) {
+        if( r->outcome==TK_AGENT_OUT_OK ) {
+            a->record_type = RECORD_AGENT_TIER_CHANGE;
+            a->payload.agent_tier_change.previous_tier = r->previous_tier;
+            a->payload.agent_tier_change.tier          = r->tier;
+        } else {
+            a->record_type = RECORD_DENIAL;
+            tkagnt_copy_text( a->payload.denial.action_class, sizeof(a->payload.denial.action_class),
+                              TK_CAPABILITY_AGENT_TIER_UPDATE );
+            a->payload.denial.reason_code = r->outcome;
+            memcpy( a->payload.denial.failed_scope_dim, r->failed_scope_dim, sizeof(a->payload.denial.failed_scope_dim) );
+        }
+    } else if( r->outcome==TK_AGENT_OUT_OK ) {
         a->record_type = RECORD_PROPOSAL;
         tkagnt_copy_text( a->payload.proposal.proposal_type, sizeof(a->payload.proposal.proposal_type), "agent_result" );
         a->payload.proposal.proposal_hash  = r->response_hash;
@@ -1258,4 +1339,5 @@ ulong tkagnt_denied( void * s )            { return TKAGNT_CTX(s)->denied; }
 ulong tkagnt_tokens( void * s )            { return TKAGNT_CTX(s)->tokens; }
 ulong tkagnt_embeddings( void * s )        { return TKAGNT_CTX(s)->embeddings; }
 ulong tkagnt_mismatched( void * s )        { return TKAGNT_CTX(s)->mismatched; }
+ulong tkagnt_current_tier( void * s )      { return TKAGNT_CTX(s)->tier; }
 ulong tkagnt_transport_dropped( void * s ) { return TKAGNT_CTX(s)->transport_dropped; }
