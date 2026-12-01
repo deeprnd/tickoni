@@ -1,5 +1,5 @@
-/// The currencies Tickoni carries: one enum for the spine wire, the payment
-/// pipeline, the portfolio schema and the consumer-money cards.
+/// The currencies Tickoni carries: one enum for the spine wire, the synthetic
+/// order stream, the portfolio schema and the consumer-money cards.
 ///
 /// The list lives in C (c_abi/shim/tk_currency.h, TK_CURRENCY_LIST): it sets
 /// the one-byte wire codes the spine tiles validate and index by. This enum
@@ -32,7 +32,7 @@ pub const Currency = enum(u8) {
         return @backingInt(self) - 1;
     }
 
-    /// The one-byte wire code (TkEventPayment.currency, TkEventPolicyUpdate.currency).
+    /// The one-byte wire code (TkEventOrderIntent.currency, TkEventPolicyUpdate.currency).
     pub fn wire(self: Currency) u8 {
         return @backingInt(self);
     }
