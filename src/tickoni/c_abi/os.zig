@@ -20,6 +20,7 @@ extern fn tk_ignore_sigpipe() void;
 extern fn tk_setenv(name: [*]const u8, value: [*]const u8, overwrite: c_int) c_int;
 extern fn tk_getenv(name: [*]const u8) [*:0]const u8;
 extern fn tk_getenv_len(name: [*]const u8) c_long;
+extern fn tk_environ_each(visit: *const fn ([*:0]const u8, ?*anyopaque) callconv(.c) c_int, ctx: ?*anyopaque) c_int;
 extern fn tk_get_affinity(pid: c_int, mask: [*]u8) c_int;
 
 pub const ProcessReapKind = enum(u32) {
@@ -71,6 +72,7 @@ pub const ProcessControlResult = extern struct {
 
 extern fn tk_process_reap_nohang(process_token: usize, out: *ProcessReapResult) void;
 extern fn tk_process_force_terminate(process_token: usize, out: *ProcessTerminateResult) void;
+extern fn tk_process_abort_reap(out: *ProcessReapResult) void;
 extern fn tk_process_suspend(process_token: usize, out: *ProcessControlResult) void;
 extern fn tk_process_resume(process_token: usize, out: *ProcessControlResult) void;
 extern fn tk_process_release(process_token: usize, thread_token: usize) void;
@@ -174,6 +176,31 @@ pub fn getenvLen(name: [*]const u8) c_long {
     return tk_getenv_len(name);
 }
 
+/// Copies every variable of this process's environment whose name starts
+/// with `prefix` into `map`.
+pub fn putEnvWithPrefix(map: *std.process.Environ.Map, prefix: []const u8) error{OutOfMemory}!void {
+    const Ctx = struct {
+        map: *std.process.Environ.Map,
+        prefix: []const u8,
+        failed: bool = false,
+
+        fn visit(entry: [*:0]const u8, raw: ?*anyopaque) callconv(.c) c_int {
+            const ctx: *@This() = @ptrCast(@alignCast(raw.?));
+            const s = std.mem.span(entry);
+            const eq = std.mem.indexOfScalar(u8, s, '=') orelse return 0;
+            if (!std.mem.startsWith(u8, s[0..eq], ctx.prefix)) return 0;
+            ctx.map.put(s[0..eq], s[eq + 1 ..]) catch {
+                ctx.failed = true;
+                return 1;
+            };
+            return 0;
+        }
+    };
+    var ctx: Ctx = .{ .map = map, .prefix = prefix };
+    _ = tk_environ_each(Ctx.visit, &ctx);
+    if (ctx.failed) return error.OutOfMemory;
+}
+
 /// The CPUs process `pid` (0: this process) may run on, as a bit mask the
 /// size of util.cpu.CpuSet. Each OS answers for the same host shape (see
 /// tk_get_affinity in shim/os.c).
@@ -191,6 +218,14 @@ pub fn processReapNoHang(process_token: usize) ProcessReapResult {
 pub fn processForceTerminate(process_token: usize) ProcessTerminateResult {
     var result: ProcessTerminateResult = undefined;
     tk_process_force_terminate(process_token, &result);
+    return result;
+}
+
+/// What processReapNoHang reports for a child that called the C runtime's
+/// abort() (see tk_process_abort_reap in shim/os.c).
+pub fn processAbortReap() ProcessReapResult {
+    var result: ProcessReapResult = undefined;
+    tk_process_abort_reap(&result);
     return result;
 }
 
@@ -292,6 +327,16 @@ test "getEnv/setEnv round-trip" {
     try std.testing.expectEqualStrings(value, got_str);
     // Clean up to not pollute process environment
     _ = setEnv(name, "", 1);
+}
+
+test "putEnvWithPrefix copies only the variables whose name has the prefix" {
+    _ = setEnv("TK_TEST_ENVIRON_EACH_A", "alpha", 1);
+    defer _ = setEnv("TK_TEST_ENVIRON_EACH_A", "", 1);
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    try putEnvWithPrefix(&map, "TK_TEST_ENVIRON_EACH_");
+    try std.testing.expectEqual(@as(usize, 1), map.count());
+    try std.testing.expectEqualStrings("alpha", map.get("TK_TEST_ENVIRON_EACH_A").?);
 }
 
 test "getenvLen returns -1 for missing var" {

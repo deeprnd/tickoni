@@ -21,6 +21,7 @@
  *   tk_fflush               — flush stderr
  *   tk_setenv               — set an environment variable
  *   tk_getenv               — get an environment variable (thread-local buffer)
+ *   tk_environ_each         — visit every NAME=VALUE entry of the environment
  */
 
 #if FD_HAS_LINUX
@@ -264,6 +265,17 @@ long tk_getenv_len( const char * name ) {
   return (long)strlen( val );
 }
 
+/* macOS <unistd.h> does not declare environ; executables may reference it. */
+extern char ** environ;
+
+int tk_environ_each( tk_environ_visit_fn visit, void * ctx ) {
+  for( char ** e = environ; *e; e++ ) {
+    int rc = visit( *e, ctx );
+    if( rc ) return rc;
+  }
+  return 0;
+}
+
 /* The CPUs process `pid` (0: this process) may run on, as a
    TK_CPU_SET_BYTES-byte bit mask.  Every OS answers the same question for
    the same host shape: Linux from the process's affinity mask (which a
@@ -345,6 +357,13 @@ tk_process_force_terminate( ulong                           process_token,
   out->accepted     = 1U;
   out->action_kind  = TK_PROCESS_TERMINATION_SIGNAL;
   out->action_value = (uint)SIGKILL;
+}
+
+void
+tk_process_abort_reap( tk_process_reap_result_t * out ) {
+  memset( out, 0, sizeof(*out) );
+  out->kind   = TK_PROCESS_REAP_SIGNALED;
+  out->signal = (uint)SIGABRT;
 }
 
 void
@@ -553,6 +572,22 @@ long tk_getenv_len( const char * name ) {
   return -1;
 }
 
+int tk_environ_each( tk_environ_visit_fn visit, void * ctx ) {
+  /* The CRT's narrow environ table is not exported as a linkable symbol on
+   * MinGW; read the process block instead.  Entries are NUL-separated and the
+   * block ends with an empty entry. */
+  char * block = GetEnvironmentStringsA();
+  if( !block ) return 0;
+  int rc = 0;
+  for( char * e = block; *e; e += strlen( e ) + 1 ) {
+    if( *e=='=' ) continue; /* hidden per-drive cwd entries */
+    rc = visit( e, ctx );
+    if( rc ) break;
+  }
+  FreeEnvironmentStringsA( block );
+  return rc;
+}
+
 int tk_get_affinity(int pid, unsigned char *mask) {
   /* Windows exposes the process affinity mask as a native ULONG_PTR rather
    * than a POSIX cpu_set_t.  Tickoni's CpuSet is TK_CPU_SET_BYTES bytes;
@@ -625,6 +660,18 @@ tk_process_force_terminate( ulong                           process_token,
   out->accepted     = 1U;
   out->action_kind  = TK_PROCESS_TERMINATION_EXIT_CODE;
   out->action_value = (uint)force_exit_code;
+}
+
+/* The executables link the UCRT, whose abort() with the default SIGABRT
+   action fast-fails (__fastfail(FAST_FAIL_FATAL_APP_EXIT)), ending the
+   process with STATUS_STACK_BUFFER_OVERRUN; only the legacy msvcrt exits 3. */
+
+void
+tk_process_abort_reap( tk_process_reap_result_t * out ) {
+  static DWORD const status_stack_buffer_overrun = 0xC0000409U;
+  memset( out, 0, sizeof(*out) );
+  out->kind      = TK_PROCESS_REAP_EXITED;
+  out->exit_code = (uint)status_stack_buffer_overrun;
 }
 
 /* NtSuspendProcess / NtResumeProcess are exported by ntdll but have no

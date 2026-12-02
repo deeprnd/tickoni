@@ -640,16 +640,7 @@ pub const Supervisor = struct {
         // Test builds only: ZIG_* vars from the parent, so Zig's debug
         // allocator, sanitizer config and leak detection apply to tile
         // children (SEC-20). Production children get none.
-        if (rt.test_build.enabled) {
-            var j: usize = 0;
-            while (std.c.environ[j]) |entry| : (j += 1) {
-                const s = std.mem.span(entry);
-                const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-                if (std.mem.startsWith(u8, s[0..eq], "ZIG_")) {
-                    try env.put(s[0..eq], s[eq + 1 ..]);
-                }
-            }
-        }
+        if (rt.test_build.enabled) try util.os_api.putEnvWithPrefix(&env, "ZIG_");
         // Winsock provider DLL initialization on Windows requires the
         // Windows runtime root variables.
         if (builtin.os.tag == .windows) {

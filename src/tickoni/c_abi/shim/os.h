@@ -61,6 +61,13 @@ void
 tk_process_force_terminate( ulong                           process_token,
                             tk_process_terminate_result_t * out );
 
+/* What tk_process_reap_nohang reports for a child that called the C
+   runtime's abort() with the default SIGABRT action (POSIX: killed by
+   SIGABRT; Windows UCRT: fast-fail exit status). */
+
+void
+tk_process_abort_reap( tk_process_reap_result_t * out );
+
 /* Freezes / thaws every thread of the child (POSIX SIGSTOP / SIGCONT,
    Windows NtSuspendProcess / NtResumeProcess).  Not an exit: the child
    stays alive and reapable. */
@@ -79,6 +86,17 @@ tk_process_release( ulong process_token,
 
 long
 tk_getenv_len( const char * name );
+
+/* Calls visit once per variable in this process's environment, passing the
+   "NAME=VALUE" entry (valid only during the call).  A nonzero return from
+   visit stops the walk and is returned; otherwise returns 0.  Windows'
+   hidden per-drive "=C:=..." entries are skipped. */
+
+typedef int (* tk_environ_visit_fn)( char const * entry, void * ctx );
+
+int
+tk_environ_each( tk_environ_visit_fn visit,
+                 void *              ctx );
 
 #if TK_PROCESS_TEST
 void

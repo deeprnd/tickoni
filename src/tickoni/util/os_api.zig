@@ -55,6 +55,10 @@ pub fn getenvLen(name: []const u8) c_long {
     return c.getenvLen(name.ptr);
 }
 
+pub fn putEnvWithPrefix(map: *std.process.Environ.Map, prefix: []const u8) error{OutOfMemory}!void {
+    return c.putEnvWithPrefix(map, prefix);
+}
+
 pub fn getAffinity(pid: c_int, cpu_set: []u8) !void {
     try c.getAffinity(pid, cpu_set);
 }
@@ -73,6 +77,10 @@ pub fn processReapNoHang(process_token: usize) ProcessReapResult {
 
 pub fn processForceTerminate(process_token: usize) ProcessTerminateResult {
     return c.processForceTerminate(process_token);
+}
+
+pub fn processAbortReap() ProcessReapResult {
+    return c.processAbortReap();
 }
 
 pub fn processSuspend(process_token: usize) ProcessControlResult {

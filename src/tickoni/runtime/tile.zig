@@ -99,20 +99,6 @@ pub const ProcessObservation = union(enum) {
     stopped: u32,
 };
 
-/// What the supervisor observes for a tile process that called the C
-/// runtime's abort(): death by SIGABRT where the OS has signals, and on
-/// Windows, where abort() ends the process with exit status 3, that status.
-pub const abort_observation: ProcessObservation = if (@import("builtin").os.tag == .windows)
-    .{ .exited = 3 }
-else
-    .{ .signaled = @backingInt(std.posix.SIG.ABRT) };
-
-/// The crash reason the supervisor records for `abort_observation`.
-pub const abort_crash_reason: CrashReason = switch (abort_observation) {
-    .signaled => .signal,
-    else => .exit_code,
-};
-
 pub const ProcessTerminationAction = union(enum) {
     signal: u32,
     exit_code: u32,

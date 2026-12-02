@@ -67,9 +67,14 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
     const victim_handle = sup.monitor()[victim_idx];
     try std.testing.expectEqual(rt.tile.TileState.crashed, victim_handle.state);
     // The guard aborts the process; how an abort looks is the OS's
-    // (rt.tile.abort_observation).
-    try std.testing.expectEqual(rt.tile.abort_crash_reason, victim_handle.crashed_because);
-    try std.testing.expectEqual(rt.tile.abort_observation, victim_handle.observation.?);
+    // (util.process_api.abortObservation).
+    const expected_observation: rt.tile.ProcessObservation, const expected_reason: rt.tile.CrashReason = switch (util.process_api.abortObservation()) {
+        .exited => |code| .{ .{ .exited = code }, .exit_code },
+        .signaled => |signal| .{ .{ .signaled = signal }, .signal },
+        .stopped => unreachable,
+    };
+    try std.testing.expectEqual(expected_reason, victim_handle.crashed_because);
+    try std.testing.expectEqual(expected_observation, victim_handle.observation.?);
     for (sup.monitor(), 0..) |h, i| {
         if (i == victim_idx) continue;
         try std.testing.expect(h.state != .crashed);
@@ -78,13 +83,19 @@ fn expectGuardKillsTile(mode: SelfTest) !void {
 }
 
 test "alloc_guard: a post-init libc malloc aborts the tile" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     try expectGuardKillsTile(.libc_malloc);
 }
 
 test "alloc_guard: a post-init mmap aborts the tile" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     try expectGuardKillsTile(.mmap);
 }
 
 test "alloc_guard: a post-init Zig allocation aborts the tile" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     try expectGuardKillsTile(.zig_allocator);
 }
