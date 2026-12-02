@@ -529,3 +529,23 @@ test "tkdiag backlog — correct across the 64-bit sequence wrap" {
     // max-1, max, 0, 1, 2 lie between, after the one just processed (max-2).
     try std.testing.expectEqual(@as(u64, 5), audit_mod.tkdiag_backlog(3, max - 2));
 }
+
+test "tkdiag input pending — the line at the next sequence number holds it or a later one" {
+    // Published: the line holds exactly the next sequence number.
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(100, 100));
+    // Overrun: the producer has lapped the line, a later fragment waits.
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(100 + 64, 100));
+    // Drained: the line still holds the fragment one lap earlier.
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(100 - 64, 100));
+}
+
+test "tkdiag input pending — a fresh mcache holds nothing at sequence 0" {
+    // fd_mcache_new(seq0 = 0) stores seq - 1 in each line, so line 0 holds 2^64 - 1.
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(std.math.maxInt(u64), 0));
+}
+
+test "tkdiag input pending — correct across the 64-bit sequence wrap" {
+    const max = std.math.maxInt(u64);
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(1, max - 1));
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(max - 1, 1));
+}

@@ -23,8 +23,12 @@
       known intact, offers it to the aggregation.
    3. Reads tkrepl's CNC app slots 0 (replay_checked) and 1 (replay_match), the
       replay result tkrepl publishes, and shuts down once replay_checked is set,
-      as the plan's Step 4 describes.  With no tkrepl, or one that has not
-      finished, nothing happens: SHOULD_SHUTDOWN is that or CNC HALT.
+      as the plan's Step 4 describes, but only after draining its inputs: a
+      report that finds a fragment still waiting on any input (its mcache line
+      at the next expected sequence number is published, tkdiag_input_pending)
+      defers the shutdown to the next report, so the run's last fragments are
+      aggregated.  With no tkrepl, or one that has not finished, nothing
+      happens: SHOULD_SHUTDOWN is that or CNC HALT, which stops it at once.
 
    The aggregate and the replay result are published as the `tkdiag` metrics kind
    (metrics.xml: TilesReporting, CrashedTiles, SandboxFailures, ReplayChecked,
@@ -103,6 +107,12 @@ typedef struct {
     /* Per-input fragment bounds.  Each input has its own dcache, so its own
        chunk range, and its own workspace join. */
     stk_link_in_t     in[TKDIAG_MAX_INPUTS];
+
+    /* Per-input drain state: the input's mcache and the next sequence number
+       tkdiag expects on it (one past the last DURING_FRAG saw; fd_stem starts
+       every input at 0). */
+    fd_frag_meta_t const * in_mcache[TKDIAG_MAX_INPUTS];
+    ulong                  in_next  [TKDIAG_MAX_INPUTS];
 
     /* Observation of every tile (Firedancer's diag tile).  Indexed by
        Firedancer tile index. */
@@ -270,6 +280,8 @@ tkdiag_unprivileged_init( fd_topo_t const *      topo,
         if( FD_UNLIKELY( tile->in_link_reliable[i] ) )
             FD_LOG_ERR(( "%s: diagnostic input %lu must be an unreliable consumer", tile->name, i ));
         stk_link_in_init( &ctx->in[i], topo, tile, i, (ulong)sizeof(diag_fragment_t) );
+        ctx->in_mcache[i] = in_link->mcache;
+        ctx->in_next  [i] = 0UL;
 
         /* Bind the input to its producer's identity, from the topology. */
         fd_topo_tile_t const * producer = NULL;
@@ -330,6 +342,18 @@ tkdiag_publish_slots( tkdiag_ctx_t * ctx ) {
     stk_publish_counter( ctx->cnc, TK_CNC_TKDIAG_FRAGS_REJECTED,   ctx->agg.rejected );
 }
 
+/* Whether no fragment waits on any input (see tkdiag_input_pending). */
+static int
+tkdiag_inputs_drained( tkdiag_ctx_t const * ctx ) {
+    for( ulong i=0UL; i<ctx->agg.in_cnt; i++ ) {
+        fd_frag_meta_t const * mcache = ctx->in_mcache[i];
+        ulong                  next   = ctx->in_next[i];
+        fd_frag_meta_t const * line   = mcache + fd_mcache_line_idx( next, fd_mcache_depth( mcache ) );
+        if( tkdiag_input_pending( fd_frag_meta_seq_query( line ), next ) ) return 0;
+    }
+    return 1;
+}
+
 /* One observation of every tile, then the replay result. */
 static void
 tkdiag_report( tkdiag_ctx_t * ctx ) {
@@ -370,9 +394,9 @@ tkdiag_report( tkdiag_ctx_t * ctx ) {
         ulong match   = __atomic_load_n( &ctx->repl_app[ TK_CNC_TKREPL_REPLAY_MATCH   ], __ATOMIC_ACQUIRE );
         ctx->replay_match = match!=0UL;
         if( checked && !ctx->replay_checked )
-            FD_LOG_NOTICE(( "tkdiag: tkrepl finished its replay check (match=%d), shutting down", ctx->replay_match ));
+            FD_LOG_NOTICE(( "tkdiag: tkrepl finished its replay check (match=%d), shutting down once inputs drain", ctx->replay_match ));
         ctx->replay_checked = checked!=0UL;
-        if( ctx->replay_checked ) ctx->done = 1;
+        if( ctx->replay_checked && tkdiag_inputs_drained( ctx ) ) ctx->done = 1;
     }
 
     tkdiag_publish_slots( ctx );
@@ -405,12 +429,16 @@ tkdiag_during_frag( tkdiag_ctx_t * ctx,
                     ulong          chunk,
                     ulong          sz,
                     ulong          ctl ) {
-    (void)seq; (void)sig; (void)ctl;
+    (void)sig; (void)ctl;
 
     /* Clear first: fd_stem may skip AFTER_FRAG for this fragment (reading
        overrun), and a stale verdict would let the next AFTER_FRAG commit an
        abandoned copy. */
     ctx->stage_state = TKDIAG_STAGE_NONE;
+
+    /* Drain tracking: fd_stem reaches DURING_FRAG for every fragment it reads,
+       including one it then finds overrun (it resumes past it). */
+    if( FD_LIKELY( in_idx<ctx->agg.in_cnt ) ) ctx->in_next[in_idx] = seq + 1UL;
 
     /* Fail closed on a fragment that cannot be read: a wrong size, or a chunk
        outside this input's dcache.  The verdict is committed in AFTER_FRAG. */

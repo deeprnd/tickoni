@@ -242,6 +242,18 @@ tkdiag_backlog( uint64_t producer_seq,
     return ahead>0 ? (uint64_t)ahead : 0UL;
 }
 
+/* Whether a fragment waits on an input whose next expected sequence number is
+   `next_seq`, given `line_seq`, the sequence number stored in the mcache line
+   `next_seq` maps to.  That line holds `next_seq` once it is published, or a
+   later one if the producer has since overrun it; until then it holds an older
+   one (an mcache starts with line i holding seq0+i-1).  Unlike the producer's
+   published sequence, the line is never stale.  Wrap-safe. */
+static inline int
+tkdiag_input_pending( uint64_t line_seq,
+                      uint64_t next_seq ) {
+    return (int64_t)( line_seq - next_seq )>=0;
+}
+
 /* ─── Tile liveness observation ───
 
    tkdiag watches every tile of the topology the way Firedancer's diag tile does
