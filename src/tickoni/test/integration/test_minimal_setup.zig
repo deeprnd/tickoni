@@ -535,12 +535,11 @@ fn runAgentRequests(topo: rt.topology.Topology, names: []const rt.tile.TileId, e
         .agent_tier = .low,
     });
     errdefer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+    try expectOneChildPerTile(&sup);
     // The harness writes into the shared workspace, so it stops before the run.
     var harness: Harness = .{};
     try harness.start(std.testing.allocator, &sup, .{ .agent_requests = source }, event_count);
     errdefer harness.finish();
-
-    try expectOneChildPerTile(&sup);
 
     var poll: u32 = 0;
     var metrics = sup.snapshotProcessMetrics();
