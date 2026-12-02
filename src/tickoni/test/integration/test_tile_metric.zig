@@ -373,7 +373,11 @@ test "metric_tile_integration: topology with metric builds and starts" {
         .metric_port = port,
     }, .{});
 
-    const max_polls: u32 = 400;
+    // 10 s at 5 ms per poll. The event spine runs 10 busy-polling tile
+    // processes; on a host with fewer CPUs than that (a 4-vCPU Windows ARM
+    // VM) they are time-sliced and 1000 events take ~4 s, past a 2 s bound.
+    // The loop exits as soon as every event is audited.
+    const max_polls: u32 = 2000;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
         if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;

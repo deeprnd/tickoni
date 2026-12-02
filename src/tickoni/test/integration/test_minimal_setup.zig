@@ -473,6 +473,8 @@ test "minimal_setup_integration: harness → tkgate → spine → tkdisp → tka
 }
 
 test "minimal_setup_integration: agent topology + tkagnt → tktool → tkadpt → tkaudt" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     // tktool and tkadpt are idle placeholders (tk_pass_stem.c): tkagnt issues
     // no tool request yet, so they boot, consume nothing and stop with the run.
     const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkdisp, tile_ids.tkagnt, tile_ids.tkmodl, tile_ids.metric, tile_ids.tkgate, tile_ids.tkport, tile_ids.tktool, tile_ids.tkadpt };
@@ -631,6 +633,9 @@ const spine_events: u64 = order_count + policy_events;
 const case_records: u64 = 2;
 
 test "minimal_setup_integration: tkings → tknorm → tkdedu → tkcase → tkpoly → tkaudt + metric observer" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
     const topo = topologies.minimalWithCaseProcess();
     const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.metric, tile_ids.tkport };
     try std.testing.expectEqual(names.len, topo.tiles.len);
@@ -649,6 +654,9 @@ test "minimal_setup_integration: tkings → tknorm → tkdedu → tkcase → tkp
 }
 
 test "minimal_setup_integration: tkcase → tkrepl → tkaudt replay side-channel + metric observer" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
     const topo = topologies.minimalWithReplProcess();
     const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.metric, tile_ids.tkport, tile_ids.tkrepl };
     try std.testing.expectEqual(names.len, topo.tiles.len);
@@ -668,6 +676,9 @@ test "minimal_setup_integration: tkcase → tkrepl → tkaudt replay side-channe
 }
 
 test "minimal_setup_integration: tkings → tkaudt, both → tkdiag + metric observer" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
     const topo = topologies.minimalWithDiagProcess();
     const names = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tkaudt, tile_ids.metric, tile_ids.tkdiag };
     try std.testing.expectEqual(names.len, topo.tiles.len);
@@ -752,6 +763,11 @@ fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.Or
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = util.nextMetricPort(),
+        // Liveness is not under test here, and the default 100 ms stale bound
+        // marks a tile stale whenever a host with fewer CPUs than busy-polling
+        // tiles (a 4-vCPU Windows ARM VM) leaves it unscheduled that long. The
+        // completion bound below still catches a hung run.
+        .heartbeat_stale_after_ns = 60 * std.time.ns_per_s,
     }, opts);
     defer sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
 
@@ -765,6 +781,9 @@ fn runToCompletion(topo: rt.topology.Topology, event_count: u64, opts: ingest.Or
 }
 
 test "minimal_setup_integration: tkings → tkaudt runs to completion with no metric tile" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
     var tiles_buf: [rt.topology_spec.max_tiles]rt.tile.TileDescriptor = undefined;
     var channels_buf: [rt.topology_spec.max_channels]rt.link.Channel = undefined;
     const topo = withoutTile(topologies.minimalProcess(), tile_ids.metric, &tiles_buf, &channels_buf);
@@ -777,6 +796,9 @@ test "minimal_setup_integration: tkings → tkaudt runs to completion with no me
 }
 
 test "minimal_setup_integration: the event spine runs to completion with no metric tile" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+
     var tiles_buf: [rt.topology_spec.max_tiles]rt.tile.TileDescriptor = undefined;
     var channels_buf: [rt.topology_spec.max_channels]rt.link.Channel = undefined;
     const full = topologies.eventSpineProcess();
