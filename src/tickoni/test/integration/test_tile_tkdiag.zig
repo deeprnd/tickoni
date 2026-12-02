@@ -402,6 +402,8 @@ test "tkdiag_integration: a replay that did not match is still a finished replay
 // ---------------------------------------------------------------------------
 
 test "tkdiag_registry: every DiagRole.producer tile has a diagnostic link in topologies that carry tkdiag" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     const registry = supervisor_mod.tile_registry;
 
     const diag_topos = [_]rt.topology.Topology{

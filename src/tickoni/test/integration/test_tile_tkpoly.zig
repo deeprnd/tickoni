@@ -1066,6 +1066,8 @@ fn expectPolicyRecord(
 }
 
 test "tkpoly_policy: with no policy every order is denied" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1098,6 +1100,8 @@ test "tkpoly_policy: with no policy every order is denied" {
 }
 
 test "tkpoly_policy: create sets the limit the next orders are held to" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1135,6 +1139,8 @@ test "tkpoly_policy: create sets the limit the next orders are held to" {
 }
 
 test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-all" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1176,6 +1182,8 @@ test "tkpoly_policy: update changes the limit and delete returns tkpoly to deny-
 }
 
 test "tkpoly_policy: only the policy_admin role may change the policy" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1211,6 +1219,8 @@ test "tkpoly_policy: only the policy_admin role may change the policy" {
 }
 
 test "tkpoly_policy: create needs no policy, update and delete need one" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1247,6 +1257,8 @@ test "tkpoly_policy: create needs no policy, update and delete need one" {
 }
 
 test "tkpoly_policy: a repeated policy update is dropped as a duplicate and applied once" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1276,6 +1288,8 @@ test "tkpoly_policy: a repeated policy update is dropped as a duplicate and appl
 }
 
 test "tkpoly_policy: a malformed policy update is dropped by tknorm and changes nothing" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1314,6 +1328,8 @@ test "tkpoly_policy: a malformed policy update is dropped by tknorm and changes 
 }
 
 test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1343,6 +1359,8 @@ test "tkpoly_policy: a producer cannot pre-decide the result tkpoly stamps" {
 }
 
 test "tkpoly_policy: each currency is held to its own limit (SEC-23)" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1408,6 +1426,8 @@ test "tkpoly_policy: each currency is held to its own limit (SEC-23)" {
 }
 
 test "tkpoly_policy: a policy update is decided on the event-level role alone (D6)" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1478,6 +1498,8 @@ fn setText(dst: []u8, text: []const u8) void {
 }
 
 test "tkpoly_envelope: each decided order, agent request and policy update carries its envelope id; drops carry none" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1564,6 +1586,8 @@ test "tkpoly_envelope: each decided order, agent request and policy update carri
 }
 
 test "tkpoly_envelope: identical input yields identical envelope ids across runs" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var ids: [2][3]u64 = undefined;
     for (&ids) |*run_ids| {
         var tmp = util.tmpDir();
@@ -1618,6 +1642,8 @@ fn expectExposure(rec: *const c_abi.tkaudit.CAuditEvent, account_value: i64, tic
 }
 
 test "tkpoly_concentration: buys are held to 5% per ticker and 20% per sector of the account, post-trade" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;

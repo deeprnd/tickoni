@@ -417,6 +417,8 @@ fn expectRecordPolicy(scratch: ?*anyopaque, idx: usize, version: u32, policy_ver
 }
 
 test "tkaudt_integration: an order record names the trading order policy version it was decided under, and the host platform" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
     defer tmp.cleanup();
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -555,6 +557,8 @@ fn auditUnder(manifest: runtime.manifest.Manifest) ![identity_event_count]u64 {
 }
 
 test "tkaudt_integration: every record names this release and the run's manifest, and the chain depends on both" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     const same_a = try auditUnder(runtime.manifest.testing);
     const same_b = try auditUnder(runtime.manifest.testing);
     try std.testing.expectEqualSlices(u64, &same_a, &same_b);

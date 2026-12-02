@@ -70,6 +70,8 @@ fn orderEvents(comptime n: usize) [n]TkEvent {
 }
 
 test "tkterm stamps unattributed orders and forwards an agent request unchanged" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var events = orderEvents(3);
     events[2].kind = ingest.kind_agent_request;
     events[2].actor_id = 0;
@@ -94,6 +96,8 @@ test "tkterm stamps unattributed orders and forwards an agent request unchanged"
 }
 
 test "tkterm drops a short fragment and continues to forward the next event" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var run: Run = undefined;
     try run.start(2);
     defer run.deinit();
@@ -115,6 +119,8 @@ test "tkterm drops a short fragment and continues to forward the next event" {
 }
 
 test "tkterm reaches its event gate and an idle tile halts cleanly" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var run: Run = undefined;
     try run.start(1);
     defer run.deinit();

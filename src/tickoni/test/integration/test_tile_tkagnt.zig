@@ -1701,6 +1701,8 @@ test "tkagnt_tile: a frozen stem tile of the full workflow is classified stale a
 }
 
 test "tkagnt_tile: full workflow order policy envelope uses tkterm session attribution" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .low }};
     const template = singleSource(.valid_replay, .low, .{});
     var run: AgentRun = undefined;

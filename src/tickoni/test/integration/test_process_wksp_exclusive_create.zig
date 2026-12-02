@@ -91,6 +91,8 @@ fn release(wksp: *c_abi.wksp.Wksp, name: [*:0]const u8) void {
 }
 
 test "wksp_exclusive_create_integration: a workspace another process holds cannot be created again" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var fx: Fixture = undefined;
     try fx.init();
     defer fx.deinit();
@@ -102,6 +104,8 @@ test "wksp_exclusive_create_integration: a workspace another process holds canno
 }
 
 test "wksp_exclusive_create_integration: the probe can create a name nobody holds" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     // The control for the refusal above: same probe, same shape, a free name.
     // Without it a probe that fails for any other reason would pass that test.
     var fx: Fixture = undefined;
@@ -112,6 +116,8 @@ test "wksp_exclusive_create_integration: the probe can create a name nobody hold
 }
 
 test "wksp_exclusive_create_integration: a released name can be created by another process" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
     var fx: Fixture = undefined;
     try fx.init();
     defer fx.deinit();
