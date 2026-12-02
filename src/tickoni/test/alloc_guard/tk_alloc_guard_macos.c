@@ -19,12 +19,19 @@
 #include <dlfcn.h>
 #include <malloc/malloc.h>
 #include <mach/mach.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 extern void tk_alloc_guard_check( char const * what );
+
+void
+tk_alloc_guard_abort_now( void ) {
+  signal( SIGABRT, SIG_DFL );
+  abort();
+}
 
 /* ── Heap: zone hooks ─────────────────────────────────────────────────── */
 

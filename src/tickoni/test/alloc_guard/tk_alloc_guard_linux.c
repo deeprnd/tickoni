@@ -30,6 +30,12 @@ extern void * __libc_memalign( size_t align, size_t sz );
 
 extern void tk_alloc_guard_check( char const * what );
 
+void
+tk_alloc_guard_abort_now( void ) {
+  signal( SIGABRT, SIG_DFL );
+  abort();
+}
+
 /* Nothing to install: the definitions below replace glibc's at link time. */
 void
 tk_alloc_guard_install( void ) {}

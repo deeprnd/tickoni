@@ -21,6 +21,14 @@
 
 extern void tk_alloc_guard_check( char const * what );
 
+void
+tk_alloc_guard_abort_now( void ) {
+  /* UCRT abort can wait in Windows error reporting until the supervisor
+     force-kills the tile. Exit immediately with UCRT's abort status. */
+  TerminateProcess( GetCurrentProcess(), 0xC0000409U );
+  abort();
+}
+
 static void * (__cdecl * tk_guard_real_malloc        )( size_t );
 static void * (__cdecl * tk_guard_real_calloc        )( size_t, size_t );
 static void * (__cdecl * tk_guard_real_realloc       )( void *, size_t );
