@@ -297,6 +297,7 @@ test_aes_128_gcm_bounds( fd_rng_t * rng ) {
     }
     fd_aes_128_gcm_init( aes_gcm, key, iv );
     fd_aes_gcm_encrypt( aes_gcm, c, p, sz, p, sz, tag );
+    fd_aes_gcm_cleanup( aes_gcm );
 
     for( ulong laddr=(ulong)aes_gcm; laddr<(ulong)state_end; laddr+=sizeof(ulong) ) {
       FD_STORE( ulong, laddr, fd_rng_ulong( rng ) );
@@ -304,6 +305,7 @@ test_aes_128_gcm_bounds( fd_rng_t * rng ) {
     fd_aes_128_gcm_init( aes_gcm, key, iv );
     int rc = fd_aes_gcm_decrypt( aes_gcm, c, p, sz, p, sz, tag );
     FD_TEST( rc==FD_AES_GCM_DECRYPT_OK );
+    fd_aes_gcm_cleanup( aes_gcm );
   }
   for( uchar const * p=ptr_p; p<ptr_p_end; p++ ) FD_TEST( *p==0 );
 
@@ -441,6 +443,9 @@ test_aes_128_gcm( void ) {
 
   FD_LOG_INFO(( "OK: AES-128-GCM encrypt (OpenSSL)" ));
 
+  /* Free the encrypt context before reinitializing for decrypt */
+  fd_aes_gcm_cleanup( gcm );
+
   /* Test Decrypt */
 
   static uchar actual_plaintext[ 1162 ];
@@ -453,15 +458,18 @@ test_aes_128_gcm( void ) {
 
   FD_LOG_INFO(( "OK: AES-128-GCM decrypt (OpenSSL)" ));
 
+  fd_aes_gcm_cleanup( gcm );
+
   /* Test AEAD malleability */
 
-# define BITFLIP( x, i ) ( (x)[ (i)>>3 ] = (uchar)( (x)[ (i)>>3 ] ^ 1UL<<((i)&7UL) ) )
+#define BITFLIP( x, i ) ( (x)[ (i)>>3 ] = (uchar)( (x)[ (i)>>3 ] ^ 1UL<<((i)&7UL) ) )
 
   /* Corrupt tag */
   for( ulong i=0UL; i<128UL; i++ ) {
     BITFLIP( actual_tag, i );
     fd_aes_128_gcm_init( gcm, key, iv );
     FD_TEST( !fd_aes_gcm_decrypt( gcm, ciphertext, actual_plaintext, sizeof(ciphertext), aad, sizeof(aad), actual_tag ) );
+    fd_aes_gcm_cleanup( gcm );
     BITFLIP( actual_tag, i );
   }
 
@@ -470,6 +478,7 @@ test_aes_128_gcm( void ) {
     BITFLIP( actual_ciphertext, i );
     fd_aes_128_gcm_init( gcm, key, iv );
     FD_TEST( !fd_aes_gcm_decrypt( gcm, actual_ciphertext, actual_plaintext, sizeof(ciphertext), aad, sizeof(aad), tag ) );
+    fd_aes_gcm_cleanup( gcm );
     BITFLIP( actual_ciphertext, i );
   }
 
@@ -479,6 +488,7 @@ test_aes_128_gcm( void ) {
     BITFLIP( corrupt_aad, i );
     fd_aes_128_gcm_init( gcm, key, iv );
     FD_TEST( !fd_aes_gcm_decrypt( gcm, ciphertext, actual_plaintext, sizeof(ciphertext), corrupt_aad, sizeof(corrupt_aad), tag ) );
+    fd_aes_gcm_cleanup( gcm );
     BITFLIP( corrupt_aad, i );
   }
 
@@ -525,6 +535,8 @@ test_aes_128_gcm_unroll( void ) {
     if( FD_UNLIKELY( 0!=memcmp( result, fixture_aes_128_gcm_unroll, j ) ) )
       FD_LOG_ERR(( "FAIL: AES-128-GCM unroll encrypt (OpenSSL) for sz %lu (encrypt fail)", j ));
 
+    fd_aes_gcm_cleanup( gcm );
+
     fd_aes_128_gcm_init( gcm, key, iv );
     int ok = fd_aes_gcm_decrypt( gcm, fixture_aes_128_gcm_unroll, result, j, aad, sizeof(aad), tag );
 
@@ -533,6 +545,8 @@ test_aes_128_gcm_unroll( void ) {
 
     if( FD_UNLIKELY( !ok || 0!=memcmp( result, plaintext, j ) ) )
       FD_LOG_ERR(( "FAIL: AES-128-GCM unroll decrypt (OpenSSL) for sz %lu (decrypt fail)", j ));
+
+    fd_aes_gcm_cleanup( gcm );
 
   }
 }
