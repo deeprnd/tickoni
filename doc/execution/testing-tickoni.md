@@ -19,7 +19,7 @@ Tickoni repository.
 
 <p align="center">
   <!-- badge:unit:start -->
-  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-failing-red?style=flat-square" />
+  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-passing-brightgreen?style=flat-square" />
   <!-- badge:unit:end -->
 
   <!-- badge:integration:start -->
@@ -41,7 +41,7 @@ Tickoni repository.
   <!-- badge:cov-fd:end -->
 
   <!-- badge:cov-tk:start -->
-  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-42.2%25-red?style=flat-square" />
+  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-42.0%25-red?style=flat-square" />
   <!-- badge:cov-tk:end -->
 </p>
 
