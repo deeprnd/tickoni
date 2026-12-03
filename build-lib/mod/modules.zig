@@ -47,7 +47,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .commit_override = b.option([]const u8, "commit", "Full source commit id; only for builds without git, together with -Dversion"),
         .release = b.option(bool, "release", "Release build: requires a clean tree exactly at a v* tag") orelse false,
     }) catch |err| std.process.fatal("release identity: {t}", .{err});
-    const triple = std.zig.target.linuxTripleSimple(b.allocator, target.result.cpu.arch, target.result.os.tag, target.result.abi) catch @panic("OOM");
+    const triple = std.zig.target.linuxTriple(b.allocator, target.result.cpu.arch, target.result.os.tag, target.result.abi) catch @panic("OOM");
     const build_id = release.buildId(b.allocator, triple, @tagName(optimize), ident.commit) catch @panic("OOM");
 
     // The runtime module's build options: the test-build gate
