@@ -147,7 +147,7 @@ pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []cons
     // The launcher joins the tile's workspaces itself, before privileged_init;
     // joining them here too would double-join and corrupt workspace state.
     var log_path_buf: [rt.launch_spec.shmem_path_cap + 64]u8 = undefined;
-    const log_path = if (test_log_path) |path| path else if (logger.isVerbose() and !rt.test_build.enabled)
+    const log_path = if (test_log_path) |path| path else if (!rt.test_build.enabled or logger.isVerbose())
         std.fmt.bufPrint(&log_path_buf, "{s}/logs/{s}-{d}.log", .{ spec.shmemPath(), spec.tile_id.slice(), spec.tile_kind_id }) catch unreachable
     else
         "";
