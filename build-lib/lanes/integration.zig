@@ -46,6 +46,15 @@ pub const LaneKind = enum {
     domain,
 };
 
+fn addIntegrationTest(b: *std.Build, options: std.Build.TestOptions) *std.Build.Step.Compile {
+    var configured = options;
+    configured.test_runner = .{
+        .path = b.path("src/tickoni/test/integration/fail_fast_runner.zig"),
+        .mode = .simple,
+    };
+    return b.addTest(configured);
+}
+
 /// Max possible run count across all lane kinds (all=34: 16 tile files,
 /// 10 process files, 1 mock-server/model-HTTP series and 7 domain files).
 const max_run_count: usize = 35;
@@ -180,7 +189,7 @@ pub fn strategy(
     for (infra_file_groups) |group| {
         if (!group.enabled) continue;
         for (group.files) |path| {
-            const test_bin = b.addTest(.{
+            const test_bin = addIntegrationTest(b, .{
                 .root_module = b.createModule(.{
                     .root_source_file = b.path(path),
                     .target = target,
@@ -203,7 +212,7 @@ pub fn strategy(
 
     if (register_infra_process) {
         // Mock servers + model tile HTTP (series — two binaries, one step).
-        const mock_servers_test = b.addTest(.{
+        const mock_servers_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/tickoni/test/mocks/test_mock_servers.zig"),
                 .target = target,
@@ -217,7 +226,7 @@ pub fn strategy(
         });
         firedancer.linkTickoniFiredancer(b, mock_servers_test, fd_lib_dir);
 
-        const model_http_backend_test = b.addTest(.{
+        const model_http_backend_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_model_http_backend.zig",
@@ -253,7 +262,7 @@ pub fn strategy(
 
     if (register_domain) {
         // 1. Investment replay — full domain stack.
-        const replay_integration_test = b.addTest(.{
+        const replay_integration_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_replay.zig",
@@ -286,7 +295,7 @@ pub fn strategy(
         test_run_count += 1;
 
         // 2. Investment decision cards.
-        const decision_cards_integration_test = b.addTest(.{
+        const decision_cards_integration_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_decision_cards.zig",
@@ -304,7 +313,7 @@ pub fn strategy(
         test_run_count += 1;
 
         // 3. Investment allowed trade.
-        const allowed_trade_test = b.addTest(.{
+        const allowed_trade_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_allowed_trade.zig",
@@ -330,7 +339,7 @@ pub fn strategy(
         test_run_count += 1;
 
         // 4. Investment blocked limits.
-        const blocked_limits_test = b.addTest(.{
+        const blocked_limits_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_blocked_limits.zig",
@@ -359,7 +368,7 @@ pub fn strategy(
         test_run_count += 1;
 
         // 5. Investment input policy denials.
-        const input_denials_test = b.addTest(.{
+        const input_denials_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_input_policy_denials.zig",
@@ -382,7 +391,7 @@ pub fn strategy(
         test_run_count += 1;
 
         // 6. Investment restricted instrument.
-        const restricted_instrument_test = b.addTest(.{
+        const restricted_instrument_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_restricted_instrument.zig",
@@ -409,7 +418,7 @@ pub fn strategy(
 
         // 7. Investment fixture system suite (allowed, oversized-blocked, restricted).
         // Absorbed from test/fixtures/investment/mod.zig::runSystemSuite().
-        const system_suite_test = b.addTest(.{
+        const system_suite_test = addIntegrationTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_fixture_system_suite.zig",
