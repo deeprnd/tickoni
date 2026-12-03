@@ -225,6 +225,20 @@ int tk_write( int fd, void const * buf, size_t count ) {
 }
 
 int tk_log_open_append( char const * path ) {
+  /* Create parent directory hierarchy so the file can be opened.
+   * Walk the path component-by-component, calling mkdir for each prefix. */
+  size_t len = strlen( path );
+  if( len==0 ) return -1;
+  /* Build each prefix up to the last '/' and mkdir it. */
+  for( size_t i=1; i<len; i++ ) {
+    if( path[i]=='/' ) {
+      char tmp[ 4096 ];
+      if( i+1 > sizeof(tmp) ) return -1;
+      memcpy( tmp, path, i );
+      tmp[ i ] = '\0';
+      mkdir( tmp, 0755 );
+    }
+  }
   int fd = open( path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, S_IRUSR | S_IWUSR );
   if( fd<0 ) return -1;
   if( fchmod( fd, S_IRUSR | S_IWUSR ) ) { close( fd ); return -1; }
