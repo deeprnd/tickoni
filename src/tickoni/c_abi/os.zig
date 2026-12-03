@@ -382,7 +382,7 @@ test "getAffinity reports at least one and at most the host's CPUs" {
 
 test "parentPid finds this process's parent" {
     // Every OS records the parent of a running process: /proc on Linux,
-    // proc_pidinfo on macOS, a Toolhelp snapshot on Windows.
+    // sysctl on macOS, a Toolhelp snapshot on Windows.
     const self_pid = @import("sandbox.zig").getpid();
     const ppid = try parentPid(self_pid);
     try std.testing.expect(ppid > 0);

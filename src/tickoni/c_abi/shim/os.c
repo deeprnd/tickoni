@@ -186,10 +186,12 @@ int tk_parent_pid( int pid ) {
 #else
   /* macOS: sysctl(KERN_PROC_PID) returns a kinfo_proc struct containing
    * kp_eproc.e_ppid. This is the Darwin equivalent of /proc parsing. */
+  if( pid<=0 ) return -1;
   struct kinfo_proc info;
   size_t size = sizeof(info);
   int mib[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
   if( sysctl( mib, 4, &info, &size, NULL, 0 )!=0 ) return -1;
+  if( size!=sizeof(info) ) return -1;
   return (int)info.kp_eproc.e_ppid;
 #endif
 }
