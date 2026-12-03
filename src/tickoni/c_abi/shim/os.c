@@ -29,11 +29,14 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "os.h"
@@ -221,6 +224,21 @@ int tk_write( int fd, void const * buf, size_t count ) {
   return n<0 ? 0 : (int)n;
 }
 
+int tk_log_open_append( char const * path ) {
+  int fd = open( path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, S_IRUSR | S_IWUSR );
+  if( fd<0 ) return -1;
+  if( fchmod( fd, S_IRUSR | S_IWUSR ) ) { close( fd ); return -1; }
+  return fd;
+}
+
+int tk_log_write_line( int fd, void const * buf, size_t count ) {
+  if( count>(size_t)INT_MAX ) return -1;
+  return write( fd, buf, count )==(ssize_t)count ? 0 : -1;
+}
+
+int tk_log_close( int fd ) { return close( fd ); }
+uint tk_log_process_id( void ) { return (uint)getpid(); }
+
 int tk_isatty( int fd ) {
   return isatty( fd );
 }
@@ -244,6 +262,8 @@ void tk_ignore_sigpipe( void ) {
 int tk_setenv( const char * name, const char * value, int overwrite ) {
   return setenv( name, value, overwrite );
 }
+
+int tk_unsetenv( const char * name ) { return unsetenv( name ); }
 
 const char * tk_getenv( const char * name ) {
   /* Static thread-local buffer — zero heap, cross-platform stable.
@@ -403,6 +423,7 @@ tk_process_release( ulong process_token,
  * winsock2.h MUST come before windows.h to avoid socket type conflicts. */
 
 #include <winsock2.h>
+#include <aclapi.h>
 #include <limits.h>
 #include <io.h>
 #include <windows.h>
@@ -524,6 +545,45 @@ int tk_write( int fd, void const * buf, size_t count ) {
   return n<0 ? 0 : n;
 }
 
+int tk_log_open_append( char const * path ) {
+  HANDLE token;
+  if( !OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ) ) return -1;
+  BYTE user_buf[ 256 ];
+  DWORD user_len = 0;
+  BOOL got_user = GetTokenInformation( token, TokenUser, user_buf, sizeof(user_buf), &user_len );
+  CloseHandle( token );
+  if( !got_user ) return -1;
+  PSID sid = ((TOKEN_USER *)user_buf)->User.Sid;
+  BYTE acl_buf[ 256 ];
+  DWORD acl_len = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid( sid ));
+  if( acl_len>sizeof(acl_buf) ) return -1;
+  PACL acl = (PACL)acl_buf;
+  if( !InitializeAcl( acl, acl_len, ACL_REVISION ) ) return -1;
+  if( !AddAccessAllowedAce( acl, ACL_REVISION, FILE_ALL_ACCESS, sid ) ) return -1;
+  SECURITY_DESCRIPTOR descriptor;
+  if( !InitializeSecurityDescriptor( &descriptor, SECURITY_DESCRIPTOR_REVISION ) ) return -1;
+  if( !SetSecurityDescriptorDacl( &descriptor, TRUE, acl, FALSE ) ) return -1;
+  SECURITY_ATTRIBUTES attrs = { sizeof(attrs), &descriptor, FALSE };
+  HANDLE handle = CreateFileA( path, FILE_APPEND_DATA | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+  if( handle==INVALID_HANDLE_VALUE ) return -1;
+  if( SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
+    CloseHandle( handle );
+    return -1;
+  }
+  int fd = _open_osfhandle( (intptr_t)handle, _O_APPEND | _O_BINARY );
+  if( fd<0 ) { CloseHandle( handle ); return -1; }
+  return fd;
+}
+
+int tk_log_write_line( int fd, void const * buf, size_t count ) {
+  if( count>(size_t)INT_MAX ) return -1;
+  return _write( fd, buf, (unsigned int)count )==(int)count ? 0 : -1;
+}
+
+int tk_log_close( int fd ) { return _close( fd ); }
+uint tk_log_process_id( void ) { return (uint)GetCurrentProcessId(); }
+
 int tk_isatty( int fd ) {
   /* Windows: _isatty() has the same signature as POSIX isatty(). */
   return _isatty( fd );
@@ -548,6 +608,8 @@ int tk_setenv( const char * name, const char * value, int overwrite ) {
   }
   return -1;
 }
+
+int tk_unsetenv( const char * name ) { return _putenv_s( name, "" ); }
 
 const char * tk_getenv( const char * name ) {
   /* Windows: _dupenv_s allocates a heap buffer (caller must free).

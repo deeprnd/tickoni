@@ -23,6 +23,18 @@ pub fn write(fd: c_int, buf: []const u8) usize {
     return c.writeFd(@intCast(fd), buf);
 }
 
+pub fn openLogAppend(path: []const u8) !c_int {
+    return c.openLogAppend(path);
+}
+
+pub fn writeLogLine(fd: c_int, line: []const u8) !void {
+    return c.writeLogLine(fd, line);
+}
+
+pub fn closeLog(fd: c_int) void {
+    c.closeLog(fd);
+}
+
 pub fn isatty(fd: c_int) bool {
     return c.isTerminal(@intCast(fd)) != 0;
 }

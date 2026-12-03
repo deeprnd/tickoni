@@ -22,14 +22,29 @@ const probe_timeout_ns: i96 = 30 * std.time.ns_per_s;
 /// Runs tk-wksp-probe: a second process that tries to create `name` on the
 /// shmem path. Returns its exit code (see wksp_probe_codes.zig).
 fn runProbe(shmem_path: []const u8, name: []const u8) !u8 {
+    var id_buf: [runtime.integration_log.max_id_len]u8 = undefined;
+    const id = (try runtime.integration_log.inheritedId(&id_buf)) orelse return error.MissingTestId;
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    try env.put(runtime.integration_log.env_name, id);
     const result = try std.process.run(std.testing.allocator, std.testing.io, .{
         .argv = &.{ probe_exe, shmem_path, name },
+        .environ_map = &env,
         .timeout = .{ .duration = .{ .raw = .{ .nanoseconds = probe_timeout_ns }, .clock = .awake } },
     });
     defer std.testing.allocator.free(result.stdout);
     defer std.testing.allocator.free(result.stderr);
     switch (result.term) {
-        .exited => |code| return code,
+        .exited => |code| {
+            const pid = try std.fmt.parseInt(u32, std.mem.trim(u8, result.stdout, "\r\n"), 10);
+            var path_buf: [runtime.integration_log.path_cap]u8 = undefined;
+            const path = try runtime.integration_log.path(&path_buf, id, .wksp_probe, pid);
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(64 * 1024));
+            defer std.testing.allocator.free(bytes);
+            try std.testing.expect(std.mem.indexOf(u8, bytes, "workspace probe booted") != null);
+            try std.testing.expect(std.mem.indexOf(u8, bytes, "fd_log: --log-path") != null);
+            return code;
+        },
         else => {
             std.debug.print("\n[wksp-probe] abnormal exit: {any}\nstderr: {s}\n", .{ result.term, result.stderr });
             return error.ProbeDidNotExit;

@@ -7,6 +7,7 @@ pub const Shared = struct {
     c_abi: *std.Build.Module,
     util: *std.Build.Module,
     logger: *std.Build.Module,
+    integration_log: *std.Build.Module,
     runtime: *std.Build.Module,
     topologies: *std.Build.Module,
     agent_decision: *std.Build.Module,
@@ -109,6 +110,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "gics", .module = gics_mod },
         },
     });
+    if (target.result.os.tag == .windows) c_abi_mod.linkSystemLibrary("advapi32", .{ .use_pkg_config = .no });
     const util_mod = b.addModule("util", .{
         .root_source_file = b.path("src/tickoni/util/util.zig"),
         .target = target,
@@ -125,6 +127,11 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "util", .module = util_mod },
         },
     });
+    const integration_log_mod = b.addModule("integration_log", .{
+        .root_source_file = b.path("src/tickoni/runtime/integration_log.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const runtime_mod = b.addModule("runtime", .{
         .root_source_file = b.path("src/tickoni/runtime/mod.zig"),
         .target = target,
@@ -133,6 +140,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "c_abi", .module = c_abi_mod },
             .{ .name = "util", .module = util_mod },
             .{ .name = "logger", .module = logger_mod },
+            .{ .name = "integration_log", .module = integration_log_mod },
             // runtime/test_build.zig owns the project-wide test-build gate.
             .{ .name = "build_options", .module = runtime_opts_mod },
         },
@@ -412,6 +420,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .util = util_mod,
         .logger = logger_mod,
         .runtime = runtime_mod,
+        .integration_log = integration_log_mod,
         .topologies = topologies_named_mod,
         .agent_decision = agent_decision_mod,
         .replay_decision = replay_decision_mod,

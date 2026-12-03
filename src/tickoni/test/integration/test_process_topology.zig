@@ -80,6 +80,24 @@ test "process_topology_integration: every tile is a distinct OS process parented
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
     }
+
+    // Every child opened its named append file before topology rebuild, so
+    // each file has both its pre-boot Zig line and fd_log's boot messages.
+    var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+    const test_id = (try rt.integration_log.inheritedId(&test_id_buf)) orelse return error.MissingTestId;
+    var file_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+    for (topo.tiles, 0..) |tile, i| {
+        const file_path = try rt.integration_log.path(&file_path_buf, test_id, .{ .tile = .{ .id = tile.name.slice(), .kind_id = tile.kind_id } }, c_abi.os.processDiagnosticPid(seen_pids[i]));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file_path, std.testing.allocator, .limited(4 * 1024 * 1024));
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expect(std.mem.indexOf(u8, bytes, "launch spec loaded before Firedancer boot") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bytes, "fd_log: --log-path") != null);
+    }
+    const own_path = try rt.integration_log.path(&file_path_buf, test_id, .@"test", @intCast(supervisor_pid));
+    const own = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, own_path, std.testing.allocator, .limited(4 * 1024 * 1024));
+    defer std.testing.allocator.free(own);
+    try std.testing.expect(std.mem.indexOf(u8, own, "[supervisor]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, own, "fd_log: --log-path") != null);
 }
 
 test "process_topology_integration: supervisor marks a truly stuck tile stale while blocked consumers keep heartbeating" {

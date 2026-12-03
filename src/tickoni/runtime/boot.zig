@@ -21,6 +21,7 @@ const std = @import("std");
 const c_abi = @import("c_abi");
 const logger = @import("logger");
 const test_build = @import("test_build.zig");
+const integration_log = @import("integration_log");
 
 pub const shmem_path_cap: usize = 256;
 
@@ -76,9 +77,13 @@ fn buildArgv(
 }
 
 /// Test/debug processes without a caller-owned log path get a unique file.
-fn effectiveLogPath(buf: *[shmem_path_cap]u8, requested: []const u8, debug: bool, test_mode: bool, pid: c_int) []const u8 {
+fn effectiveLogPath(buf: *[shmem_path_cap]u8, requested: []const u8, debug: bool, test_mode: bool, pid: c_int, test_id: ?[]const u8) ![]const u8 {
+    if (test_mode and test_id != null) {
+        try integration_log.validateId(test_id.?);
+        if (requested.len == 0) return integration_log.path(buf, test_id.?, .@"test", @intCast(pid));
+    }
     if (requested.len != 0 or !debug or !test_mode) return requested;
-    return std.fmt.bufPrint(buf, "build/logs/tickoni-{d}.log", .{pid}) catch unreachable;
+    return std.fmt.bufPrint(buf, "build/logs/tickoni-{d}.log", .{pid});
 }
 
 /// Lightweight boot: version + log + shmem only. Used by the supervisor
@@ -87,7 +92,12 @@ fn effectiveLogPath(buf: *[shmem_path_cap]u8, requested: []const u8, debug: bool
 pub fn bootLite(
     shmem_path: ?[]const u8,
     log_path: []const u8,
-) error{ShmemPathTooLong}!void {
+) !void {
+    var test_id_buf: [integration_log.max_id_len]u8 = undefined;
+    const test_id = if (test_build.enabled) try integration_log.inheritedId(&test_id_buf) else null;
+    var debug_log_path_buf: [shmem_path_cap]u8 = undefined;
+    const path = try effectiveLogPath(&debug_log_path_buf, log_path, logger.isDebugConfigured(), test_build.enabled, c_abi.sandbox.getpid(), test_id);
+    if (test_id != null) try logger.get().attachFile(path);
     const log = logger.get();
     log.enter("boot", "bootLite");
     defer log.exit("boot", "bootLite");
@@ -95,10 +105,8 @@ pub fn bootLite(
     var flag_name_buf: FlagNameBuf = undefined;
     var shmem_path_buf: [shmem_path_cap]u8 = undefined;
     var log_path_buf: [shmem_path_cap]u8 = undefined;
-    var debug_log_path_buf: [shmem_path_cap]u8 = undefined;
     var argv_buf: [6]?[*:0]u8 = .{ null, null, null, null, null, null };
 
-    const path = effectiveLogPath(&debug_log_path_buf, log_path, logger.isDebugConfigured(), test_build.enabled, c_abi.sandbox.getpid());
     var argc = try buildArgv(shmem_path, path, &prog_name_buf, &flag_name_buf, &shmem_path_buf, &log_path_buf, &argv_buf);
     var argv: [*][*:0]u8 = @ptrCast(&argv_buf);
     c_abi.boot.bootLite(&argc, &argv);
@@ -115,7 +123,12 @@ pub fn bootLite(
 pub fn bootWithSyntheticArgv(
     shmem_path: ?[]const u8,
     log_path: []const u8,
-) error{ShmemPathTooLong}!void {
+) !void {
+    var test_id_buf: [integration_log.max_id_len]u8 = undefined;
+    const test_id = if (test_build.enabled) try integration_log.inheritedId(&test_id_buf) else null;
+    var debug_log_path_buf: [shmem_path_cap]u8 = undefined;
+    const path = try effectiveLogPath(&debug_log_path_buf, log_path, logger.isDebugConfigured(), test_build.enabled, c_abi.sandbox.getpid(), test_id);
+    if (test_id != null) try logger.get().attachFile(path);
     const log = logger.get();
     log.enter("boot", "bootWithSyntheticArgv");
     defer log.exit("boot", "bootWithSyntheticArgv");
@@ -123,10 +136,8 @@ pub fn bootWithSyntheticArgv(
     var flag_name_buf: FlagNameBuf = undefined;
     var shmem_path_buf: [shmem_path_cap]u8 = undefined;
     var log_path_buf: [shmem_path_cap]u8 = undefined;
-    var debug_log_path_buf: [shmem_path_cap]u8 = undefined;
     var argv_buf: [6]?[*:0]u8 = .{ null, null, null, null, null, null };
 
-    const path = effectiveLogPath(&debug_log_path_buf, log_path, logger.isDebugConfigured(), test_build.enabled, c_abi.sandbox.getpid());
     var argc = try buildArgv(shmem_path, path, &prog_name_buf, &flag_name_buf, &shmem_path_buf, &log_path_buf, &argv_buf);
     var argv: [*][*:0]u8 = @ptrCast(&argv_buf);
     c_abi.boot.boot(&argc, &argv);
@@ -170,8 +181,11 @@ test "buildArgv rejects an over-long shmem path" {
 
 test "debug boot log path is unique per process" {
     var buf: [shmem_path_cap]u8 = undefined;
-    try std.testing.expectEqualStrings("", effectiveLogPath(&buf, "", false, true, 42));
-    try std.testing.expectEqualStrings("", effectiveLogPath(&buf, "", true, false, 42));
-    try std.testing.expectEqualStrings("run/logs/supervisor.log", effectiveLogPath(&buf, "run/logs/supervisor.log", true, true, 42));
-    try std.testing.expectEqualStrings("build/logs/tickoni-42.log", effectiveLogPath(&buf, "", true, true, 42));
+    try std.testing.expectEqualStrings("", try effectiveLogPath(&buf, "", false, true, 42, null));
+    try std.testing.expectEqualStrings("", try effectiveLogPath(&buf, "", true, false, 42, null));
+    try std.testing.expectEqualStrings("run/logs/supervisor.log", try effectiveLogPath(&buf, "run/logs/supervisor.log", true, true, 42, null));
+    try std.testing.expectEqualStrings("build/logs/tickoni-42.log", try effectiveLogPath(&buf, "", true, true, 42, null));
+    try std.testing.expectEqualStrings("build/logs/case-test-42.log", try effectiveLogPath(&buf, "", false, true, 42, "case"));
+    try std.testing.expectEqualStrings("explicit.log", try effectiveLogPath(&buf, "explicit.log", true, true, 42, "case"));
+    try std.testing.expectError(error.InvalidTestId, effectiveLogPath(&buf, "explicit.log", true, true, 42, "bad/id"));
 }

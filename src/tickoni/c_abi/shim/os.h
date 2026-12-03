@@ -97,6 +97,13 @@ typedef int (* tk_environ_visit_fn)( char const * entry, void * ctx );
 int
 tk_environ_each( tk_environ_visit_fn visit,
                  void *              ctx );
+int tk_unsetenv( char const * name );
+
+/* A separate append descriptor for Tickoni's structured Zig log lines. */
+int tk_log_open_append( char const * path );
+int tk_log_write_line( int fd, void const * buf, size_t count );
+int tk_log_close( int fd );
+uint tk_log_process_id( void );
 
 #if TK_PROCESS_TEST
 void

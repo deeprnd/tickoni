@@ -94,6 +94,24 @@ pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []cons
         return 1;
     };
 
+    var test_log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+    var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+    const test_id = if (rt.test_build.enabled) rt.integration_log.inheritedId(&test_id_buf) catch |err| {
+        logFailure("invalid integration test ID: {t}", .{err});
+        return 1;
+    } else null;
+    const test_log_path = if (test_id) |id| rt.integration_log.path(&test_log_path_buf, id, .{ .tile = .{ .id = spec.tile_id.slice(), .kind_id = spec.tile_kind_id } }, @intCast(c_abi.sandbox.getpid())) catch |err| {
+        logFailure("invalid tile log path: {t}", .{err});
+        return 1;
+    } else null;
+    if (test_log_path) |path| {
+        log.attachFile(path) catch |err| {
+            logFailure("cannot open tile log: {t}", .{err});
+            return 1;
+        };
+        log.info("tile_main", "stemRun", "launch spec loaded before Firedancer boot");
+    }
+
     // Build topology BEFORE boot. Firedancer's fd_boot() can interfere with
     // Zig's page_allocator; topology build only touches in-memory structures.
     var rebuilt: Rebuilt = undefined;
@@ -129,7 +147,7 @@ pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []cons
     // The launcher joins the tile's workspaces itself, before privileged_init;
     // joining them here too would double-join and corrupt workspace state.
     var log_path_buf: [rt.launch_spec.shmem_path_cap + 64]u8 = undefined;
-    const log_path = if (logger.isVerbose() and !rt.test_build.enabled)
+    const log_path = if (test_log_path) |path| path else if (logger.isVerbose() and !rt.test_build.enabled)
         std.fmt.bufPrint(&log_path_buf, "{s}/logs/{s}-{d}.log", .{ spec.shmemPath(), spec.tile_id.slice(), spec.tile_kind_id }) catch unreachable
     else
         "";

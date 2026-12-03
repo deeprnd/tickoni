@@ -407,6 +407,11 @@ pub const Supervisor = struct {
     /// creates anything; on any error after that, everything it created is
     /// released.
     pub fn startProcess(self: *Supervisor, io: std.Io, config: ProcessConfig) !void {
+        var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+        const test_id = if (rt.test_build.enabled) try rt.integration_log.inheritedId(&test_id_buf) else null;
+        var test_log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+        const test_log_path = if (test_id) |id| try rt.integration_log.path(&test_log_path_buf, id, if (builtin.is_test) .@"test" else .supervisor, @intCast(c_abi.sandbox.getpid())) else null;
+        if (test_log_path) |path| try logger.get().attachFile(path);
         const log = logger.get();
         log.enter("supervisor", "startProcess");
         defer log.exit("supervisor", "startProcess");
@@ -425,7 +430,7 @@ pub const Supervisor = struct {
         var log_path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
         // The supervisor boots fd_util (logging, shared memory) without
         // becoming a tile; each child boots itself as its own tile.
-        try rt.boot.bootLite(config.run_dir, try supervisorLogPath(&log_path_buf, config.run_dir));
+        try rt.boot.bootLite(config.run_dir, if (test_log_path) |path| path else try supervisorLogPath(&log_path_buf, config.run_dir));
         var boot_needs_halt = true;
         errdefer if (boot_needs_halt) c_abi.boot.halt();
 
@@ -641,6 +646,10 @@ pub const Supervisor = struct {
         // allocator, sanitizer config and leak detection apply to tile
         // children (SEC-20). Production children get none.
         if (rt.test_build.enabled) try util.os_api.putEnvWithPrefix(&env, "ZIG_");
+        if (rt.test_build.enabled) {
+            var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+            if (try rt.integration_log.inheritedId(&test_id_buf)) |id| try env.put(rt.integration_log.env_name, id);
+        }
         // Winsock provider DLL initialization on Windows requires the
         // Windows runtime root variables.
         if (builtin.os.tag == .windows) {

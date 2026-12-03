@@ -654,9 +654,16 @@ and full-topology `integration-test` binaries.
 platform-specific recipes exist (`test-integration-tk-macos-x86`, etc.);
 Firedancer library dependencies are expected to be built separately
 (`just build-fd-{platform}`) or available via pre-built CI artifacts.
-The recipe enables debug logging and writes Firedancer process logs to
-`build/logs/tickoni-<pid>.log`. Its test runner exits with status 1 on the
-first failing test case, leaving that case's output at the end of the run.
+The recipe enables debug logging and appends Firedancer and Tickoni structured
+Zig messages to `build/logs/<test-id>-<tile-id>-<kind-id>-<pid>.log` for tile
+processes, `build/logs/<test-id>-test-<pid>.log` for the test executable, and
+`build/logs/<test-id>-wksp-probe-<pid>.log` for the workspace probe. The test ID
+is a shortened test name, case index, and stable hash. Files accumulate across
+runs. Structured messages also remain on stderr; raw test output and panic
+traces remain on stderr only. The runner exits with status 1 on the first
+failed case and prints `log prefix: build/logs/<test-id>-` last. Substitute
+that ID in `ls build/logs/TEST_ID-*.log` to find every process file for the
+case.
 
 The boundary for this lane is the directory: every test root under
 `src/tickoni/test/integration/` runs here, and nothing outside that directory

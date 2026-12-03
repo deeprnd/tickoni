@@ -14,6 +14,10 @@ extern fn tk_parent_pid(pid: c_int) c_int;
 extern fn tk_process_diagnostic_pid(process_token: usize) u32;
 extern fn tk_port_is_in_use(port: u16) c_int;
 extern fn tk_write(fd: c_int, buf: [*]const u8, count: usize) usize;
+extern fn tk_log_open_append(path: [*:0]const u8) c_int;
+extern fn tk_log_write_line(fd: c_int, buf: [*]const u8, count: usize) c_int;
+extern fn tk_log_close(fd: c_int) c_int;
+extern fn tk_log_process_id() u32;
 extern fn tk_isatty(fd: c_int) c_int;
 extern fn tk_fflush() void;
 extern fn tk_ignore_sigpipe() void;
@@ -145,6 +149,29 @@ pub fn portIsInUse(port: u16) bool {
 
 pub fn writeFd(fd: c_int, buf: []const u8) usize {
     return tk_write(fd, buf.ptr, buf.len);
+}
+
+pub fn openLogAppend(path: []const u8) !c_int {
+    if (path.len == 0 or path.len >= 256) return error.InvalidLogPath;
+    var buf: [256:0]u8 = undefined;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    const fd = tk_log_open_append(buf[0..path.len :0]);
+    if (fd < 0) return error.LogOpenFailed;
+    return fd;
+}
+
+pub fn writeLogLine(fd: c_int, line: []const u8) !void {
+    if (line.len == 0 or line.len > 4096) return error.InvalidLogLine;
+    if (tk_log_write_line(fd, line.ptr, line.len) != 0) return error.LogWriteFailed;
+}
+
+pub fn closeLog(fd: c_int) void {
+    _ = tk_log_close(fd);
+}
+
+pub fn logProcessId() u32 {
+    return tk_log_process_id();
 }
 
 pub fn isTerminal(fd: c_int) c_int {

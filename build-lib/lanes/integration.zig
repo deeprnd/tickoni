@@ -46,8 +46,10 @@ pub const LaneKind = enum {
     domain,
 };
 
-fn addIntegrationTest(b: *std.Build, options: std.Build.TestOptions) *std.Build.Step.Compile {
+fn addIntegrationTest(b: *std.Build, logger_mod: *std.Build.Module, log_names_mod: *std.Build.Module, options: std.Build.TestOptions) *std.Build.Step.Compile {
     var configured = options;
+    configured.root_module.addImport("logger", logger_mod);
+    configured.root_module.addImport("integration_log", log_names_mod);
     configured.test_runner = .{
         .path = b.path("src/tickoni/test/integration/fail_fast_runner.zig"),
         .mode = .simple,
@@ -55,9 +57,17 @@ fn addIntegrationTest(b: *std.Build, options: std.Build.TestOptions) *std.Build.
     return b.addTest(configured);
 }
 
-/// Max possible run count across all lane kinds (all=34: 16 tile files,
-/// 10 process files, 1 mock-server/model-HTTP series and 7 domain files).
-const max_run_count: usize = 35;
+/// Domain-only binaries do not link the process shim through topo_run.
+fn linkRunnerOsShim(step: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) void {
+    step.root_module.addCSourceFiles(.{
+        .files = &.{"src/tickoni/c_abi/shim/os.c"},
+        .flags = shims.shimCFlagsFor(target.result),
+    });
+    if (target.result.os.tag == .windows) step.root_module.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+}
+
+/// Maximum number of test binaries in the combined integration lane.
+const max_run_count: usize = 37;
 
 /// Register integration tests for the requested lane kind.
 pub fn strategy(
@@ -169,12 +179,13 @@ pub fn strategy(
         "src/tickoni/test/integration/test_tile_tkadpt.zig",
     };
     const infra_process_files: []const []const u8 = &.{
+        "src/tickoni/test/integration/test_process_logs.zig",
+        "src/tickoni/test/integration/test_process_wksp_exclusive_create.zig",
         "src/tickoni/test/integration/test_process_topology.zig",
         "src/tickoni/test/integration/test_process_pipeline.zig",
         "src/tickoni/test/integration/test_process_shutdown_reap.zig",
         "src/tickoni/test/integration/test_process_cpu_placement.zig",
         "src/tickoni/test/integration/test_process_fixture_parity.zig",
-        "src/tickoni/test/integration/test_process_wksp_exclusive_create.zig",
         "src/tickoni/test/integration/test_link_bounds.zig",
         "src/tickoni/test/integration/test_minimal_setup.zig",
         "src/tickoni/test/integration/test_stem_heartbeat.zig",
@@ -189,7 +200,7 @@ pub fn strategy(
     for (infra_file_groups) |group| {
         if (!group.enabled) continue;
         for (group.files) |path| {
-            const test_bin = addIntegrationTest(b, .{
+            const test_bin = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
                 .root_module = b.createModule(.{
                     .root_source_file = b.path(path),
                     .target = target,
@@ -212,7 +223,7 @@ pub fn strategy(
 
     if (register_infra_process) {
         // Mock servers + model tile HTTP (series — two binaries, one step).
-        const mock_servers_test = addIntegrationTest(b, .{
+        const mock_servers_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/tickoni/test/mocks/test_mock_servers.zig"),
                 .target = target,
@@ -226,7 +237,7 @@ pub fn strategy(
         });
         firedancer.linkTickoniFiredancer(b, mock_servers_test, fd_lib_dir);
 
-        const model_http_backend_test = addIntegrationTest(b, .{
+        const model_http_backend_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_model_http_backend.zig",
@@ -262,7 +273,7 @@ pub fn strategy(
 
     if (register_domain) {
         // 1. Investment replay — full domain stack.
-        const replay_integration_test = addIntegrationTest(b, .{
+        const replay_integration_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_replay.zig",
@@ -291,11 +302,12 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, replay_integration_test, fd_lib_dir);
+        linkRunnerOsShim(replay_integration_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, replay_integration_test);
         test_run_count += 1;
 
         // 2. Investment decision cards.
-        const decision_cards_integration_test = addIntegrationTest(b, .{
+        const decision_cards_integration_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_decision_cards.zig",
@@ -309,11 +321,12 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, decision_cards_integration_test, fd_lib_dir);
+        linkRunnerOsShim(decision_cards_integration_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, decision_cards_integration_test);
         test_run_count += 1;
 
         // 3. Investment allowed trade.
-        const allowed_trade_test = addIntegrationTest(b, .{
+        const allowed_trade_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_allowed_trade.zig",
@@ -335,11 +348,12 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, allowed_trade_test, fd_lib_dir);
+        linkRunnerOsShim(allowed_trade_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, allowed_trade_test);
         test_run_count += 1;
 
         // 4. Investment blocked limits.
-        const blocked_limits_test = addIntegrationTest(b, .{
+        const blocked_limits_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_blocked_limits.zig",
@@ -364,11 +378,12 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, blocked_limits_test, fd_lib_dir);
+        linkRunnerOsShim(blocked_limits_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, blocked_limits_test);
         test_run_count += 1;
 
         // 5. Investment input policy denials.
-        const input_denials_test = addIntegrationTest(b, .{
+        const input_denials_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_input_policy_denials.zig",
@@ -387,11 +402,12 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, input_denials_test, fd_lib_dir);
+        linkRunnerOsShim(input_denials_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, input_denials_test);
         test_run_count += 1;
 
         // 6. Investment restricted instrument.
-        const restricted_instrument_test = addIntegrationTest(b, .{
+        const restricted_instrument_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_restricted_instrument.zig",
@@ -413,12 +429,13 @@ pub fn strategy(
             }),
         });
         link_libs.linkTickoniCodec(b, restricted_instrument_test, fd_lib_dir);
+        linkRunnerOsShim(restricted_instrument_test, target);
         test_runs[test_run_count] = shims.addPlainTestRun(b, restricted_instrument_test);
         test_run_count += 1;
 
         // 7. Investment fixture system suite (allowed, oversized-blocked, restricted).
         // Absorbed from test/fixtures/investment/mod.zig::runSystemSuite().
-        const system_suite_test = addIntegrationTest(b, .{
+        const system_suite_test = addIntegrationTest(b, int_mods.shared_logger, int_mods.shared_integration_log, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(
                     "src/tickoni/test/integration/test_investment_fixture_system_suite.zig",
