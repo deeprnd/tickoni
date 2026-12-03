@@ -10,6 +10,27 @@ Source: `gh issue list --label type/bug --state all` + `gh issue list --label ty
 | type/enhancement | 19 | 8 | 27 |
 | **Total** | **46** | **17** | **63** |
 
+### Closed in `story/process-fn-removal`
+
+The following 17 issues are resolved in this branch and close their corresponding GitHub issues:
+
+| Issue | Title | Type |
+|-------|-------|------|
+| #12 | V2.10: The First Impression — A Build System That Welcomes Trust | epic/enhancement |
+| #137 | V2.10.S1: quality-format-check-tk — 31 Zig fmt drift | bug |
+| #129 | D-6: No local YAML validation test | bug |
+| #128 | D-5: pytest dependency not declared in pyproject.toml | bug |
+| #124 | D-1: test_windows_skips_wsl_launcher fails on Linux | bug |
+| #106 | V2.10.S12: tk_getenv() Windows sz=0 underflow risk in memcpy | bug |
+| #104 | V2.10.S12: Logger shared line_buf across panic() calls | bug |
+| #45 | Windows compat: MAP_ANONYMOUS/MAP_ANON fallback pattern | bug |
+| #135 | D3: Make aliases duplication | enhancement |
+| #130 | D-1: just/common.just is 453 lines (large file) | enhancement |
+| #118 | D-1: fd_build.sh/fd_test.sh/fd_run.sh duplication | enhancement |
+| #117 | X-1: factory.zig at 320 lines | enhancement |
+| #139 | V2.10.S6: yamllint FAIL — formatting findings | bug |
+| #113 | V2.10.S6: yamllint document-start, truthy-value, line-length findings | bug |
+
 ---
 
 ## type/bug — Open (27)
