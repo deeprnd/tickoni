@@ -560,6 +560,23 @@ int tk_write( int fd, void const * buf, size_t count ) {
 }
 
 int tk_log_open_append( char const * path ) {
+  size_t len = strlen( path );
+  if( !len ) return -1;
+  for( size_t i=1; i<len; i++ ) {
+    if( path[i]!='/' && path[i]!='\\' ) continue;
+    if( i==2 && path[1]==':' ) continue; /* drive root */
+    if( (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\') ) {
+      size_t server_end = strcspn( path+2, "/\\" )+2;
+      if( i<=server_end ) continue;
+      size_t share_end = strcspn( path+server_end+1, "/\\" )+server_end+1;
+      if( i<=share_end ) continue; /* UNC share root */
+    }
+    char tmp[ 4096 ];
+    if( i>=sizeof(tmp) ) return -1;
+    memcpy( tmp, path, i );
+    tmp[i] = '\0';
+    if( !CreateDirectoryA( tmp, NULL ) && GetLastError()!=ERROR_ALREADY_EXISTS ) return -1;
+  }
   HANDLE token;
   if( !OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ) ) return -1;
   BYTE user_buf[ 256 ];
@@ -581,7 +598,10 @@ int tk_log_open_append( char const * path ) {
   HANDLE handle = CreateFileA( path, FILE_APPEND_DATA | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
   if( handle==INVALID_HANDLE_VALUE ) return -1;
-  if( SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
+  DWORD open_status = GetLastError();
+  /* Security attributes apply on creation; only existing files need a DACL rewrite. */
+  if( open_status==ERROR_ALREADY_EXISTS &&
+      SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
     CloseHandle( handle );
     return -1;
   }
