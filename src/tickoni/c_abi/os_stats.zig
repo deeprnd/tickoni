@@ -38,6 +38,7 @@ extern fn tk_os_probe_read(probe: *Probe, out: *Stats) c_int;
 extern fn tk_os_probe_close(probe: *Probe) void;
 extern fn tk_os_self_ids(pid: *u64, tid: *u64) void;
 extern fn tk_os_stats_size() u64;
+extern fn tk_sleep_nanos(ns: u64) void;
 
 pub const CpuReadError = error{ ProcessGone, ProbeFailed };
 
@@ -85,14 +86,16 @@ test "os stats — probing this process yields live, monotonic numbers" {
     try std.testing.expectEqual(probe_ok, tk_os_probe_read(&probe, &first));
     try std.testing.expect(first.resident_bytes > 0);
 
-    // Burn a little CPU and fault in some memory, then read again.
+    // Burn enough CPU to register on the OS accounting timescale, then fault
+    // in real pages, then read again.
     var sink: u64 = 0;
     var i: u64 = 0;
-    while (i < 50_000_000) : (i += 1) sink +%= i *% 2654435761;
+    while (i < 500_000_000) : (i += 1) sink +%= i *% 2654435761;
     std.mem.doNotOptimizeAway(sink);
-    const page = try std.testing.allocator.alloc(u8, 8 * 1024 * 1024);
+    const page = try std.testing.allocator.alloc(u8, 64 * 1024 * 1024);
     defer std.testing.allocator.free(page);
     @memset(page, 1);
+    tk_sleep_nanos(50 * 1_000_000);
 
     var second: Stats = undefined;
     try std.testing.expectEqual(probe_ok, tk_os_probe_read(&probe, &second));
