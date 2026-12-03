@@ -2,6 +2,7 @@
 /// Single-instance modules used by both the exe and test binaries.
 const std = @import("std");
 const release = @import("../lib/release.zig");
+const shims = @import("../lib/shims.zig");
 
 pub const Shared = struct {
     c_abi: *std.Build.Module,
@@ -48,7 +49,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .commit_override = b.option([]const u8, "commit", "Full source commit id; only for builds without git, together with -Dversion"),
         .release = b.option(bool, "release", "Release build: requires a clean tree exactly at a v* tag") orelse false,
     }) catch |err| std.process.fatal("release identity: {t}", .{err});
-    const triple = std.zig.target.linuxTriple(b.allocator, &target.result) catch @panic("OOM");
+    const triple = shims.buildTriple(b, target);
     const build_id = release.buildId(b.allocator, triple, @tagName(optimize), ident.commit) catch @panic("OOM");
 
     // The runtime module's build options: the test-build gate
