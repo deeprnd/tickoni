@@ -675,18 +675,19 @@ elsewhere in the test tree and so run under `just test-unit-tk` instead, even
 where they substitute external systems the same way integration tests do —
 the directory, not the mocking style, decides the lane.
 
-On Linux (glibc), every tile child that a `-Dtest=true` `tickoni-supervisor`
-spawns, in this lane and in the system lane, runs under the SEC-20
-post-initialization allocation guard (`src/app/tickoni/alloc_guard.zig`,
+On Linux (glibc), macOS, and Windows, every tile child that a `-Dtest=true`
+`tickoni-supervisor` spawns, in this lane and in the system lane, runs under
+the SEC-20 post-initialization allocation guard
+(`src/app/tickoni/alloc_guard.zig`,
 `src/tickoni/test/alloc_guard/tk_alloc_guard.c`). From the end of tile
 initialization until the run loop returns, any libc heap call (C, Firedancer
 C, C++, libc itself), page mapping (`mmap`/`munmap`/`mremap`, which every Zig
 page-backed allocator reaches), or use of the Zig allocator handed to the tile
 aborts that tile, and the test that spawned it fails with the tile reported
-crashed by `SIGABRT`. The guard writes `tk_alloc_guard: post-init <call>` to
-the tile's stderr (visible with `--verbose`). `test_process_alloc_guard.zig`
-proves each of the three layers fires. macOS and Windows test builds run
-without the guard.
+crashed by the platform's abort status. The guard writes
+`tk_alloc_guard: post-init <call>` to the tile's stderr (visible with
+`--verbose`). `test_process_alloc_guard.zig` proves each of the three layers
+fires.
 
 `just test-integration-all` composes this lane with the current Tickoni
 integration wiring so the aggregate command shape stays stable as coverage

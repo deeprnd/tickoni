@@ -7,7 +7,7 @@ const tile_handoff = @import("tile_handoff.zig");
 const logger = @import("logger");
 const alloc_guard = @import("alloc_guard.zig");
 
-/// Test builds on Linux run every tile under the post-initialization
+/// Test builds on supported platforms run every tile under the post-initialization
 /// allocation guard (SEC-20).
 const use_alloc_guard = rt.test_build.enabled and alloc_guard.supported;
 

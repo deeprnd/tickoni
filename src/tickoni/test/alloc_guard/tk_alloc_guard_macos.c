@@ -2,11 +2,10 @@
    The shared arm/check core is tk_alloc_guard.c.
 
    macOS binds symbols per image (two-level namespace), so defining malloc in
-   the executable would not reach libSystem's own callers. Every malloc-family
-   call does go through a malloc zone, though, so tk_alloc_guard_install
-   replaces the entry points of every registered zone with ones that check
-   first and then call the zone's own: that covers Tickoni C, Firedancer C,
-   C++ operator new/delete, libSystem itself, and Zig's C allocator.
+   the executable does not reach libSystem's own callers. The executable's
+   direct malloc calls use the definition below. tk_alloc_guard_install also
+   replaces entry points of registered malloc zones to catch calls dispatched
+   through those zones.
 
    Page mappings: the executable defines mmap and munmap, which the static
    linker binds every call in the executable to (Tickoni C, Firedancer C, and
@@ -50,6 +49,15 @@ tk_guard_orig( malloc_zone_t * zone ) {
   for( unsigned i=0U; i<tk_guard_zone_cnt; i++ )
     if( tk_guard_zones[ i ].zone==zone ) return &tk_guard_zones[ i ].orig;
   abort(); /* only zones install() hooked reach here */
+}
+
+/* Calls linked into this executable can bypass the mutable zone callbacks
+   through libSystem's default-zone fast path. Interpose that symbol too;
+   malloc_zone_malloc dispatches through the zone without calling malloc. */
+void *
+malloc( size_t sz ) {
+  tk_alloc_guard_check( "malloc" );
+  return malloc_zone_malloc( malloc_default_zone(), sz );
 }
 
 static void *
