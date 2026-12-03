@@ -19,7 +19,7 @@ Tickoni repository.
 
 <p align="center">
   <!-- badge:unit:start -->
-  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-passing-brightgreen?style=flat-square" />
+  <img alt="Unit Tests" src="https://img.shields.io/badge/unit%20tests-failing-red?style=flat-square" />
   <!-- badge:unit:end -->
 
   <!-- badge:integration:start -->
@@ -654,6 +654,9 @@ and full-topology `integration-test` binaries.
 platform-specific recipes exist (`test-integration-tk-macos-x86`, etc.);
 Firedancer library dependencies are expected to be built separately
 (`just build-fd-{platform}`) or available via pre-built CI artifacts.
+The recipe enables debug logging and writes Firedancer process logs to
+`build/logs/tickoni-<pid>.log`. Its test runner exits with status 1 on the
+first failing test case, leaving that case's output at the end of the run.
 
 The boundary for this lane is the directory: every test root under
 `src/tickoni/test/integration/` runs here, and nothing outside that directory

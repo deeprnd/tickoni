@@ -275,6 +275,11 @@ pub fn isVerbose() bool {
     return global_logger.level == .debug;
 }
 
+/// Read the configured level even in test runners that do not call init().
+pub fn isDebugConfigured() bool {
+    return Logger.parseLogLevel() == .debug;
+}
+
 /// Initialize the global logger from environment variables.
 /// Call this early in main() before any logging.
 pub fn init() void {

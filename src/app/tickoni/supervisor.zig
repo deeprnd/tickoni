@@ -616,7 +616,7 @@ pub const Supervisor = struct {
             defer env.deinit();
             var argv_buf: TileArgvBuf = undefined;
             const child = try std.process.spawn(io, .{
-                .argv = tileArgv(&argv_buf, self_exe_path, spec_path, config.verbose),
+                .argv = tileArgv(&argv_buf, self_exe_path, spec_path, config.verbose or (rt.test_build.enabled and logger.isDebugConfigured())),
                 .environ_map = &env,
             });
             log.kvFmt("supervisor", "spawnTiles", "tile={s}#{d} tile_idx={d} pid={any} spec={s}", .{ tile.name.slice(), tile.kind_id, i, child.id, spec_path });
