@@ -52,12 +52,16 @@ test "process_topology_integration: every tile is a distinct OS process parented
     const supervisor_pid = c_abi.sandbox.getpid();
 
     var seen_pids: [16]std.process.Child.Id = undefined;
+    // Numeric PIDs, read while the children are alive: on Windows the child
+    // id is a handle that stopProcess releases, so it names no PID afterwards.
+    var seen_diag_pids: [16]u32 = undefined;
     for (sup.monitor(), 0..) |h, i| {
         const child_id = h.pid orelse return error.MissingPid;
         for (seen_pids[0..i]) |other| try std.testing.expect(other != child_id);
         seen_pids[i] = child_id;
+        seen_diag_pids[i] = c_abi.os.processDiagnosticPid(child_id);
 
-        const ppid = try c_abi.os.parentPid(@intCast(c_abi.os.processDiagnosticPid(child_id)));
+        const ppid = try c_abi.os.parentPid(@intCast(seen_diag_pids[i]));
         try std.testing.expectEqual(supervisor_pid, ppid);
     }
 
@@ -87,7 +91,7 @@ test "process_topology_integration: every tile is a distinct OS process parented
     const test_id = (try rt.integration_log.inheritedId(&test_id_buf)) orelse return error.MissingTestId;
     var file_path_buf: [rt.integration_log.path_cap]u8 = undefined;
     for (topo.tiles, 0..) |tile, i| {
-        const file_path = try rt.integration_log.path(&file_path_buf, test_id, .{ .tile = .{ .id = tile.name.slice(), .kind_id = tile.kind_id } }, c_abi.os.processDiagnosticPid(seen_pids[i]));
+        const file_path = try rt.integration_log.path(&file_path_buf, test_id, .{ .tile = .{ .id = tile.name.slice(), .kind_id = tile.kind_id } }, seen_diag_pids[i]);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file_path, std.testing.allocator, .limited(4 * 1024 * 1024));
         defer std.testing.allocator.free(bytes);
         try std.testing.expect(std.mem.indexOf(u8, bytes, "launch spec loaded before Firedancer boot") != null);
