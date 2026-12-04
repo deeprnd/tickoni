@@ -28,6 +28,7 @@ const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
 const metrics_scrape = @import("metrics_scrape");
+const stem_liveness = @import("stem_liveness");
 
 /// The harness creates the trading order policy ahead of the orders, so the spine
 /// carries one more event than a test's `event_count`.
@@ -373,16 +374,7 @@ test "metric_tile_integration: topology with metric builds and starts" {
         .metric_port = port,
     }, .{});
 
-    // 10 s at 5 ms per poll. The event spine runs 10 busy-polling tile
-    // processes; on a host with fewer CPUs than that (a 4-vCPU Windows ARM
-    // VM) they are time-sliced and 1000 events take ~4 s, past a 2 s bound.
-    // The loop exits as soon as every event is audited.
-    const max_polls: u32 = 2000;
-    var poll: u32 = 0;
-    while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
@@ -432,11 +424,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Wait for the metric tile to reach unprivileged_init() and begin
     // polling. The pipeline tiles finish faster than the
@@ -527,11 +515,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     }, .{});
 
     // Wait for pipeline to finish
-    var wait_poll: u32 = 0;
-    while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Give the metric tile's HTTP server time to finish bootstrap.
     util.process.sleepNanos(HTTP_READY_MINIMUM_WAIT_MS * std.time.ns_per_ms);
@@ -585,11 +569,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     }, .{});
 
     // Wait for pipeline to finish
-    var wait_poll: u32 = 0;
-    while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Give the metric tile's HTTP server time to finish bootstrap.
     util.process.sleepNanos(HTTP_READY_MINIMUM_WAIT_MS * std.time.ns_per_ms);
@@ -655,11 +635,7 @@ test "metric_tile_integration: workspace join completeness" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Access the internal topo via supervisor to verify workspace join.
     // The supervisor joins workspaces before launching tiles. After the
@@ -726,12 +702,7 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
         .metric_port = port,
     }, .{});
 
-    const max_polls: u32 = 400;
-    var poll: u32 = 0;
-    while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
     try std.testing.expectEqual(event_count + policy_events, metrics.audited);
@@ -805,11 +776,7 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Wait for the metric tile to reach unprivileged_init() and begin
     // polling snapshots. The pipeline tiles finish faster than the
@@ -907,12 +874,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
         }, .{});
 
         // Wait for the pipeline to finish processing.
-        const max_polls: u32 = 400;
-        var poll: u32 = 0;
-        while (poll < max_polls) : (poll += 1) {
-            if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
-            util.process.sleepNanos(5 * std.time.ns_per_ms);
-        }
+        try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
         // The pipeline tiles finish faster than the metric tile's child
         // process can join its workspace and reach unprivileged_init(), so

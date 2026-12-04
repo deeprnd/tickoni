@@ -14,6 +14,9 @@
 ///     `refreshProcessHealth`, and one frozen tile does not make its siblings
 ///     stale.
 ///
+/// `waitAudited` builds on the same CNC evidence for runs that carry events:
+/// it starts a run's drain deadline only after every stem tile loops.
+///
 /// The helper is a module shared by several integration test roots; each root
 /// starts its own topology (with `event_count = 0`, which disables the event
 /// gates so every stem tile idles until HALT) and passes the running
@@ -141,6 +144,57 @@ pub fn expectStemTilesAlive(sup: *Supervisor) !void {
         }
     }
     try std.testing.expect(stem_cnt > 0);
+}
+
+/// 10 s: a time-sliced host finishes boot and every stem's first tick
+/// calibration (about 0.5 s idle, 1.5-3 s with ten tile processes on a 4-vCPU
+/// Intel macOS runner) well within it.
+const boot_timeout_ns: i64 = 10 * std.time.ns_per_s;
+/// 10 s: once every stem loops, 1000 spine events drain in about 4 s even on
+/// a 4-vCPU host time-slicing ten busy-polling tile processes.
+const drain_timeout_ns: i64 = 10 * std.time.ns_per_s;
+
+/// Waits until every stem tile has run its first loop iteration, i.e. its CNC
+/// has left `BOOT` (`stk_cnc_liveness` moves it to `RUN`; only a HALT moves it
+/// further, so a tile that already finished its run still counts). Unlike
+/// `expectStemTilesAlive` it accepts a tile that has exited cleanly, so it
+/// works on runs whose source tiles stop after their last event. Fails with
+/// the tile's name when one crashes or is still booting at the deadline.
+fn waitStemTilesLooping(sup: *Supervisor) !void {
+    const deadline = util.process.monotonicNanos() + boot_timeout_ns;
+    for (sup.topo.tiles, 0..) |_, idx| {
+        if (!isStem(idx, sup)) continue;
+        const cnc = try cncOf(sup, idx);
+        while (c_abi.cnc.signalQuery(cnc) == c_abi.cnc.signal_boot) {
+            sup.reapExitedChildrenNoHang();
+            if (sup.monitor()[idx].state == .crashed or util.process.monotonicNanos() >= deadline) {
+                std.debug.print("stem_liveness: {s} never left CNC BOOT (state={s})\n", .{
+                    nameOf(sup, idx), @tagName(sup.monitor()[idx].state),
+                });
+                return error.StemTileNeverLooped;
+            }
+            util.process.sleepNanos(poll_ns);
+        }
+    }
+}
+
+/// Waits until the run has audited at least `expected` events. The drain
+/// deadline starts only once every stem tile loops, so a slow boot cannot eat
+/// the processing budget. Fails, naming the shortfall, instead of returning
+/// with fewer events audited.
+pub fn waitAudited(sup: *Supervisor, expected: u64) !void {
+    try waitStemTilesLooping(sup);
+    const deadline = util.process.monotonicNanos() + drain_timeout_ns;
+    while (sup.snapshotProcessMetrics().audited < expected) {
+        if (util.process.monotonicNanos() >= deadline) {
+            const snap = sup.snapshotProcessMetrics();
+            std.debug.print("stem_liveness: drain timed out: produced={d} audited={d}/{d}\n", .{
+                snap.produced, snap.audited, expected,
+            });
+            return error.DrainTimedOut;
+        }
+        util.process.sleepNanos(poll_ns);
+    }
 }
 
 /// No stem tile is `.stale` after a health refresh.
