@@ -289,6 +289,7 @@ fn modelSpec(kind_id: u8) !rt.launch_spec.LaunchSpec {
         .cnc_gaddr = 0,
         .shmem_path = "",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = .{ .mu = 1, .sigma = 0 },
     });
 }
 

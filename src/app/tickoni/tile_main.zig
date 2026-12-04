@@ -112,6 +112,12 @@ pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []cons
         log.info("tile_main", "stemRun", "launch spec loaded before Firedancer boot");
     }
 
+    // Adopt the supervisor's tick rate before anything reads it, so this tile
+    // never measures its own (readFromFile has rejected an invalid one).
+    c_abi.tempo.setTickPerNs(spec.tick_per_ns.mu, spec.tick_per_ns.sigma);
+    var tick_msg_buf: rt.launch_spec.TickRate.AdoptedLine = undefined;
+    log.info("tile_main", "stemRun", spec.tick_per_ns.adoptedLine(&tick_msg_buf));
+
     // Build topology BEFORE boot. Firedancer's fd_boot() can interfere with
     // Zig's page_allocator; topology build only touches in-memory structures.
     var rebuilt: Rebuilt = undefined;

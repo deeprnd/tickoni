@@ -246,10 +246,13 @@ stk_publish_counter(void * cnc, ulong slot, ulong value) {
    call, which is the first loop iteration, also moves the CNC BOOT -> RUN.
 
    Why RUN is signalled from the loop and not from the run entry: the stem's
-   own setup runs before its loop, and its first call to fd_tempo_tick_per_ns
-   calibrates the tick rate for about half a second.  RUN signalled earlier
-   would make the tile eligible for staleness during that setup, and it would
-   be classified stale against the 100 ms default before it ever looped.  From
+   own setup runs before its loop, and on a time-sliced host it can take
+   longer than the stale threshold (the tick rate is the supervisor's,
+   adopted from the launch spec, so it is no longer measured here; see
+   doc/knowledge/tile-orchestration.md, "One tick rate per run").  RUN
+   signalled earlier would make the tile eligible for staleness during that
+   setup, and it would be classified stale against the 100 ms default before
+   it ever looped.  From
    the loop on, the gap between housekeeping events is below 4 * STEM_LAZY
    (see doc/knowledge/tile-orchestration.md, "Health And Lifecycle").
 

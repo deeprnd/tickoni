@@ -134,6 +134,7 @@ tk_tempo_rng_tls( void ) {
 }
 
 double tk_tempo_tick_per_ns( double * opt_sigma ) { return fd_tempo_tick_per_ns( opt_sigma ); }
+void tk_tempo_set_tick_per_ns( double mu, double sigma ) { fd_tempo_set_tick_per_ns( mu, sigma ); }
 long tk_tempo_lazy_default( ulong cr_max ) { return fd_tempo_lazy_default( cr_max ); }
 ulong tk_tempo_async_min( long lazy, ulong event_cnt, float tick_per_ns ) { return fd_tempo_async_min( lazy, event_cnt, tick_per_ns ); }
 ulong tk_tempo_async_reload( ulong async_min ) { return fd_tempo_async_reload( tk_tempo_rng_tls(), async_min ); }

@@ -132,10 +132,60 @@ Tickoni's Linux topology is process-per-tile:
 ```text
 supervisor
   -> bootLite(): version + logging + shared memory; supervisor is not a tile
+  -> fd_tempo_tick_per_ns(): measure the tick rate once, for the whole run
   -> std.process.spawn(): one child process per topology tile
+       -> fd_tempo_set_tick_per_ns(): adopt the supervisor's tick rate
        -> full fd_boot(): initialize child tile-local Firedancer state
        -> fd_topo_run_tile(): run lifecycle in that already-spawned child
 ```
+
+**One tick rate per run.** The supervisor measures the tick rate
+(`fd_tempo_tick_per_ns`, about half a second on an idle host) once, before it
+spawns any tile, and writes it into every tile's launch spec
+(`LaunchSpec.tick_per_ns`). Each tile adopts it with
+`fd_tempo_set_tick_per_ns` before anything reads the rate, so no tile measures
+it. This is the native Firedancer mechanism (`fd_main_init` in
+`src/app/shared/boot/fd_boot.c` applies the parent's `config_t` value), carried
+over Tickoni's launch spec instead of the validator `config_t`; Firedancer
+itself only runs it on Linux x86_64, so its validity on the other targets is
+argued below. It gives two guarantees:
+
+- every tile of a run uses the identical rate, which `fd_metrics.h` requires
+  of a sampling tile and the tile reporting its histogram;
+- a tile reaches its loop without paying the measurement. Measured in every
+  tile, ten concurrent half-second sleep loops on a 4-vCPU host took 1.4 to
+  3.1 s per tile.
+
+The launch spec fails closed on the value: a rate that is not finite and
+positive, or a spread that is not finite and non-negative, is rejected when the
+spec is read and the tile exits before it boots. There is no local-measurement
+fallback, because the supervisor always writes the rate.
+
+**Why one shared rate is valid on every platform.** Native Firedancer shares
+the rate only on Linux x86_64; Tickoni runs on six targets, so the reason must
+hold on each. Only the rate (ticks per ns) crosses processes, never a raw tick
+reading, so the one requirement is that the tick counter advances at one
+constant rate wherever a tile reads it. Retail tiles are not pinned and move
+between cores, so a tile that measured its own rate relied on exactly the same
+property; sharing adds no new assumption.
+
+| Target | Tick counter (`FD_TICKCOUNT_STYLE`) | Why the rate is uniform |
+|---|---|---|
+| Linux x86_64 | `rdtsc` (1) | invariant TSC: one constant rate on every core (a CPU property, independent of the OS) |
+| macOS x86_64 | `rdtsc` (1) | same |
+| Windows x86_64 | `rdtsc` (1) | same |
+| Linux, macOS, Windows ARM64 | wallclock ns (0); `FD_HAS_ARM` is deliberately unset (`config/machine/native.mk`) | 1 tick per ns by definition, in every process |
+
+**The shims must count with the library's counter.** The rate is measured
+inside the Firedancer library (`fd_tempo.c`, built with
+`config/machine/*.mk` flags), but the tile loop counts with `fd_tickcount_wide`
+from `fd_stem.c`, which is compiled into the Tickoni shims with
+`build-lib/lib/shims.zig` flags. Both must select the same
+`FD_TICKCOUNT_STYLE` for a target, or the loop applies a TSC rate to
+nanosecond ticks (or the reverse) and its housekeeping runs at the wrong
+interval. So every x86_64 shim target sets `FD_HAS_X86` like its library
+profile, and the `c_abi/tempo.zig` unit test "the shim tick counter runs at the
+library's measured rate" checks the pairing on every CI target.
 
 Full `fd_boot()` in a child does not mean that Tickoni launches tiles as
 threads. The child command line does not provide `--tile-cpus`; Firedancer
@@ -687,13 +737,14 @@ them with the existing staleness model:
   and is classified stale.
 
 **Why `RUN` is signalled from the loop, not the run entry.** The stem's own
-setup runs between the run entry and the loop, and its first call to
-`fd_tempo_tick_per_ns` calibrates the tick rate for about half a second in
-every tile process. `RUN` signalled from the run entry would make the tile
-eligible for staleness during that setup and it would be classified stale
-against the 100 ms default before it had looped once; this is what the first
-implementation did, and the integration lane showed every stem tile with a
-heartbeat about 500 ms old. The supervisor already classifies staleness only
+setup runs between the run entry and the loop. When every tile still measured
+the tick rate itself, that setup included about half a second of calibration
+in `fd_tempo_tick_per_ns`; `RUN` signalled from the run entry made the tile
+eligible for staleness during it, and it was classified stale against the
+100 ms default before it had looped once (the integration lane showed every
+stem tile with a heartbeat about 500 ms old). The tile now adopts the
+supervisor's rate (see "One tick rate per run"), but the setup is still
+unbounded on a time-sliced host, so `RUN` stays signalled from the loop. The supervisor already classifies staleness only
 for a tile that has reached `RUN`, so the boot interval is correctly outside
 the model.
 

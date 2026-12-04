@@ -434,6 +434,13 @@ pub const Supervisor = struct {
         var boot_needs_halt = true;
         errdefer if (boot_needs_halt) c_abi.boot.halt();
 
+        // One tick rate for the whole run, measured here while no tile runs
+        // and adopted by every tile from its launch spec (tile-orchestration.md,
+        // "One tick rate per run").
+        var tick_per_ns: rt.launch_spec.TickRate = undefined;
+        tick_per_ns.mu = c_abi.tempo.tickPerNs(&tick_per_ns.sigma);
+        log.kvFmt("supervisor", "startProcess", "tick_per_ns mu={e} sigma={e}", .{ tick_per_ns.mu, tick_per_ns.sigma });
+
         // Every self-exec'd child rebuilds this same topology with the same
         // inputs and gets byte-identical object offsets (topo_build.zig).
         const identity = try runIdentity(config);
@@ -469,7 +476,7 @@ pub const Supervisor = struct {
 
         try joinCncs(state);
         try self.writeHandoffs(io, config, workspace_name);
-        try self.spawnTiles(io, state, config, channels);
+        try self.spawnTiles(io, state, config, channels, tick_per_ns);
     }
 
     /// Everything startProcess can check before it creates anything: the run
@@ -583,9 +590,10 @@ pub const Supervisor = struct {
         try topology_spec.writeToFile(io, std.Io.Dir.cwd(), topology_spec_path);
     }
 
-    /// Writes each tile's LaunchSpec and spawns it: this executable, re-run as
-    /// `__stem-run <spec>`, with an explicit minimal environment.
-    fn spawnTiles(self: *Supervisor, io: std.Io, state: *ProcessState, config: ProcessConfig, channels: []const rt.link.Channel) !void {
+    /// Writes each tile's LaunchSpec, carrying the run's `tick_per_ns`, and
+    /// spawns it: this executable, re-run as `__stem-run <spec>`, with an
+    /// explicit minimal environment.
+    fn spawnTiles(self: *Supervisor, io: std.Io, state: *ProcessState, config: ProcessConfig, channels: []const rt.link.Channel, tick_per_ns: rt.launch_spec.TickRate) !void {
         const log = logger.get();
         const link_handles = try self.allocator.alloc(rt.link.LinkHandles, channels.len);
         defer self.allocator.free(link_handles);
@@ -607,6 +615,7 @@ pub const Supervisor = struct {
                 .cnc_gaddr = state.cnc_gaddrs[state.tile_cnc_idx[i]],
                 .shmem_path = config.run_dir,
                 .heartbeat_interval_ns = config.heartbeat_interval_ns,
+                .tick_per_ns = tick_per_ns,
                 .crash_after_heartbeats = fault.crash_after_heartbeats,
                 .stuck_after_heartbeats = fault.stuck_after_heartbeats,
                 .alloc_guard_self_test = fault.alloc_guard_self_test,

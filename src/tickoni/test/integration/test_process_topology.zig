@@ -104,6 +104,67 @@ test "process_topology_integration: every tile is a distinct OS process parented
     try std.testing.expect(std.mem.indexOf(u8, own, "fd_log: --log-path") != null);
 }
 
+// One tick rate per run (tile-orchestration.md): the supervisor measures it
+// once and every tile adopts it from its launch spec instead of measuring its
+// own. The supervisor runs in this process, so its measurement is this
+// process's fd_tempo_tick_per_ns.
+test "process_topology_integration: every tile adopts the supervisor's tick rate from its launch spec" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    var tmp = util.tmpDir();
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &path_buf);
+    const run_dir = path_buf[0..len];
+
+    const topo = topologies.eventSpineProcess();
+    var sup = try Supervisor.init(std.testing.allocator, topo);
+    defer {
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.deinit();
+    }
+
+    const event_count: u64 = 4;
+    var ws_buf: [16]u8 = undefined;
+    var feed: Harness = .{};
+    defer feed.finish();
+    try ingest.startOrderRun(&sup, &feed, .{
+        .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
+        .event_count = event_count,
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .metric_port = util.nextMetricPort(),
+    }, .{});
+    // Every tile has looped, so each logged its adopted rate before booting.
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
+
+    var supervisor_rate: rt.launch_spec.TickRate = undefined;
+    supervisor_rate.mu = c_abi.tempo.tickPerNs(&supervisor_rate.sigma);
+    try std.testing.expect(supervisor_rate.isValid());
+    var line_buf: rt.launch_spec.TickRate.AdoptedLine = undefined;
+    const adopted_line = supervisor_rate.adoptedLine(&line_buf);
+
+    var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+    const test_id = (try rt.integration_log.inheritedId(&test_id_buf)) orelse return error.MissingTestId;
+    var spec_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+    for (topo.tiles, sup.monitor(), 0..) |tile, h, i| {
+        const spec_path = try std.fmt.bufPrint(&spec_path_buf, "{s}/tile_{d}.spec", .{ run_dir, i });
+        const spec = try rt.launch_spec.LaunchSpec.readFromFile(std.testing.io, std.Io.Dir.cwd(), spec_path);
+        try std.testing.expectEqual(supervisor_rate, spec.tick_per_ns);
+
+        const pid = c_abi.os.processDiagnosticPid(h.pid orelse return error.MissingPid);
+        const log_path = try rt.integration_log.path(&log_path_buf, test_id, .{ .tile = .{ .id = tile.name.slice(), .kind_id = tile.kind_id } }, pid);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, log_path, std.testing.allocator, .limited(4 * 1024 * 1024));
+        defer std.testing.allocator.free(bytes);
+        if (std.mem.indexOf(u8, bytes, adopted_line) == null) {
+            std.debug.print("tile {s}#{d} log has no \"{s}\"\n", .{ tile.name.slice(), tile.kind_id, adopted_line });
+            return error.TickRateNotAdopted;
+        }
+    }
+}
+
 test "process_topology_integration: supervisor marks a truly stuck tile stale while blocked consumers keep heartbeating" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;

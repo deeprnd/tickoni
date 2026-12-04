@@ -82,10 +82,23 @@ pub fn shimCFlagsFor(target: std.Target) []const []const u8 {
                 "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
             },
         },
-        .macos => &.{
-            "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",
-            "-DFD_HAS_HOSTED=1", "-DFD_HAS_MACOS=1",   "-DFD_HAS_THREADS=1",
-            "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
+        .macos => switch (target.cpu.arch) {
+            // The x86 flags of the Linux x86_64 shim (same haswell target),
+            // as macos_clang.mk sets for the Firedancer library: without
+            // FD_HAS_X86 the shims count wallclock ns while the library
+            // measures the TSC rate (tile-orchestration.md, "The shims must
+            // count with the library's counter").
+            .x86_64 => &.{
+                "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",       "-DFD_HAS_HOSTED=1",
+                "-DFD_HAS_MACOS=1",  "-DFD_HAS_THREADS=1", "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1",
+                "-DFD_HAS_INT128=1", "-DFD_HAS_DOUBLE=1",  "-DFD_HAS_ALLOCA=1", "-DFD_HAS_X86=1",
+                "-DFD_HAS_SSE=1",    "-DFD_HAS_AVX=1",     unaligned_style,
+            },
+            else => &.{
+                "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",
+                "-DFD_HAS_HOSTED=1", "-DFD_HAS_MACOS=1",   "-DFD_HAS_THREADS=1",
+                "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
+            },
         },
         .windows => switch (target.cpu.arch) {
             .aarch64 => &.{
