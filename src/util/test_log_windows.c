@@ -11,6 +11,7 @@
  *   - fd_log_private_1() with level < stderr threshold — silent
  *   - fd_log_private_boot_custom() — stores levels, fd_log_level_stderr() returns configured value
  *   - fd_log_colorize()/set() round-trip
+ *   - permanent log: boot report and messages at or above the logfile threshold
  *
  * On non-Windows, this is a no-op stub. */
 
@@ -18,10 +19,15 @@
 
 #if FD_HAS_WINDOWS
 
+#include <fcntl.h>
+#include <io.h>
+#include <stdio.h>
+#include <windows.h>
+
 /* fd_log_windows.c exports */
 extern long fd_log_wallclock( void );
 extern char *fd_log_wallclock_cstr( long now, char *buf );
-extern void fd_log_private_boot( int *pargc, char **pargv );
+extern void fd_log_private_boot( int *pargc, char ***pargv );
 extern void fd_log_private_boot_custom(
   ulong        app_id, char const * app,
   ulong        thread_id, char const * thread,
@@ -37,6 +43,8 @@ extern void fd_log_private_boot_custom(
   int          level_flush,
   int          level_core,
   int          log_fd, char const * log_path );
+extern void fd_log_private_halt( void );
+extern int  fd_log_private_logfile_fd( void );
 extern void fd_log_private_app_set( char const *app );
 extern char const *fd_log_app( void );
 extern void fd_log_wallclock_set( fd_clock_func_t clock, void const *args );
@@ -163,7 +171,10 @@ main( int argc, char **argv ) {
       0,  /* level_flush */
       0,  /* level_core */
       -1, /* log_fd */
-      NULL );
+      "" ); /* no permanent log */
+
+    /* Drain the "No log" boot message */
+    ReadFile( pipe_read, pipe_buf, sizeof( pipe_buf ) - 1, &bytes_read, NULL );
 
     /* Verify accessor returns configured value */
     FD_TEST( fd_log_level_stderr() == 2 );
@@ -248,10 +259,51 @@ main( int argc, char **argv ) {
       3,      /* level_logfile=3 */
       2,      /* level_stderr=2 */
       0, 0,   /* level_flush, level_core */
-      -1, NULL );
+      -1, "" ); /* no permanent log */
 
     FD_TEST( fd_log_colorize() == 1 );
     FD_TEST( fd_log_level_logfile() == 3 );
+  }
+
+  /* Test 10: a log path gets the boot report and every message at or above
+     the logfile threshold, as Linux fd_log.c does */
+  {
+    char dir[ MAX_PATH+1 ];
+    DWORD dir_len = GetTempPathA( (DWORD)sizeof( dir ), dir );
+    FD_TEST( dir_len > 0 && dir_len < sizeof( dir ) );
+    char path[ MAX_PATH+64 ];
+    snprintf( path, sizeof( path ), "%sfd_test_log_windows_%lu.log", dir, (ulong)GetCurrentProcessId() );
+    DeleteFileA( path );
+
+    fd_log_private_boot_custom(
+      0UL, "test_app", 0UL, "main",
+      0UL, "localhost",
+      0UL, "0",
+      0UL, "default",
+      0UL, 0UL, "user",
+      0, 0,   /* dedup, colorize */
+      1,      /* level_logfile = INFO */
+      4,      /* level_stderr = ERR */
+      0, 0,   /* level_flush, level_core */
+      -1, path );
+    FD_TEST( fd_log_private_logfile_fd() != -1 );
+
+    fd_log_private_1( 0, 0L, "test_windows.c", 200, "test_func", "below logfile threshold" );
+    fd_log_private_1( 1, 0L, "test_windows.c", 201, "test_func", "logfile message" );
+    fd_log_private_halt();
+    FD_TEST( fd_log_private_logfile_fd() == -1 );
+
+    FILE * f = fopen( path, "rb" );
+    FD_TEST( f != NULL );
+    static char contents[ 16384 ];
+    size_t n = fread( contents, 1, sizeof( contents ) - 1, f );
+    fclose( f );
+    contents[ n ] = 0;
+    FD_TEST( strstr( contents, "fd_log: --log-path" ) != NULL );
+    FD_TEST( strstr( contents, "fd_log: halting" ) != NULL );
+    FD_TEST( strstr( contents, "test_windows.c(201)[test_func]: logfile message" ) != NULL );
+    FD_TEST( strstr( contents, "below logfile threshold" ) == NULL );
+    DeleteFileA( path ); /* removed once the process exits and the log handle closes */
   }
 
   FD_LOG_NOTICE(( "pass" ));
