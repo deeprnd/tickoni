@@ -296,7 +296,7 @@ main( int argc, char **argv ) {
     FILE * f = fopen( path, "rb" );
     FD_TEST( f != NULL );
     static char contents[ 16384 ];
-    size_t n = fread( contents, 1, sizeof( contents ) - 1, f );
+    ulong n = fread( contents, 1, sizeof( contents ) - 1, f );
     fclose( f );
     contents[ n ] = 0;
     FD_TEST( strstr( contents, "fd_log: --log-path" ) != NULL );
