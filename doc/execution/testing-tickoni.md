@@ -699,6 +699,9 @@ grows.
 which executes the full end-to-end flow: start llama.cpp server, run
 `zig build system-test`, and clean up (server shutdown).
 
+Run `just infra-ensure-llamacpp` first to download the server into
+`build/llama.cpp` and the GGUF model into `build/models`.
+
 Test infrastructure is managed by
 `contrib/test/orchestrator.py`:
 

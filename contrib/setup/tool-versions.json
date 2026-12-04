@@ -914,9 +914,8 @@
       "platform": "all",
       "install_method": "llama_cpp_download",
       "parameters": {
-        "install_dir": "~/work/models/llama.cpp"
-      },
-      "idempotent_check": "test -x ~/work/models/llama.cpp/llama-server"
+        "install_dir": "build/llama.cpp"
+      }
     },
     "huggingface-cli": {
       "category": "llm-server",
@@ -931,9 +930,8 @@
       "parameters": {
         "repo_id": "unsloth/gemma-4-E2B-it-qat-GGUF",
         "model_file": "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        "model_dir": "$HOME/work/models/gemma/gemma-4-E2B-it-qat-GGUF"
-      },
-      "idempotent_check": "test -s ~/work/models/gemma/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+        "model_dir": "build/models"
+      }
     },
     "openblas-linux": {
       "category": "math-libs",

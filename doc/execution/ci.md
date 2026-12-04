@@ -402,7 +402,7 @@ Contains long-running system tests that require additional infrastructure or mod
 **LLM System Tests** — runs the explicit system live-model lane against a real local `llama.cpp` server. Steps in order:
 
 1. Install `cmake`, `libopenblas-dev`, `libopenblas64-dev` via apt.
-2. `just infra-ensure-llamacpp` — resolves `llama.cpp` from `TK_LLAMA_CPP_DIR` when set, otherwise defaults to `~/work/models/llama.cpp`. Downloads the pre-built binary archive from `https://github.com/ggml-org/llama.cpp/releases` for the current platform, verifies SHA256 checksum, extracts to the install directory, and verifies the server binary is present. OpenBLAS must be installed on the system as a separate dependency.
+2. `just infra-ensure-llamacpp` — downloads `llama.cpp` into `build/llama.cpp` and the GGUF model into `build/models` by default. It downloads the pre-built binary archive from `https://github.com/ggml-org/llama.cpp/releases` for the current platform, verifies its SHA256 checksum, extracts to the install directory, and verifies the server binary is present. OpenBLAS must be installed on the system as a separate dependency.
 3. `just test-system-tk` — runs the full end-to-end flow: start server, run `zig build system-test`, stop server (`just infra-ensure-llamacpp` calls `contrib/setup/orchestrator.py llm-server` for setup, and `contrib/test/orchestrator.py` for server lifecycle).
 
 The llama.cpp path and model path can be overridden with `TK_LLAMA_CPP_DIR`,
