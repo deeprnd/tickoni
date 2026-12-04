@@ -445,6 +445,29 @@ test "writeFd writes data and returns count" {
     try std.testing.expect(n == 5);
 }
 
+test "openLogAppend reopens an existing log and appends to it" {
+    // Log names end in a PID, and PIDs are reused (quickly on Windows), so a
+    // tile can be handed the name of a log left by an earlier process. Every
+    // OS must reopen that file and append, as POSIX open(O_APPEND) does.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
+    var path_buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/reopen.log", .{dir_buf[0..dir_len]});
+
+    const first = try openLogAppend(path);
+    try writeLogLine(first, "first\n");
+    closeLog(first);
+    const second = try openLogAppend(path);
+    try writeLogLine(second, "second\n");
+    closeLog(second);
+
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "reopen.log", std.testing.allocator, .limited(64));
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqualStrings("first\nsecond\n", bytes);
+}
+
 test "isatty returns non-negative for stdout" {
     // Test that isTerminal works on stdout. When run in a terminal,
     // stdout is a TTY and returns non-zero. In piped/redirected contexts

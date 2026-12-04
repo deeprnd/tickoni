@@ -595,13 +595,18 @@ int tk_log_open_append( char const * path ) {
   if( !InitializeSecurityDescriptor( &descriptor, SECURITY_DESCRIPTOR_REVISION ) ) return -1;
   if( !SetSecurityDescriptorDacl( &descriptor, TRUE, acl, FALSE ) ) return -1;
   SECURITY_ATTRIBUTES attrs = { sizeof(attrs), &descriptor, FALSE };
-  HANDLE handle = CreateFileA( path, FILE_APPEND_DATA | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
+  /* READ_CONTROL: SetSecurityInfo reads the current descriptor before it
+     writes the DACL, and fails with ERROR_ACCESS_DENIED without it. */
+  HANDLE handle = CreateFileA( path, FILE_APPEND_DATA | WRITE_DAC | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
   if( handle==INVALID_HANDLE_VALUE ) return -1;
   DWORD open_status = GetLastError();
-  /* Security attributes apply on creation; only existing files need a DACL rewrite. */
+  /* Security attributes apply on creation; only existing files need a DACL rewrite.
+     PROTECTED keeps the parent's inheritable ACEs out, so the file stays owner-only
+     like a new one (the POSIX shim's fchmod 0600). */
   if( open_status==ERROR_ALREADY_EXISTS &&
-      SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
+      SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                       NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
     CloseHandle( handle );
     return -1;
   }
