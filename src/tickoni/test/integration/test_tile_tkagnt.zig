@@ -198,6 +198,21 @@ fn startAgentRunFeed(
     case_rng_seed: u64,
     feed: ingest.Feed,
 ) !void {
+    try startAgentProcess(run, n, specs, event_count, source, case_rng_seed);
+    errdefer run.built.deinit();
+    try run.harness.start(std.testing.allocator, &run.sup, feed, event_count);
+}
+
+/// Starts the agent topology for a run of `event_count` events without feeding
+/// any, so a test can act on a tile before the first event arrives.
+fn startAgentProcess(
+    run: *AgentRun,
+    comptime n: usize,
+    specs: []const InstanceSpec,
+    event_count: u64,
+    source: mrs.ModelRequestSource,
+    case_rng_seed: u64,
+) !void {
     std.debug.assert(specs.len == n);
     run.harness = .{};
     run.tmp = util.tmpDir();
@@ -224,7 +239,6 @@ fn startAgentRunFeed(
         .agent_tier = agentTierOf(specs),
         .case_rng_seed = case_rng_seed,
     });
-    try run.harness.start(std.testing.allocator, &run.sup, feed, event_count);
 }
 
 /// Polls until every accepted request has its terminal result committed at
@@ -1381,16 +1395,19 @@ test "tkagnt_tile: no terminal result is published ahead of its audit commit" {
 test "tkagnt_tile: a model that stops answering ends each run in an audited timeout" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
-    // The only tkmodl is stopped before the requests can be answered (or just
-    // after the first). Each unanswered run must still end in one terminal
-    // result and one agent audit record, with no model record to wait for.
+    // The only tkmodl is stopped before the first event is fed, so no request
+    // can be answered: a tile booted from a handed-over tick rate loops within
+    // milliseconds and would answer all of them before a later halt. Each
+    // unanswered run must still end in one terminal result and one agent audit
+    // record, with no model record to wait for.
     const event_count: u64 = 4;
     const specs = [_]InstanceSpec{.{ .kind_id = 0, .tier = .low }};
     const source = singleSource(.valid_replay, .low, .{ .timeout_ms = 300 });
     var run: AgentRun = undefined;
-    try startAgentRun(&run, 1, &specs, event_count, source);
+    try startAgentProcess(&run, 1, &specs, event_count, source, 0);
     defer run.deinit();
     try haltTile(&run.sup, first_model_idx);
+    try run.harness.start(std.testing.allocator, &run.sup, .{ .agent_requests = source }, event_count);
     waitForRun(&run.sup, event_count);
 
     const agent = try tileScratch(&run.sup, "tkagnt", 0);
@@ -1400,32 +1417,21 @@ test "tkagnt_tile: a model that stops answering ends each run in an audited time
     try std.testing.expectEqual(event_count, c_abi.tkaudit.agentCommitted(audit));
 
     // Walk the committed chain against the terminal results: the case's
-    // creation record, then each event's policy decision, then for an OK run a
-    // model record and a proposal, for a timed-out run a single agent denial,
-    // and last the case's completion record.
+    // creation record, then for each event its policy decision and a single
+    // agent denial for the timeout, and last the case's completion record.
     try std.testing.expectEqual(record_case_creation, c_abi.tkaudit.recordType(audit, 0));
     var rec: usize = 1;
-    var timeouts: u64 = 0;
     var i: usize = 0;
     while (i < event_count) : (i += 1) {
         const r = c_abi.tkdisp.result(disp, i);
         try std.testing.expectEqual(@as(u64, i + 1), r.agent_seq);
         try std.testing.expectEqual(record_policy_decision, c_abi.tkaudit.recordType(audit, rec));
-        rec += 1;
-        if (r.outcome == @backingInt(Outcome.ok)) {
-            try std.testing.expectEqual(record_model_call, c_abi.tkaudit.recordType(audit, rec));
-            try std.testing.expectEqual(record_proposal, c_abi.tkaudit.recordType(audit, rec + 1));
-            rec += 2;
-        } else {
-            try std.testing.expectEqual(@backingInt(Outcome.model_timeout), r.outcome);
-            try std.testing.expectEqual(record_denial, c_abi.tkaudit.recordType(audit, rec));
-            try std.testing.expectEqual(@as(u32, @backingInt(Outcome.model_timeout)), c_abi.tkaudit.recordDenialReasonCode(audit, rec));
-            try std.testing.expectEqual(c_abi.tkagnt.tier_none, r.source_tier);
-            rec += 1;
-            timeouts += 1;
-        }
+        try std.testing.expectEqual(@backingInt(Outcome.model_timeout), r.outcome);
+        try std.testing.expectEqual(record_denial, c_abi.tkaudit.recordType(audit, rec + 1));
+        try std.testing.expectEqual(@as(u32, @backingInt(Outcome.model_timeout)), c_abi.tkaudit.recordDenialReasonCode(audit, rec + 1));
+        try std.testing.expectEqual(c_abi.tkagnt.tier_none, r.source_tier);
+        rec += 2;
     }
-    try std.testing.expect(timeouts >= 1);
     try std.testing.expectEqual(record_case_completion, c_abi.tkaudit.recordType(audit, rec));
     rec += 1;
     try std.testing.expectEqual(rec, c_abi.tkaudit.recordCount(audit));

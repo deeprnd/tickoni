@@ -15,7 +15,7 @@
 ///     stale.
 ///
 /// `waitAudited` builds on the same CNC evidence for runs that carry events:
-/// it starts a run's drain deadline only after every stem tile loops.
+/// it starts a run's drain stall window only after every stem tile loops.
 ///
 /// The helper is a module shared by several integration test roots; each root
 /// starts its own topology (with `event_count = 0`, which disables the event
@@ -146,13 +146,16 @@ pub fn expectStemTilesAlive(sup: *Supervisor) !void {
     try std.testing.expect(stem_cnt > 0);
 }
 
-/// 10 s: a time-sliced host finishes boot and every stem's first tick
-/// calibration (about 0.5 s idle, 1.5-3 s with ten tile processes on a 4-vCPU
-/// Intel macOS runner) well within it.
+/// 10 s: a time-sliced host boots every stem tile into its loop well within
+/// it. Tiles adopt the supervisor's tick rate instead of measuring their own
+/// (about 0.5 s idle, 1.5-3 s with ten tile processes on a 4-vCPU Intel macOS
+/// runner), so the bound keeps a wide margin.
 const boot_timeout_ns: i64 = 10 * std.time.ns_per_s;
-/// 10 s: once every stem loops, 1000 spine events drain in about 4 s even on
-/// a 4-vCPU host time-slicing ten busy-polling tile processes.
-const drain_timeout_ns: i64 = 10 * std.time.ns_per_s;
+/// 10 s without one more event audited: the drain has stalled. A total bound
+/// would be a throughput claim: the Windows CI runners drain 1000 spine events
+/// at about 55 events/s (18-20 s), while an audited count that stops
+/// advancing is a stall on every host.
+const drain_stall_ns: i64 = 10 * std.time.ns_per_s;
 
 /// Waits until every stem tile has run its first loop iteration, i.e. its CNC
 /// has left `BOOT` (`stk_cnc_liveness` moves it to `RUN`; only a HALT moves it
@@ -178,20 +181,25 @@ fn waitStemTilesLooping(sup: *Supervisor) !void {
     }
 }
 
-/// Waits until the run has audited at least `expected` events. The drain
-/// deadline starts only once every stem tile loops, so a slow boot cannot eat
-/// the processing budget. Fails, naming the shortfall, instead of returning
-/// with fewer events audited.
+/// Waits until the run has audited at least `expected` events. The stall
+/// window starts only once every stem tile loops, so a slow boot cannot eat
+/// it, and restarts with every event audited. Fails, naming the shortfall,
+/// instead of returning with fewer events audited.
 pub fn waitAudited(sup: *Supervisor, expected: u64) !void {
     try waitStemTilesLooping(sup);
-    const deadline = util.process.monotonicNanos() + drain_timeout_ns;
-    while (sup.snapshotProcessMetrics().audited < expected) {
-        if (util.process.monotonicNanos() >= deadline) {
+    var audited = sup.snapshotProcessMetrics().audited;
+    var deadline = util.process.monotonicNanos() + drain_stall_ns;
+    while (audited < expected) {
+        const now_audited = sup.snapshotProcessMetrics().audited;
+        if (now_audited != audited) {
+            audited = now_audited;
+            deadline = util.process.monotonicNanos() + drain_stall_ns;
+        } else if (util.process.monotonicNanos() >= deadline) {
             const snap = sup.snapshotProcessMetrics();
-            std.debug.print("stem_liveness: drain timed out: produced={d} audited={d}/{d}\n", .{
+            std.debug.print("stem_liveness: drain stalled: produced={d} audited={d}/{d}\n", .{
                 snap.produced, snap.audited, expected,
             });
-            return error.DrainTimedOut;
+            return error.DrainStalled;
         }
         util.process.sleepNanos(poll_ns);
     }
