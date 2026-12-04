@@ -279,7 +279,8 @@ The stem loop (`fd_stem.c` `stem_run1`) interleaves the following every iteratio
 6. **Output publication** — publish to downstream via `fd_stem_publish`.
 7. **Idle sleep (Tickoni deviation)** — after `STEM_IDLE_SPIN_MAX`
    consecutive idle iterations, an idle iteration ends with a bounded
-   `fd_log_sleep( STEM_IDLE_SLEEP_NS )` instead of spinning on. See
+   `fd_log_sleep` instead of spinning on, starting at `STEM_IDLE_SLEEP_NS`
+   and doubling per idle sleep up to `STEM_IDLE_SLEEP_MAX_NS`. See
    "Deviation: Bounded Sleep Instead of Pure Spin" below.
 
 Every iteration boundary is an interleaving point for shutdown, health, and
@@ -372,12 +373,28 @@ itself, so every stem tile gets it without per-tile code:
   callback resets the idle count. Backpressure and `poll_in = 0` are not
   idle: there is work waiting, so they never sleep.
 - After `STEM_IDLE_SPIN_MAX` (4096) consecutive idle iterations, each
-  further idle iteration ends with `fd_log_sleep( STEM_IDLE_SLEEP_NS )`
-  (100 μs, the same value as `wait.idle_sleep_ns`). The tile keeps sleeping on
-  every idle iteration until work arrives, so a genuinely idle tile costs a
-  few percent of a core, not a whole one. A burst of work is still picked up
-  by spinning, with no sleep latency, until the loop has been idle for the
-  spin budget again.
+  further idle iteration ends with an `fd_log_sleep`. The first sleep is
+  `STEM_IDLE_SLEEP_NS` (100 μs, the same value as `wait.idle_sleep_ns`), and
+  each further consecutive idle sleep doubles it, up to
+  `STEM_IDLE_SLEEP_MAX_NS` (800 μs, reached after 700 μs of sleeping). Any
+  progress resets both the spin count and the sleep. A burst of work is still
+  picked up by spinning, with no sleep latency, until the loop has been idle
+  for the spin budget again; a frag that arrives at a tile idle for longer
+  waits at most one 800 μs sleep at that hop.
+- **Why the sleep backs off.** An idle tile's CPU is its wake rate times the
+  cost of one wake, and the cost of a wake depends on the host, not on
+  Tickoni. A fixed 100 μs sleep wakes about 7,700 times a second (about 130 μs
+  measured per sleep on Apple silicon macOS), and the measured idle cost per
+  tile was then about 1 % of a core on the Apple silicon macOS runners, 3 to
+  5 % on the Linux runners and 16 % on the Intel macOS runners (25 % for
+  `metric`, which also polls its HTTP server once per wake): at that wake
+  rate, a timer wake of the Intel macOS virtual machine costs an estimated
+  20 μs, against about 2 μs measured on Apple silicon. Ten idle tiles on a 4-vCPU
+  Intel macOS runner then burnt 1.6 cores doing nothing. Backing off to
+  800 μs cuts the wake rate of a tile that stays idle by about eight times on
+  every host, so the idle cost no longer depends on how expensive the host's
+  timer wakes are. The cap stays below 1 ms so that every platform's
+  `fd_log_sleep` serves it at sub-millisecond resolution (see below).
 - The shutdown check and the housekeeping/credit events still run at the top
   of every iteration, so HALT is observed within one sleep and the heartbeat
   keeps advancing (see the staleness budget below).
@@ -795,8 +812,9 @@ Every Tickoni stem tile sets
 `STEM_LAZY` to 10 ms, so the worst gap is about 40 ms. The idle sleep (see
 "The same deviation in `fd_stem`") runs at most one async event per sleep, so
 for an idle tile the cycle is also bounded by `event_cnt` sleeps. With the
-measured sleep of about 1 ms on Windows (about 0.15 ms on Linux) and
-`event_cnt` of 20 or fewer, two cycles stay below about 40 ms as well. A
+idle sleep capped at 800 μs (about 1 ms with the host's timer slack, as the
+Windows high-resolution timer already measured) and `event_cnt` of 20 or
+fewer, two cycles stay below about 40 ms as well. A
 millisecond-granularity `Sleep(1)` of 9 to 15.6 ms would not stay below that:
 two cycles of a 7-event tkdiag would be 126 ms or more, which is why
 `fd_log_sleep` must not round sub-millisecond sleeps up to a timer tick. The supervisor's default
