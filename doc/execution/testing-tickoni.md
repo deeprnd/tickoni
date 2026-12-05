@@ -665,6 +665,17 @@ failed case and prints `log prefix: build/logs/<test-id>-` last. Substitute
 that ID in `ls build/logs/TEST_ID-*.log` to find every process file for the
 case.
 
+A test that opens a tile's log file must name it by the PID the supervisor
+recorded at spawn (`ChildRecord.numeric_pid` in `sup.process_state`, read before
+`stopProcess` frees it), not by `processDiagnosticPid(h.pid)` called later. On
+Windows the child id is a process handle, and reaping a tile closes it: a tile
+that exits on its own before teardown (a source tile such as `tkings` that has
+drained its feed) is reaped by the next health poll, after which the handle
+resolves to PID 0 and the derived path does not exist. POSIX ids are plain PIDs
+and stay valid after the reap, so the mistake passes on Linux and macOS and
+fails on Windows only when the reap wins the race, which slower CI runners make
+likely.
+
 The boundary for this lane is the directory: every test root under
 `src/tickoni/test/integration/` runs here, and nothing outside that directory
 does. Tickoni internals run through production-like paths (tile wiring,
