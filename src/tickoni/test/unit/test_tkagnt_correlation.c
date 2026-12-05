@@ -14,12 +14,17 @@
       staged for it is the scope with request_id == ordinal, no declared prompt
       hash, and the bytes of the prompt its reference names, from the prompt
       table.  The run keeps the request's trace id.
-   2. A request naming an absent tier, a prompt the table does not hold, a
+   2. An embedding request with no configured tier, a missing prompt, a
       malformed request, and a router verdict outside the contract each end in
       a resolved run with the right outcome and no model record to wait for;
       none stages a request.
    3. A request fragment of the wrong size, or not a whole message, admits
-      nothing and is counted.
+      nothing and is counted.  So is every fragment DURING_FRAG refuses (an
+      unknown input, a wrong sig for the link, an empty or oversized fragment,
+      a chunk outside the input's range, a malformed run-end): it is staged as
+      a drop, and AFTER_FRAG counts it once in transport_dropped and admits or
+      feeds nothing (SEC-21).  A drop replaces a stale stage that fd_stem
+      abandoned.
    4. New requests are held back (before_frag == -1) exactly while there is no
       free slot or run entry.
    5. A result completes the one pending dispatch on its instance and no other:
@@ -52,9 +57,12 @@ stub_route( TkAgentRouteQuery const * q ) {
     TkAgentRouteDirective d; memset( &d, 0, sizeof(d) );
     d.verdict = TK_AGENT_ROUTE_DENY_INVALID; d.tier = TK_AGENT_TIER_NONE;
     if( q->request_type!=TK_AGENT_REQ_CHAT && q->request_type!=TK_AGENT_REQ_EMBEDDING ) return d;
-    if( q->requested_tier>=TK_AGENT_TIER_COUNT ) return d;
-    d.tier = q->requested_tier;
-    d.verdict = ((q->configured_mask>>q->requested_tier)&1U) ? TK_AGENT_ROUTE_DISPATCH : TK_AGENT_ROUTE_DENY_ABSENT_TIER;
+    uint8_t tier = q->request_type==TK_AGENT_REQ_EMBEDDING ? TK_AGENT_TIER_EMBEDDING : q->requested_tier;
+    if( q->request_type==TK_AGENT_REQ_CHAT && !tk_agent_tier_is_chat( tier ) ) return d;
+    if( q->request_type==TK_AGENT_REQ_EMBEDDING && q->requested_tier!=TK_AGENT_TIER_NONE &&
+        q->requested_tier!=TK_AGENT_TIER_EMBEDDING ) return d;
+    d.tier = tier;
+    d.verdict = ((q->configured_mask>>tier)&1U) ? TK_AGENT_ROUTE_DISPATCH : TK_AGENT_ROUTE_DENY_ABSENT_TIER;
     if( g_bad_directive==2 ) { d.verdict = TK_AGENT_ROUTE_DISPATCH; d.tier = 10; }   /* a tier that is not configured */
     if( g_bad_directive==3 ) { d.verdict = 99; }                                      /* an unknown verdict */
     return d;
@@ -98,6 +106,7 @@ ctx_init( tkagnt_ctx_t * ctx ) {
     ctx->model_in [TIER_LOW]    = 1UL; ctx->model_out[TIER_LOW]    = 0UL;
     ctx->model_in [TIER_MEDIUM] = 2UL; ctx->model_out[TIER_MEDIUM] = 1UL;
     ctx->configured_mask = (uint16_t)((1U<<TIER_LOW)|(1U<<TIER_MEDIUM));
+    ctx->tier = TIER_LOW;
     for( ulong i=0UL; i<TKAGNT_MAX_INS; i++ ) ctx->in_tier[i] = -1;
     ctx->in_tier[1] = TIER_LOW; ctx->in_tier[2] = TIER_MEDIUM;
     tk_mp_rx_init( &ctx->rx[1], TK_MP_DIR_RESULT,  g_rx + 1UL*TK_MP_MAX_MESSAGE_BYTES, TKAGNT_PARTIAL_TIMEOUT_NS );
@@ -114,6 +123,7 @@ deliver( tkagnt_ctx_t * ctx, ulong in_idx, uint8_t const * frag, ulong sz, int s
     ctx->stage_is_req = 0;
     ctx->stage_in = in_idx; ctx->stage_sz = sz; ctx->stage_som = som; ctx->stage_eom = eom;
     ctx->stage_valid = 1;
+    ctx->stage_drop  = 0;
     tkagnt_after_frag( ctx, in_idx, 0UL, 0UL, sz, 0UL, 0UL, NULL );
 }
 
@@ -192,6 +202,7 @@ deliver_request( tkagnt_ctx_t * ctx, TkAgentRequestMsg const * req ) {
     ctx->stage_in     = ctx->req_in;
     ctx->stage_sz     = sizeof(*req);
     ctx->stage_valid  = 1;
+    ctx->stage_drop   = 0;
     tkagnt_after_frag( ctx, ctx->req_in, 0UL, 0UL, sizeof(*req), 0UL, 0UL, NULL );
 }
 
@@ -239,7 +250,7 @@ static void
 test_admission_stages_the_model_request( void ) {
     tkagnt_ctx_t * ctx = &g_ctx; ctx_init( ctx );
     ulong prompt_len = 3UL*TK_MP_FRAG_PAYLOAD_MAX + 5UL;     /* a model request spanning four fragments */
-    admit( ctx, 11UL, TIER_LOW, prompt_len );
+    admit( ctx, 11UL, TIER_MEDIUM, prompt_len );  /* the request's tier does not choose the route */
 
     CHECK( ctx->admitted==1UL, "the request is admitted as ordinal 1" );
     tkagnt_run_t * r = tkagnt_run_at( ctx, 1UL );
@@ -263,16 +274,17 @@ test_denials_resolve_without_a_model_record( void ) {
     tkagnt_ctx_t * ctx = &g_ctx; ctx_init( ctx );
     install_prompt( 10UL );
 
-    admit( ctx, 1UL, 8 /* high: not configured */, 10UL );
+    TkAgentRequestMsg req = build_request( 1UL, TK_AGENT_REQ_EMBEDDING, TK_AGENT_TIER_NONE, 10UL );
+    deliver_request( ctx, &req );
     tkagnt_run_t * r = tkagnt_run_at( ctx, 1UL );
     CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_ABSENT_TIER && r->has_model_record==0, "an absent tier is denied at routing" );
     CHECK( r->slot==-1 && !ctx->slots[0].used, "a denied request stages nothing" );
 
-    /* A chat request that names no tier. */
-    TkAgentRequestMsg req = build_request( 2UL, TK_AGENT_REQ_CHAT, TK_AGENT_TIER_NONE, 10UL );
+    /* A request with an unsupported type. */
+    req = build_request( 2UL, 99U, TK_AGENT_TIER_NONE, 10UL );
     deliver_request( ctx, &req );
     r = tkagnt_run_at( ctx, 2UL );
-    CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_INVALID_REQUEST, "an unnamed tier is an invalid request" );
+    CHECK( r->state==RUN_RESOLVED && r->outcome==TK_AGENT_OUT_DENY_INVALID_REQUEST, "an unsupported request type is invalid" );
 
     /* Unterminated string field in the scope. */
     req = build_request( 3UL, TK_AGENT_REQ_CHAT, TIER_LOW, 10UL );
@@ -494,25 +506,34 @@ test_during_frag_stages_only_what_the_link_may_carry( void ) {
 
     /* The abandoned-fragment case: fd_stem skips AFTER_FRAG when the producer
        overran the reader, so a stale stage must not survive into the next
-       AFTER_FRAG.  Any invalid next fragment clears it first. */
+       AFTER_FRAG.  Any invalid next fragment replaces it with a drop. */
     tkagnt_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_AGENT_REQUEST, IN_WMARK+1UL, sz, whole );
-    CHECK( ctx->stage_valid==0, "an invalid fragment clears a stale staged one" );
+    CHECK( ctx->stage_valid==1 && ctx->stage_drop==1, "an invalid fragment replaces a stale staged one with a drop" );
+    CHECK( ctx->transport_dropped==0UL, "DURING_FRAG counts nothing" );
     tkagnt_after_frag( ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
-    CHECK( ctx->admitted==0UL && ctx->transport_dropped==0UL, "AFTER_FRAG after an abandoned fragment feeds nothing" );
+    CHECK( ctx->admitted==0UL, "AFTER_FRAG after an abandoned fragment admits nothing" );
+    CHECK( ctx->transport_dropped==1UL, "and counts the invalid fragment once" );
 
-    struct { char const * name; ulong in_idx; ulong sig; ulong chunk; ulong sz; } bad[] = {
-        { "wrong sig for the request input",  0UL, TK_LINK_SIG_MODEL_RESULT,  IN_CHUNK0,     sz },
-        { "request sig on a result input",    1UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     sz },
-        { "empty fragment",                   0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     0UL },
-        { "over the link MTU",                0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     (ulong)TK_MP_LINK_MTU+1UL },
-        { "chunk below the input's range",    0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0-1UL, sz },
-        { "input index beyond in_cnt",        3UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     sz },
+    struct { char const * name; ulong in_idx; ulong sig; ulong chunk; ulong sz; ulong ctl; } bad[] = {
+        { "wrong sig for the request input",  0UL, TK_LINK_SIG_MODEL_RESULT,  IN_CHUNK0,     sz,                        whole },
+        { "request sig on a result input",    1UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     sz,                        whole },
+        { "empty fragment",                   0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     0UL,                       whole },
+        { "over the link MTU",                0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     (ulong)TK_MP_LINK_MTU+1UL, whole },
+        { "chunk below the input's range",    0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0-1UL, sz,                        whole },
+        { "input index beyond in_cnt",        3UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0,     sz,                        whole },
+        { "run-end of the wrong size",        0UL, TK_LINK_SIG_RUN_END,       IN_CHUNK0,     sizeof(TkRunEndMsg)+1UL,   whole },
+        { "run-end not one whole fragment",   0UL, TK_LINK_SIG_RUN_END,       IN_CHUNK0,     sizeof(TkRunEndMsg),       fd_frag_meta_ctl( 0UL, 1, 0, 0 ) },
     };
     for( ulong i=0UL; i<sizeof(bad)/sizeof(bad[0]); i++ ) {
-        tkagnt_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0, sz, whole );   /* a valid stage to be cleared */
-        tkagnt_during_frag( ctx, bad[i].in_idx, 0UL, bad[i].sig, bad[i].chunk, bad[i].sz, whole );
-        if( ctx->stage_valid!=0 ) fprintf( stderr, "case failed: %s\n", bad[i].name );
-        CHECK( ctx->stage_valid==0, "an invalid fragment must not be staged" );
+        uint64_t before = ctx->transport_dropped;
+        tkagnt_during_frag( ctx, 0UL, 0UL, TK_LINK_SIG_AGENT_REQUEST, IN_CHUNK0, sz, whole );   /* a valid stage to be replaced */
+        tkagnt_during_frag( ctx, bad[i].in_idx, 0UL, bad[i].sig, bad[i].chunk, bad[i].sz, bad[i].ctl );
+        if( ctx->stage_drop!=1 ) fprintf( stderr, "not staged as a drop: %s\n", bad[i].name );
+        CHECK( ctx->stage_valid==1 && ctx->stage_drop==1, "an invalid fragment is staged as a drop" );
+        tkagnt_after_frag( ctx, bad[i].in_idx, 0UL, 0UL, 0UL, 0UL, 0UL, NULL );
+        if( ctx->transport_dropped!=before+1UL ) fprintf( stderr, "not counted: %s\n", bad[i].name );
+        CHECK( ctx->transport_dropped==before+1UL, "AFTER_FRAG counts each refused fragment once" );
+        CHECK( ctx->admitted==0UL && ctx->end_seen==0, "a refused fragment admits nothing and ends nothing" );
     }
 }
 

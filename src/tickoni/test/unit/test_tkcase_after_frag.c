@@ -9,7 +9,7 @@
    Proves:
    1. The first event opens the case: a nonzero case id, state active, and the
       scope the event names (an agent request's workflow, actor and account; a
-      payment's account).  A RECORD_CASE_CREATION record goes to tkaudt, ahead
+      order intent's account).  A RECORD_CASE_CREATION record goes to tkaudt, ahead
       of the event, with the case id, the event's offset and trace, and the
       payload basket_id = case id with zero counts.
    2. Every event is stamped with the case id and forwarded, otherwise
@@ -20,9 +20,11 @@
       state completed, and the shutdown gate set.  A one-event run opens and
       closes on the same event (two audit publishes in one iteration: the
       reason STEM_BURST is 2).  Without an event count the case stays open.
-   5. DURING_FRAG stages only, clears a stale stage first, and rejects a wrong
-      sig, a wrong size and a chunk outside the input's range; AFTER_FRAG with
-      nothing staged publishes and commits nothing.
+   5. DURING_FRAG stages only and overwrites a stale stage first.  A wrong
+      sig, a wrong size and a chunk outside the input's range are each staged
+      as a drop; AFTER_FRAG counts each once in transport_dropped and
+      publishes, attaches and opens nothing (SEC-21: no silent drop).
+      AFTER_FRAG with nothing staged commits nothing.
    6. Two runs draw different case ids (a case id is generated, not derived).
    7. With tkrepl in the topology, every event appended to the capsule also goes
       to tkrepl as forwarded, and the event that closes the case is followed
@@ -52,8 +54,8 @@ static uint8_t g_mcache_mem[ TKCASE_OUT_MAX ][ FD_MCACHE_FOOTPRINT( OUT_DEPTH, 0
 static TkEvent g_capsule[ CAPSULE_CAP ];
 
 /* Each output's dcache range, disjoint from the input's and from each other. */
-static ulong const OUT_CHUNK0[ TKCASE_OUT_MAX ] = {  40UL, 160UL, 280UL, 400UL };
-static ulong const OUT_WMARK [ TKCASE_OUT_MAX ] = { 140UL, 260UL, 380UL, 500UL };
+static ulong const OUT_CHUNK0[ TKCASE_OUT_MAX ] = {  40UL, 160UL, 280UL };
+static ulong const OUT_WMARK [ TKCASE_OUT_MAX ] = { 140UL, 260UL, 380UL };
 
 typedef struct {
     fd_frag_meta_t *  mcaches[ TKCASE_OUT_MAX ];
@@ -128,12 +130,23 @@ agent_event( uint64_t offset ) {
 }
 
 static TkEvent
-payment_event( uint64_t offset ) {
+order_event( uint64_t offset ) {
     TkEvent ev = agent_event( offset );
     memset( &ev.body, 0, sizeof(ev.body) );
-    ev.kind = TK_EVENT_KIND_PAYMENT;
-    ev.body.payment.account_id   = 77U;
-    ev.body.payment.amount_cents = 2000;
+    ev.kind = TK_EVENT_KIND_ORDER_INTENT;
+    ev.body.order_intent.account_id     = 77U;
+    ev.body.order_intent.notional_cents = 2000;
+    return ev;
+}
+
+static TkEvent
+run_end_event( uint64_t count ) {
+    TkEvent ev;
+    memset( &ev, 0, sizeof(ev) );
+    ev.version = TK_EVENT_WIRE_VERSION;
+    ev.kind = TK_EVENT_KIND_RUN_END;
+    ev.body.run_end.next_offset[TK_EVENT_SOURCE_TKGATE] = count;
+    ev.body.run_end.next_ordinal = count;
     return ev;
 }
 
@@ -186,22 +199,22 @@ test_first_event_opens_the_case( void ) {
     CHECK( ctx.case_audit_emitted==1UL && ctx.input_exhausted==0, "the case is open, the run goes on" );
 
     tkcase_ctx_t p; fake_stem_t g; fake_stem_init( &g ); ctx_init( &p, 0UL, 12U );
-    TkEvent pay = payment_event( 0 );
+    TkEvent pay = order_event( 0 );
     feed( &p, &g, &pay );
-    CHECK( p.scope.account_id==77UL && p.scope.actor_id==0UL && p.scope.workflow[0]==0, "a payment names only its account" );
+    CHECK( p.scope.account_id==77UL && p.scope.actor_id==0UL && p.scope.workflow[0]==0, "an order intent names only its account" );
 }
 
 static void
-test_every_event_is_attached_and_forwarded_to_both_outputs( void ) {
+test_every_event_is_attached_and_forwarded_to_policy( void ) {
     tkcase_ctx_t ctx; fake_stem_t f; fake_stem_init( &f ); ctx_init( &ctx, 0UL, 21U );
     for( uint64_t i=0UL; i<4UL; i++ ) {
         TkEvent ev = agent_event( i );
         feed( &ctx, &f, &ev );
     }
     uint64_t case_id = ctx.scope.case_id;
-    CHECK( ctx.consumed==4UL && ctx.forwarded==8UL, "four events, eight forwarded fragments" );
-    CHECK( f.seqs[TKCASE_OUT_POLY]==4UL && f.seqs[TKCASE_OUT_DISP]==4UL, "each event goes once to tkpoly and once to tkdisp" );
-    for( ulong o=TKCASE_OUT_POLY; o<=TKCASE_OUT_DISP; o++ ) {
+    CHECK( ctx.consumed==4UL && ctx.forwarded==4UL, "four events, four policy fragments" );
+    CHECK( f.seqs[TKCASE_OUT_POLY]==4UL, "each event goes once to tkpoly" );
+    for( ulong o=TKCASE_OUT_POLY; o<=TKCASE_OUT_POLY; o++ ) {
         for( uint64_t i=0UL; i<4UL; i++ ) {
             fd_frag_meta_t const * meta = published( &f, o, i );
             CHECK( meta->sig==TK_LINK_SIG_EVENT && meta->sz==TK_EVENT_SIZE, "a whole TkEvent fragment" );
@@ -229,22 +242,27 @@ test_the_last_event_closes_the_case( void ) {
         feed( &ctx, &f, &ev );
         if( i<2UL ) CHECK( ctx.input_exhausted==0 && ctx.scope.state==TK_CASE_STATE_ACTIVE, "the case stays open before the last event" );
     }
+    CHECK( ctx.scope.state==TK_CASE_STATE_ACTIVE, "the last data event leaves the case open" );
+    TkEvent end = run_end_event( 3UL );
+    feed( &ctx, &f, &end );
     CHECK( ctx.scope.state==TK_CASE_STATE_COMPLETED, "the last event closes the case" );
     CHECK( ctx.input_exhausted==1, "and sets the shutdown gate" );
     CHECK( f.seqs[TKCASE_OUT_AUDIT]==2UL && ctx.case_audit_emitted==2UL, "two lifecycle records in all" );
     CHECK( case_record_is( &f, 1UL, RECORD_CASE_COMPLETION, ctx.scope.case_id, 2UL, 3UL ), "a completion record with the last event's offset and the event count" );
-    CHECK( f.seqs[TKCASE_OUT_POLY]==3UL && f.seqs[TKCASE_OUT_DISP]==3UL, "the last event is still forwarded" );
+    CHECK( f.seqs[TKCASE_OUT_POLY]==4UL, "three events and the run-end go to tkpoly" );
 
     /* One event: opened and closed on the same event, two audit publishes in
        one iteration. */
     tkcase_ctx_t one; fake_stem_t g; fake_stem_init( &g ); ctx_init( &one, 1UL, 32U );
     TkEvent ev = agent_event( 0 );
     feed( &one, &g, &ev );
+    TkEvent one_end = run_end_event( 1UL );
+    feed( &one, &g, &one_end );
     CHECK( g.seqs[TKCASE_OUT_AUDIT]==2UL, "creation and completion in one iteration" );
     CHECK( case_record_is( &g, 0UL, RECORD_CASE_CREATION,   one.scope.case_id, 0UL, 1UL ), "creation first" );
     CHECK( case_record_is( &g, 1UL, RECORD_CASE_COMPLETION, one.scope.case_id, 0UL, 1UL ), "then completion" );
-    CHECK( g.cr_avail[TKCASE_OUT_AUDIT]==OUT_DEPTH-2UL && g.cr_avail[TKCASE_OUT_POLY]==OUT_DEPTH-1UL,
-           "two credits on the audit link, one on each event link: within STEM_BURST" );
+    CHECK( g.cr_avail[TKCASE_OUT_AUDIT]==OUT_DEPTH-2UL && g.cr_avail[TKCASE_OUT_POLY]==OUT_DEPTH-2UL,
+           "one credit per audit record and per policy fragment" );
 }
 
 static void
@@ -254,27 +272,43 @@ test_during_frag_stages_only_and_rejects_bad_fragments( void ) {
     memcpy( g_buf + IN_CHUNK0*CHUNK_BYTES, &ev, sizeof(ev) );
 
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==1, "a well-formed event is staged" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "a well-formed event is staged" );
     CHECK( ctx.consumed==0UL && ctx.scope.state==TK_CASE_STATE_NONE && ctx.capsule_count==0UL &&
            f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "staging commits and publishes nothing" );
 
     /* The abandoned-fragment case: an invalid fragment after a valid,
-       never-committed one leaves nothing to commit. */
+       never-committed one replaces it with a drop, so nothing is committed. */
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_WMARK+1UL, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a chunk above the input range clears the stale stage" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==1, "a chunk above the input range replaces the stale stage with a drop" );
+    CHECK( ctx.transport_dropped==0UL, "DURING_FRAG counts nothing" );
     tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
-    CHECK( ctx.consumed==0UL && f.seqs[0]==0UL && f.seqs[2]==0UL, "AFTER_FRAG with nothing staged commits nothing" );
+    CHECK( ctx.transport_dropped==1UL, "AFTER_FRAG counts the refused fragment" );
+    CHECK( ctx.consumed==0UL && ctx.capsule_count==0UL && ctx.scope.state==TK_CASE_STATE_NONE &&
+           f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "a refused fragment opens, attaches and publishes nothing" );
 
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0-1UL, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a chunk below the input range is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_CASE_AUDIT, IN_CHUNK0, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==0, "a fragment that is not an event is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, TK_EVENT_SIZE-1UL, 0UL );
-    CHECK( ctx.stage_valid==0, "a short event is rejected" );
-    tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_CHUNK0, 0UL, 0UL );
-    CHECK( ctx.stage_valid==0, "an empty fragment is rejected" );
+    struct { char const * name; ulong sig; ulong chunk; ulong sz; } bad[] = {
+        { "chunk below the input range", TK_LINK_SIG_EVENT,      IN_CHUNK0-1UL, TK_EVENT_SIZE },
+        { "not an event",                TK_LINK_SIG_CASE_AUDIT, IN_CHUNK0,     TK_EVENT_SIZE },
+        { "short event",                 TK_LINK_SIG_EVENT,      IN_CHUNK0,     TK_EVENT_SIZE-1UL },
+        { "empty fragment",              TK_LINK_SIG_EVENT,      IN_CHUNK0,     0UL },
+    };
+    for( ulong i=0UL; i<sizeof(bad)/sizeof(bad[0]); i++ ) {
+        ulong before = ctx.transport_dropped;
+        tkcase_during_frag( &ctx, 0UL, 0UL, bad[i].sig, bad[i].chunk, bad[i].sz, 0UL );
+        if( ctx.stage_drop!=1 ) fprintf( stderr, "not staged as a drop: %s\n", bad[i].name );
+        CHECK( ctx.stage_valid==1 && ctx.stage_drop==1, "a refused fragment is staged as a drop" );
+        tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
+        if( ctx.transport_dropped!=before+1UL ) fprintf( stderr, "not counted: %s\n", bad[i].name );
+        CHECK( ctx.transport_dropped==before+1UL, "each refused fragment is counted once" );
+    }
+    CHECK( ctx.consumed==0UL && ctx.capsule_count==0UL && ctx.forwarded==0UL &&
+           f.seqs[0]==0UL && f.seqs[1]==0UL && f.seqs[2]==0UL, "no refused fragment is committed" );
+
+    tkcase_after_frag( &ctx, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, &f.stem );
+    CHECK( ctx.transport_dropped==5UL, "AFTER_FRAG with nothing staged counts nothing" );
+
     tkcase_during_frag( &ctx, 0UL, 0UL, TK_LINK_SIG_EVENT, IN_WMARK, TK_EVENT_SIZE, 0UL );
-    CHECK( ctx.stage_valid==1, "the input range is inclusive at its watermark" );
+    CHECK( ctx.stage_valid==1 && ctx.stage_drop==0, "the input range is inclusive at its watermark" );
 }
 
 static void
@@ -299,8 +333,10 @@ test_the_replay_link_streams_the_capsule( void ) {
         h = tk_capsule_hash_append( h, &g_capsule[i] );
         if( i<2UL ) CHECK( f.seqs[TKCASE_OUT_REPL]==i+1UL, "one fragment to tkrepl per event before the close" );
     }
+    TkEvent end = run_end_event( 3UL );
+    feed( &ctx, &f, &end );
     CHECK( ctx.capsule_hash==h, "the capsule hash folds every event as appended" );
-    CHECK( f.seqs[TKCASE_OUT_REPL]==4UL, "three events and the summary to tkrepl" );
+    CHECK( f.seqs[TKCASE_OUT_REPL]==5UL, "three events, the summary and run-end to tkrepl" );
     for( uint64_t i=0UL; i<3UL; i++ ) {
         fd_frag_meta_t const * meta = published( &f, TKCASE_OUT_REPL, i );
         CHECK( meta->sig==TK_LINK_SIG_EVENT && meta->sz==TK_EVENT_SIZE, "a whole TkEvent fragment" );
@@ -314,15 +350,17 @@ test_the_replay_link_streams_the_capsule( void ) {
     CHECK( m->event_count==3UL && m->first_source_offset==0UL && m->last_source_offset==2UL, "naming the capsule's events" );
     CHECK( m->capsule_hash==h, "and their capsule hash" );
     CHECK( m->trace_id[0]==(uint8_t)(0x40 + 2), "with the closing event's trace" );
-    CHECK( f.cr_avail[TKCASE_OUT_REPL]==OUT_DEPTH-4UL, "one credit per fragment" );
-    CHECK( ctx.forwarded==6UL, "the forwarded count stays tkpoly and tkdisp only" );
+    CHECK( f.cr_avail[TKCASE_OUT_REPL]==OUT_DEPTH-5UL, "one credit per fragment" );
+    CHECK( ctx.forwarded==3UL, "the forwarded count includes only data events to tkpoly" );
 
     /* One event: the event and the summary in one iteration. */
     tkcase_ctx_t one; fake_stem_t g; fake_stem_init( &g ); ctx_init( &one, 1UL, 62U );
     one.has_repl = 1;
     TkEvent ev = agent_event( 0 );
     feed( &one, &g, &ev );
-    CHECK( g.seqs[TKCASE_OUT_REPL]==2UL && g.cr_avail[TKCASE_OUT_REPL]==OUT_DEPTH-2UL, "two publishes on the replay link: within STEM_BURST" );
+    TkEvent one_end = run_end_event( 1UL );
+    feed( &one, &g, &one_end );
+    CHECK( g.seqs[TKCASE_OUT_REPL]==3UL && g.cr_avail[TKCASE_OUT_REPL]==OUT_DEPTH-3UL, "summary and run-end share one iteration within STEM_BURST" );
 
     /* Without tkrepl nothing goes to output 3. */
     tkcase_ctx_t none; fake_stem_t n; fake_stem_init( &n ); ctx_init( &none, 1UL, 63U );
@@ -333,7 +371,7 @@ test_the_replay_link_streams_the_capsule( void ) {
 int
 main( void ) {
     test_first_event_opens_the_case();
-    test_every_event_is_attached_and_forwarded_to_both_outputs();
+    test_every_event_is_attached_and_forwarded_to_policy();
     test_the_last_event_closes_the_case();
     test_during_frag_stages_only_and_rejects_bad_fragments();
     test_case_ids_are_generated_per_run();

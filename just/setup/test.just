@@ -43,9 +43,10 @@ test-unit-infra-all:
     just test-unit-infra-tooling
 
 # ── Setup: Audit fixture generation ──────────────────────────────────────
-# Regenerates fixture files under src/tickoni/test/fixtures/ by running
-# test + integration-test lanes with TK_GEN_FIXTURES=1.
+# Regenerates the committed audit fixtures under src/tickoni/test/fixtures/
+# by running the integration lane with -Dtk-gen-fixtures=true. Without that
+# flag the fixture tests only compare, so a lane run never changes the tree.
 #
-# After the fixtures change, run `just test-unit-tk` to verify.
+# Review the fixture diff, then run `just test-integration-tk` to verify.
 gen-audit-fixtures:
-    TK_GEN_FIXTURES=1 ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dzig-version="$(zig version)" test-integration-tk
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dtk-gen-fixtures=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk

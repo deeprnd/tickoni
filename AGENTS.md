@@ -300,12 +300,14 @@ Do not change these assumptions without explicit approval:
 - Approved execution, when enabled, must go through `tkexec` with policy,
   human approval, signed action envelope, deterministic action id, audit
   before/after records, and downstream read-back.
-- TigerBeetle is the authoritative finance database for balances, transfers,
-  fills, and accounting state. Agents, UI, `tkgate`, `tkmodl`, and `tkadpt`
-  must not connect to it directly.
-- DuckDB is for market data, analytics, backtests, research tables, and local
-  analytical projections. Do not treat DuckDB analytics state as authoritative
-  balances, fills, transfers, or accounting truth.
+- RocksDB is the sole persistent storage engine for all data: cache, time-series,
+  tabular, audit, and ledger. It is already built by Firedancer cross-platform
+  with LZ4/zstd/snappy support. All data access goes through tiles; agents, UI,
+  `tkgate`, `tkmodl`, and `tkadpt` must not open RocksDB instances directly.
+- Yamori is the analytical computation layer on top of RocksDB. It provides
+  aggregations, resampling, and vectorized operations for analytics, backtests,
+  and research. Do not treat Yamori results as authoritative financial state —
+  that comes from `tkledg` (the ledger tile) backed by RocksDB.
 - Markdown files are human-authored memory, theses, policies, company notes,
   runbooks, and operating context. Do not treat Markdown as deterministic
   runtime truth unless it is explicitly versioned and captured into audit or
@@ -379,9 +381,10 @@ These are mandatory unless the user explicitly directs otherwise.
   boundaries clearer, especially for model providers, financial adapters,
   storage backends, and policy evaluators. Do not add patterns for abstraction's
   sake.
-- Keep storage roles explicit: Markdown is memory/policies/notes, DuckDB is
-  analytics/backtests/market data, and TigerBeetle is balances/transfers/fills/
-  accounting. Do not blur these roles for convenience.
+- Keep storage roles explicit: Markdown is memory/policies/notes, RocksDB is
+  the sole persistent data store (cache, time-series, tabular, audit, ledger),
+  and Yamori is the analytical computation layer on top of RocksDB. Do not blur
+  these roles for convenience.
 - Do not introduce hidden state. State must be reconstructable from
   authenticated events, accepted requests, deterministic case order, audit
   records, evidence references, and replay capsules.
@@ -482,9 +485,9 @@ Stop and get guidance before:
   replay substitution rules,
 - changing public API contracts for `tkgate`, CaseOps, agent daemon sessions,
   model requests, tool requests, adapter requests, or approval actions,
-- changing storage roles for Markdown, DuckDB, or TigerBeetle,
-- changing TigerBeetle balance, transfer, fill, accounting, idempotency, or
-  read-back assumptions,
+- changing storage roles for Markdown, RocksDB, or Yamori,
+- changing RocksDB column family schema, key encoding, or Yamori analytics
+  integration,
 - changing LLM-server/provider access rules, token budgets, retry limits,
   context limits, model allowlists, or replay behavior for model outputs,
 - changing financial adapter authority for trading, crypto, payment, risk, or

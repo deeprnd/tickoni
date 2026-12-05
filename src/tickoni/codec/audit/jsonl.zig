@@ -1,10 +1,11 @@
 //! Audit event JSONL serialization.
 //!
 //! Converts `schema.AuditEvent` records into one-line JSON for the append-only
-//! audit log. Handles all 14 payload record types (source_event, normalization,
+//! audit log. Handles every payload record type (source_event, normalization,
 //! policy_decision, model_call, financial_adapter_call, proposal,
 //! destination_check, limit_check, approval_required, denial,
-//! telemetry_checkpoint, replay_result, deduplication, case_creation).
+//! telemetry_checkpoint, replay_result, deduplication, case_creation,
+//! case_completion, agent_tier_change).
 //!
 //! Usage: call `formatJsonLine` with an AuditEvent and a `std.io.Writer` to
 //! emit a single JSONL record followed by a newline.
@@ -51,6 +52,7 @@ pub fn formatJsonLine(event: schema.AuditEvent, writer: anytype) !void {
         .deduplication => "deduplication",
         .case_creation => "case_creation",
         .case_completion => "case_completion",
+        .agent_tier_change => "agent_tier_change",
     };
     try writer.print("\"record_type\":\"{s}\",", .{record_type});
     try writer.writeAll("\"payload\":");
@@ -83,7 +85,10 @@ fn writePayloadJson(payload: schema.AuditEvent.Payload, writer: anytype) !void {
             try writer.print("\"catalog_schema_version\":{d},", .{p.catalog_schema_version});
             try writer.print("\"taxonomy_id\":\"{s}\",", .{std.mem.sliceTo(&p.taxonomy_id, 0)});
             try writer.print("\"taxonomy_version\":{d},", .{p.taxonomy_version});
-            try writer.print("\"classification_code\":\"{s}\"", .{std.mem.sliceTo(&p.classification_code, 0)});
+            try writer.print("\"classification_code\":\"{s}\",", .{std.mem.sliceTo(&p.classification_code, 0)});
+            try writer.print("\"account_value_cents\":{d},", .{p.account_value_cents});
+            try writer.print("\"ticker_exposure_cents\":{d},", .{p.ticker_exposure_cents});
+            try writer.print("\"sector_exposure_cents\":{d}", .{p.sector_exposure_cents});
             try writer.writeAll("}");
         },
         .model_call => |p| {
@@ -172,6 +177,12 @@ fn writePayloadJson(payload: schema.AuditEvent.Payload, writer: anytype) !void {
             try writer.print("\"instrument_count\":{d},", .{p.instrument_count});
             try writer.print("\"rejected_count\":{d},", .{p.rejected_count});
             try writer.print("\"total_allocated_cents\":{d}", .{p.total_allocated_cents});
+            try writer.writeAll("}");
+        },
+        .agent_tier_change => |p| {
+            try writer.writeAll("{");
+            try writer.print("\"previous_tier\":{d},", .{p.previous_tier});
+            try writer.print("\"tier\":{d}", .{p.tier});
             try writer.writeAll("}");
         },
     }
@@ -300,7 +311,7 @@ test "jsonl formatJsonLine produces consistent hash for same event" {
     std.mem.copyForwards(u8, &event.header.isolation_tier, "retail");
     std.mem.copyForwards(u8, &event.header.release_digest, "abc123");
     std.mem.copyForwards(u8, &event.payload.source_event.source_system, "test");
-    std.mem.copyForwards(u8, &event.payload.source_event.event_type, "payment_initiate");
+    std.mem.copyForwards(u8, &event.payload.source_event.event_type, "trading_order.propose");
     const expected_hash = hash.computeRecordHash(event);
     event.header.record_hash = expected_hash;
 
@@ -316,4 +327,96 @@ test "jsonl formatJsonLine produces consistent hash for same event" {
     const j2 = w2.buffered();
     try std.testing.expectEqual(j1.len, j2.len);
     try std.testing.expectEqualSlices(u8, j1[0 .. j1.len - 1], j2[0 .. j2.len - 1]);
+}
+
+test "the host platform fields do not change the record hash" {
+    // platform_tier and isolation_tier are provenance: the same inputs must
+    // chain identically on every OS (doc/knowledge/platform-tiers.md), so the
+    // record hash covers neither. The policy version is covered.
+    var event = schema.AuditEvent{
+        .header = .{
+            .schema_version = schema.audit_schema_version,
+            .run_id = 1,
+            .seq = 1,
+            .source_offset = 1,
+            .tile_id = std.mem.zeroes([6]u8),
+            .logical_actor_id = 0,
+            .policy_version = std.mem.zeroes([32]u8),
+            .capability_envelope_id = 0,
+            .timestamp_ns = 0,
+            .prev_hash = 0,
+            .record_hash = 0,
+            .version = std.mem.zeroes([64]u8),
+            .platform_tier = std.mem.zeroes([64]u8),
+            .isolation_tier = std.mem.zeroes([64]u8),
+            .release_digest = std.mem.zeroes([64]u8),
+            .manifest_id = std.mem.zeroes([64]u8),
+        },
+        .payload = .{ .source_event = .{
+            .source_system = std.mem.zeroes([16]u8),
+            .event_type = std.mem.zeroes([32]u8),
+            .raw_hash = 1,
+        } },
+    };
+    std.mem.copyForwards(u8, &event.header.policy_version, "trading_order.v1");
+    std.mem.copyForwards(u8, &event.header.platform_tier, "linux-x86_64");
+    const on_linux = hash.computeRecordHash(event);
+    @memset(&event.header.platform_tier, 0);
+    std.mem.copyForwards(u8, &event.header.platform_tier, "windows-arm64");
+    std.mem.copyForwards(u8, &event.header.isolation_tier, "anything");
+    try std.testing.expectEqual(on_linux, hash.computeRecordHash(event));
+    @memset(&event.header.policy_version, 0);
+    std.mem.copyForwards(u8, &event.header.policy_version, "trading_order.v2");
+    try std.testing.expect(on_linux != hash.computeRecordHash(event));
+}
+
+test "the release identity is hashed, and a full 64-character manifest id survives JSONL" {
+    // version-identity.md, section 3: version, release_digest (the source
+    // commit) and manifest_id (64 hex, no NUL) are on every record, and the
+    // record hash covers all three.
+    var event = schema.AuditEvent{
+        .header = .{
+            .schema_version = schema.audit_schema_version,
+            .run_id = 1,
+            .seq = 0,
+            .source_offset = 1,
+            .tile_id = std.mem.zeroes([6]u8),
+            .logical_actor_id = 0,
+            .policy_version = std.mem.zeroes([32]u8),
+            .capability_envelope_id = 0,
+            .timestamp_ns = 0,
+            .prev_hash = 0,
+            .record_hash = 0,
+            .version = std.mem.zeroes([64]u8),
+            .platform_tier = std.mem.zeroes([64]u8),
+            .isolation_tier = std.mem.zeroes([64]u8),
+            .release_digest = std.mem.zeroes([64]u8),
+            .manifest_id = std.mem.zeroes([64]u8),
+        },
+        .payload = .{ .source_event = .{
+            .source_system = std.mem.zeroes([16]u8),
+            .event_type = std.mem.zeroes([32]u8),
+            .raw_hash = 1,
+        } },
+    };
+    const manifest_id = "db3321833c0d938d79c449ed418cf45338e714d3135f8af221e8edd12946fa31";
+    std.mem.copyForwards(u8, &event.header.version, "0.1.4-dev.2801+g09775eaf6");
+    std.mem.copyForwards(u8, &event.header.release_digest, "09775eaf60eb8431f929d76004c6e1694b05a915");
+    @memcpy(&event.header.manifest_id, manifest_id);
+    std.mem.copyForwards(u8, &event.header.platform_tier, "linux-x86_64");
+    const base = hash.computeRecordHash(event);
+
+    // Each identity field moves the hash.
+    inline for (.{ "version", "release_digest", "manifest_id" }) |field| {
+        var changed = event;
+        @field(changed.header, field)[0] ^= 1;
+        try std.testing.expect(hash.computeRecordHash(changed) != base);
+    }
+
+    event.header.record_hash = base;
+    var line: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer line.deinit();
+    try formatJsonLine(event, &line.writer);
+    try std.testing.expect(std.mem.indexOf(u8, line.written(), "\"manifest_id\":\"" ++ manifest_id ++ "\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line.written(), "\"release_digest\":\"09775eaf60eb8431f929d76004c6e1694b05a915\"") != null);
 }

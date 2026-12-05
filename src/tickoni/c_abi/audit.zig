@@ -15,9 +15,8 @@ const std = @import("std");
 pub const TopoRunTile = opaque {};
 
 extern fn tk_get_audit_run_tile() ?*TopoRunTile;
-extern fn tk_audit_scratch_footprint() usize;
+extern fn tk_audit_scratch_footprint(event_count: u64) usize;
 extern fn tk_audit_scratch_align() usize;
-extern fn tkaudit_set_event_count(event_count: usize) void;
 
 // Field accessors — the C file owns tk_audit_ctx_t and AuditEvent layout, so
 // nothing on this side mirrors either struct. Matches the tknorm/tkdedu set.
@@ -39,6 +38,9 @@ extern fn tk_audit_record_case_id(scratch: ?*anyopaque, idx: usize) u64;
 extern fn tk_audit_record_outcome(scratch: ?*anyopaque, idx: usize) c_uint;
 extern fn tk_audit_record_decided_by(scratch: ?*anyopaque, idx: usize, dst: *[6]u8) void;
 extern fn tk_audit_record_source_event_hash(scratch: ?*anyopaque, idx: usize) u64;
+extern fn tk_audit_record_rule_id(scratch: ?*anyopaque, idx: usize) u32;
+extern fn tk_audit_record_failed_scope_dim(scratch: ?*anyopaque, idx: usize, dst: *[33]u8) void;
+extern fn tk_audit_record_classification_code(scratch: ?*anyopaque, idx: usize, dst: *[33]u8) void;
 extern fn tk_audit_record_type(scratch: ?*anyopaque, idx: usize) c_uint;
 extern fn tk_audit_record_capability_envelope(scratch: ?*anyopaque, idx: usize) u64;
 extern fn tk_audit_record_model_id(scratch: ?*anyopaque, idx: usize, dst: *[32]u8) void;
@@ -71,19 +73,13 @@ pub fn getAuditRunTile() ?*TopoRunTile {
 
 /// Returns the scratch footprint (in bytes) for the audit tile.
 pub fn auditScratchFootprint() usize {
-    return tk_audit_scratch_footprint();
+    return tk_audit_scratch_footprint(0);
 }
 
 /// Returns the alignment (in bytes) of the audit tile's scratch object —
 /// the block holding the context and the audit-record ring.
 pub fn auditScratchAlign() usize {
     return tk_audit_scratch_align();
-}
-
-/// Sets the event_count for the tkaudt stem tile's shutdown gate.
-/// Called by topo_build.build() before any topology queries.
-pub fn setEventCount(event_count: u64) void {
-    tkaudit_set_event_count(@intCast(event_count));
 }
 
 /// Returns the tile name for tkaudt.
@@ -219,6 +215,24 @@ pub fn recordDecidedBy(scratch: ?*anyopaque, idx: usize, dst: *[6]u8) void {
 /// `policy_decision.source_event_hash` of the committed record at `idx`.
 pub fn recordSourceEventHash(scratch: ?*anyopaque, idx: usize) u64 {
     return tk_audit_record_source_event_hash(scratch, idx);
+}
+
+/// A policy-decision record's rule id: for a policy update, the policy version
+/// after the event.
+pub fn recordRuleId(scratch: ?*anyopaque, idx: usize) u32 {
+    return tk_audit_record_rule_id(scratch, idx);
+}
+
+/// The failed scope dimension of a policy-decision record, up to its NUL.
+pub fn recordFailedScopeDim(scratch: ?*anyopaque, idx: usize, buf: *[33]u8) []const u8 {
+    tk_audit_record_failed_scope_dim(scratch, idx, buf);
+    return std.mem.sliceTo(buf, 0);
+}
+
+/// The classification code of a policy-decision record, up to its NUL.
+pub fn recordClassificationCode(scratch: ?*anyopaque, idx: usize, buf: *[33]u8) []const u8 {
+    tk_audit_record_classification_code(scratch, idx, buf);
+    return std.mem.sliceTo(buf, 0);
 }
 
 /// `RecordType` discriminant of the committed record at `idx`.
@@ -366,7 +380,7 @@ test "tkaudt scratch align — describes the context block, not fd_stem's stack 
 test "tkaudt scratch align — footprint is a whole number of alignment units" {
     try std.testing.expectEqual(
         @as(usize, 0),
-        tk_audit_scratch_footprint() % tk_audit_scratch_align(),
+        tk_audit_scratch_footprint(0) % tk_audit_scratch_align(),
     );
 }
 

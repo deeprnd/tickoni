@@ -322,7 +322,7 @@ VX.Y.SN.T12 — Telemetry and observability audit. Audit the story's operator
 signals (branch changes vs main) against `doc/execution/telemetry.md` (metric/diagnostic field definitions, label policy, alerting policy, generated metrics) and
 `doc/execution/observability.md` (per-tile visibility, smoke checks, failure
 visibility). Ensure new metrics use low-cardinality labels only, new diagnostic
-signals follow the Phase 0 snapshot pattern, and failure visibility is preserved.
+signals follow the current runtime snapshot contract, and failure visibility is preserved.
 Capture telemetry/observability evidence. Store it under doc/execution/audits/stories/VX.Y.SN-telemetry-audit.md.
 
 VX.Y.SN.T13 — Evidence and quality gate. Audits should be present in

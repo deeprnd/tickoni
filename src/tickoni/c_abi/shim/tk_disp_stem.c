@@ -1,17 +1,23 @@
 /* tk_disp_stem.c — fd_stem tile registered under the tkdisp tile id: the
  * agent dispatch scheduler of the event spine.
  *
- * Inputs: the spine's events from tkcase (TkEvent) and tkagnt's terminal
+ * Inputs: the spine's events from tkpoly (TkEvent) and tkagnt's terminal
  * results.  Output: the agent request link to tkagnt.  For each event it
  * receives it sends ONE agent request, a single TkAgentRequestMsg fragment
  * (scope + prompt reference; prompt bytes never travel here):
  *
  *   agent request event   the event's own request (plan v2.NN rev 2, D5);
- *   payment event         the fixed template from the run configuration
- *                         (tkdisp_set_template), resolved decision O2: how a
- *                         payment should become an agent request is not yet
- *                         defined, so the tier, scope and prompt reference come
- *                         from the template, never from the event.
+ *   order intent event    the fixed template from the run configuration
+ *                         (tkdisp_set_template), resolved decision O2: how an
+ *                         order should become an agent request is not yet
+ *                         defined, so the scope and prompt reference come from
+ *                         the template, never from the event.  tkagnt picks
+ *                         the tier (plan v2.NN-investment-full-workflow-stubs,
+ *                         Task 15), so the template's is not used.
+ *   agent tier update     a TK_AGENT_REQ_TIER_UPDATE request naming the new
+ *                         tier in requested_tier: no scope, no prompt.  tkagnt
+ *                         applies it in request order and answers it with one
+ *                         terminal result, like any other request.
  *
  * Either way tkdisp stamps the request's run id (the event's source offset plus
  * one, so a terminal result correlates back to the event) and its trace id
@@ -78,6 +84,18 @@ typedef struct {
     uint64_t scheduled;         /* requests sent */
     uint64_t answered;          /* terminal results received, ring full or not */
     uint64_t events_seen;
+    int      end_seen;
+    int      end_sent;
+    /* Outstanding requests: the run id of every request sent and not yet
+       answered (one request, one result).  A result is accepted only against
+       an entry here, which it removes; an unknown or repeated run id is
+       refused (doc/knowledge/unified-flow-diagram.md, request-response
+       contract). */
+    uint64_t inflight_run[TKDISP_MAX_INFLIGHT];
+    ulong    inflight_cnt;
+    uint64_t rejected;          /* results refused: malformed, unknown or repeated run id */
+    uint64_t results_dropped;   /* accepted results the full ring could not hold */
+    int      stage_reject;      /* DURING_FRAG refused this fragment */
     TkAgentRequestMsg queue[TKDISP_QUEUE_CAPACITY];   /* requests awaiting a send */
     ulong    queue_head, queue_cnt;
     /* results[] follows the context in the same scratch object; see
@@ -145,19 +163,12 @@ tkdisp_scratch_footprint_tile( fd_topo_tile_t const * tile ) {
     return fd_ulong_align_up( footprint, tkdisp_scratch_align_tile() );
 }
 
-static uint64_t tkdisp_event_count_param;
-
-/* The payment-event template (decision O2): one agent request, set once by the
+/* The order-intent template (decision O2): one agent request, set once by the
    Zig child from the run configuration. */
 static TkAgentRequestMsg tkdisp_template;
 static int               tkdisp_template_set;
 
-void
-tkdisp_set_event_count( uint64_t event_count ) {
-    tkdisp_event_count_param = event_count;
-}
-
-/* Installs the payment-event template.  Returns 0, or nonzero (and installs
+/* Installs the order-intent template.  Returns 0, or nonzero (and installs
    nothing) if it is not a well-formed agent request with a prompt reference. */
 int
 tkdisp_set_template( TkAgentRequestMsg const * req ) {
@@ -174,7 +185,7 @@ tkdisp_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     void * scratch = fd_topo_obj_laddr( (fd_topo_t *)topo, tile->tile_obj_id );
     tkdisp_ctx_t * ctx = STK_GET_CTX(tkdisp_ctx_t, scratch, TKDISP_CTX_ALIGN);
     memset( ctx, 0, sizeof(*ctx) );
-    ctx->event_count = tkdisp_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
 }
 
 /* The tile that produces `link_id`, or NULL. */
@@ -203,17 +214,18 @@ tkdisp_unprivileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) 
     if( FD_UNLIKELY( tile->in_cnt!=2UL ) )
         FD_LOG_ERR(( "tkdisp: expected two inputs (events, results), found %lu", tile->in_cnt ));
     if( FD_UNLIKELY( !tkdisp_template_set ) )
-        FD_LOG_ERR(( "tkdisp: the payment-event template was not set" ));
+        FD_LOG_ERR(( "tkdisp: the order-intent template was not set" ));
 
     ctx->event_in  = ULONG_MAX;
     ctx->result_in = ULONG_MAX;
     for( ulong i=0UL; i<2UL; i++ ) {
         fd_topo_tile_t const * producer = tkdisp_link_producer( topo, tile->in_link_id[i] );
         int from_agent = producer && strcmp( producer->name, TILE_ID_TKAGNT )==0;
-        if( from_agent ) ctx->result_in = i; else ctx->event_in = i;
+        if( from_agent ) ctx->result_in = i;
+        else if( producer && strcmp( producer->name, TILE_ID_TKPOLY )==0 ) ctx->event_in = i;
     }
     if( FD_UNLIKELY( ctx->event_in==ULONG_MAX || ctx->result_in==ULONG_MAX ) )
-        FD_LOG_ERR(( "tkdisp: inputs must be one event link and one tkagnt result link" ));
+        FD_LOG_ERR(( "tkdisp: inputs must come from tkpoly and tkagnt" ));
 
     fd_topo_link_t const * out_link = &topo->links[tile->out_link_id[0]];
     fd_topo_link_t const * res_link = &topo->links[tile->in_link_id[ctx->result_in]];
@@ -250,7 +262,10 @@ tkdisp_during_frag( tkdisp_ctx_t * ctx,
                     ulong          ctl ) {
     (void)seq; (void)ctl;
 
-    ctx->stage_valid = 0;
+    /* Every return below that does not stage is a refusal, counted by
+       AFTER_FRAG once the fragment is known intact. */
+    ctx->stage_valid  = 0;
+    ctx->stage_reject = 1;
     if( in_idx>1UL ) return;
     stk_link_in_t const * in = &ctx->in[in_idx];
     if( FD_UNLIKELY( !stk_link_in_contains( in, chunk ) ) ) return;
@@ -265,6 +280,16 @@ tkdisp_during_frag( tkdisp_ctx_t * ctx,
         if( sig!=TK_LINK_SIG_EVENT ) return;
         if( !stk_validate_frag( sz, TK_EVENT_SIZE, in->wksp ) ) return;
         memcpy( &ctx->stage_event, stk_link_in_laddr( in, chunk ), TK_EVENT_SIZE );
+        TkEvent const * ev = &ctx->stage_event;
+        if( ev->kind==TK_EVENT_KIND_RUN_END ) {
+            if( !tk_event_run_end_ok( ev ) ) return;
+        } else if( ev->version!=TK_EVENT_WIRE_VERSION ||
+                   (ev->kind!=TK_EVENT_KIND_ORDER_INTENT && ev->kind!=TK_EVENT_KIND_AGENT_REQUEST &&
+                    ev->kind!=TK_EVENT_KIND_AGENT_TIER_UPDATE) ||
+                   ev->decision!=(uint8_t)POLICY_ALLOW ||
+                   !(ev->flags & TK_EVENT_FLAG_DISPATCHED) ||
+                   memcmp( ev->decided_by, TILE_ID_TKPOLY, sizeof(ev->decided_by) ) ||
+                   !ev->case_id || ev->source_offset==UINT64_MAX || ctx->end_seen ) return;
         ctx->stage_is_result = 0;
     }
     ctx->stage_valid = 1;
@@ -279,21 +304,35 @@ tkdisp_after_frag( tkdisp_ctx_t *      ctx,
                    ulong               tsorig,
                    ulong               tspub,
                    fd_stem_context_t * stem ) {
-    (void)in_idx; (void)seq; (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
+    (void)sig; (void)sz; (void)tsorig; (void)tspub; (void)stem;
 
-    if( !ctx->stage_valid )
+    stk_diag_note_frag( &ctx->diag, in_idx, seq );
+
+    if( !ctx->stage_valid ) {
+        if( ctx->stage_reject ) ctx->rejected += 1UL;
+        ctx->stage_reject = 0;
         return;
-    ctx->stage_valid = 0;
+    }
+    ctx->stage_valid  = 0;
+    ctx->stage_reject = 0;
 
     if( !ctx->stage_is_result ) {
         /* before_frag guaranteed room.  The request is the event's own for an
-           agent request, else the template; tkdisp stamps only its run, trace
-           and case ids. */
+           agent request, a tier update for an agent tier update, else the
+           template; tkdisp stamps only its run, trace and case ids. */
         TkEvent const * ev = &ctx->stage_event;
+        if( ev->kind==TK_EVENT_KIND_RUN_END ) { ctx->end_seen = 1; return; }
         ulong tail = (ctx->queue_head + ctx->queue_cnt) % TKDISP_QUEUE_CAPACITY;
         TkAgentRequestMsg * req = &ctx->queue[tail];
-        *req = ev->kind==TK_EVENT_KIND_AGENT_REQUEST ? ev->body.agent_request : tkdisp_template;
-        req->scope.run_id   = ev->source_offset + 1UL;
+        if( ev->kind==TK_EVENT_KIND_AGENT_TIER_UPDATE ) {
+            memset( req, 0, sizeof(*req) );
+            req->version        = TK_AGENT_WIRE_VERSION;
+            req->request_type   = TK_AGENT_REQ_TIER_UPDATE;
+            req->requested_tier = ev->body.agent_tier_update.tier;
+        } else {
+            *req = ev->kind==TK_EVENT_KIND_AGENT_REQUEST ? ev->body.agent_request : tkdisp_template;
+        }
+        req->scope.run_id   = tk_event_agent_run_id( ev );   /* tkpoly hashed this run into the envelope */
         memcpy( req->scope.trace_id, ev->trace_id, sizeof(req->scope.trace_id) );
         req->scope.case_id  = ev->case_id;
         ctx->queue_cnt  += 1UL;
@@ -301,15 +340,32 @@ tkdisp_after_frag( tkdisp_ctx_t *      ctx,
         return;
     }
 
-    ctx->answered += 1UL;
-    if( FD_UNLIKELY( ctx->received >= TKDISP_RESULT_CAPACITY ) ) {
-        FD_LOG_WARNING(( "tkdisp: result ring full at %lu", (ulong)ctx->received ));
+    /* One request, one result: accept only a run id that is outstanding, and
+       retire it so a repeat is refused too. */
+    ulong slot = TKDISP_MAX_INFLIGHT;
+    for( ulong i=0UL; i<ctx->inflight_cnt; i++ )
+        if( ctx->inflight_run[i]==ctx->staged.run_id ) { slot = i; break; }
+    if( FD_UNLIKELY( slot==TKDISP_MAX_INFLIGHT ) ) {
+        ctx->rejected += 1UL;
         return;
     }
-    tkdisp_results_of( ctx )[ctx->received] = ctx->staged;
-    ctx->received += 1;
+    ctx->inflight_cnt -= 1UL;
+    ctx->inflight_run[slot] = ctx->inflight_run[ctx->inflight_cnt];
 
-    STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->received );
+    ctx->answered += 1UL;
+    if( FD_LIKELY( ctx->received < TKDISP_RESULT_CAPACITY ) ) {
+        tkdisp_results_of( ctx )[ctx->received] = ctx->staged;
+        ctx->received += 1;
+    } else {
+        /* The ring keeps a run's first TKDISP_RESULT_CAPACITY results; later
+           ones are counted, and logged once. */
+        if( !ctx->results_dropped )
+            FD_LOG_WARNING(( "tkdisp: result ring full at %lu; counting further results as dropped", (ulong)ctx->received ));
+        ctx->results_dropped += 1UL;
+    }
+
+    /* Gate on accepted results, not stored ones, so a run larger than the
+       ring still stops at its event count. */
 }
 
 static void
@@ -319,22 +375,29 @@ tkdisp_after_credit( tkdisp_ctx_t *      ctx,
                      int *               charge_busy ) {
     (void)opt_poll_in;
     ulong budget = TKDISP_STEM_BURST;
-    while( budget && ctx->queue_cnt && ctx->scheduled - ctx->answered < TKDISP_MAX_INFLIGHT ) {
+    while( budget && ctx->queue_cnt && ctx->inflight_cnt < TKDISP_MAX_INFLIGHT ) {
         TkAgentRequestMsg const * req = &ctx->queue[ctx->queue_head];
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_AGENT_REQUEST, req, sizeof(*req) );
+        ctx->inflight_run[ctx->inflight_cnt] = req->scope.run_id;
+        ctx->inflight_cnt += 1UL;
         ctx->queue_head = (ctx->queue_head+1UL) % TKDISP_QUEUE_CAPACITY;
         ctx->queue_cnt -= 1UL;
         ctx->scheduled += 1UL;
         budget--;
         *charge_busy = 1;
     }
-    if( FD_LIKELY( !budget || !ctx->queue_cnt || ctx->scheduled - ctx->answered >= TKDISP_MAX_INFLIGHT ) ) {
-        FD_LOG_DEBUG(( "tkdisp: after_credit scheduled=%lu answered=%lu queue_left=%lu",
-                       ctx->scheduled, ctx->answered, ctx->queue_cnt ));
+    if( budget && ctx->end_seen && !ctx->end_sent && !ctx->queue_cnt &&
+        !ctx->inflight_cnt && ctx->answered==ctx->scheduled ) {
+        TkRunEndMsg end = { .count = ctx->scheduled };
+        stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_RUN_END, &end, sizeof(end) );
+        ctx->end_sent = 1;
+        ctx->input_exhausted = 1;
+        *charge_busy = 1;
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->scheduled );
-    /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
-    stk_diag_publish( &ctx->diag, stem, ctx->event_in, 0UL, ctx->events_seen, 0UL, 0UL );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKDISP_SCHEDULED, ctx->scheduled );
+    /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1.  This
+       runs on every loop iteration, so it publishes only on a change. */
+    stk_diag_publish_changed( &ctx->diag, stem, ctx->events_seen, ctx->rejected, 0UL );
 }
 
 static void

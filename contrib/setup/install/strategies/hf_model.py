@@ -5,15 +5,7 @@ import sys
 from ..base import InstallStrategy
 from .. import register
 from .hf_cli import ensure_hf_cli
-
-
-def _expand_home(path: str) -> str:
-    """Expand ~ to HOME."""
-    if path == '~':
-        path = os.environ.get('HOME', os.path.expanduser('~'))
-    elif path.startswith('~/'):
-        path = os.path.join(os.environ.get('HOME', os.path.expanduser('~')), path[2:])
-    return path
+from config import resolve_tool_path
 
 
 @register('hf_model')
@@ -24,16 +16,8 @@ class HfModelStrategy(InstallStrategy):
         repo_id = tool['parameters'].get(
             'repo_id', 'unsloth/gemma-4-E2B-it-qat-GGUF'
         )
-        model_file = tool['parameters'].get(
-            'model_file', 'gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf'
-        )
-        model_dir_raw = tool['parameters'].get(
-            'model_dir', '$HOME/work/models/gemma/gemma-4-E2B-it-qat-GGUF'
-        )
-
-        # Handle $HOME expansion (from tool-versions.json)
-        model_dir = model_dir_raw.replace('$HOME', os.environ.get('HOME', os.path.expanduser('~')))
-        model_dir = _expand_home(model_dir)
+        model_file = os.environ.get('TK_HF_MODEL_FILE', tool['parameters']['model_file'])
+        model_dir = resolve_tool_path(os.environ.get('TK_HF_MODEL_DIR', tool['parameters']['model_dir']))
         model_path = os.path.join(model_dir, model_file)
 
         # Check if already downloaded

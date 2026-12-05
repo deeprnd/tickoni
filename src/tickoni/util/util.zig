@@ -10,9 +10,7 @@ pub const cpu = @import("cpu.zig");
 pub const process = @import("process.zig");
 pub const process_api = @import("process_api.zig");
 pub const os_api = @import("os_api.zig");
-pub const linux_ids = @import("linux_ids.zig");
 pub const sizes = @import("sizes.zig");
-pub const sandbox_defaults = @import("sandbox_defaults.zig");
 
 /// Convert a `[]const u8` slice to a null-terminated pointer suitable for
 /// C FFI. Caller supplies the buffer — the returned pointer is valid as long

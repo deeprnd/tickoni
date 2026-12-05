@@ -10,31 +10,70 @@ const findById = reg.findById;
 const validate = reg.validate;
 const TileEntry = reg.TileEntry;
 const CounterField = reg.CounterField;
-const LaunchMode = reg.LaunchMode;
-const ProcessFn = reg.ProcessFn;
 const tiles = @import("tiles");
 
-/// Number of leading registry entries that form the Phase 0 payment pipeline
+/// Number of leading registry entries that form the event spine
 /// plus observers; tkmodl and tkagnt follow them. The positional topology
 /// helpers below build from only these.
-const phase0_tile_cnt = 8;
+const event_spine_tile_cnt = 8;
 
-test "registry has the 8 Phase 0 tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders and tkgate" {
-    try std.testing.expectEqual(@as(usize, 15), entries.len);
-    try std.testing.expect(entries[phase0_tile_cnt + 6].id.eql(tile_ids.tkgate));
-    try std.testing.expect(entries[phase0_tile_cnt].id.eql(tile_ids.tkmodl));
-    try std.testing.expect(entries[phase0_tile_cnt + 1].id.eql(tile_ids.tkagnt));
-    try std.testing.expect(entries[phase0_tile_cnt + 2].id.eql(tile_ids.tkdisp));
-    try std.testing.expect(entries[phase0_tile_cnt + 3].id.eql(tile_ids.tkcase));
-    try std.testing.expect(entries[phase0_tile_cnt + 4].id.eql(tile_ids.tktool));
-    try std.testing.expect(entries[phase0_tile_cnt + 5].id.eql(tile_ids.tkadpt));
+test "registry has the 8 event spine tiles followed by tkmodl, tkagnt, tkdisp, the workflow placeholders, tkterm, tkgate and tkport" {
+    try std.testing.expectEqual(@as(usize, 17), entries.len);
+    try std.testing.expect(entries[event_spine_tile_cnt + 8].id.eql(tile_ids.tkport));
+    try std.testing.expect(entries[event_spine_tile_cnt + 7].id.eql(tile_ids.tkgate));
+    try std.testing.expect(entries[event_spine_tile_cnt + 6].id.eql(tile_ids.tkterm));
+    try std.testing.expect(entries[event_spine_tile_cnt].id.eql(tile_ids.tkmodl));
+    try std.testing.expect(entries[event_spine_tile_cnt + 1].id.eql(tile_ids.tkagnt));
+    try std.testing.expect(entries[event_spine_tile_cnt + 2].id.eql(tile_ids.tkdisp));
+    try std.testing.expect(entries[event_spine_tile_cnt + 3].id.eql(tile_ids.tkcase));
+    try std.testing.expect(entries[event_spine_tile_cnt + 4].id.eql(tile_ids.tktool));
+    try std.testing.expect(entries[event_spine_tile_cnt + 5].id.eql(tile_ids.tkadpt));
 }
 
 test "findById finds every registered tile" {
-    inline for (.{ "tkings", "tknorm", "tkdedu", "tkpoly", "tkaudt", "tkrepl", "metric", "tkdiag", "tkmodl", "tkagnt", "tkdisp", "tkcase", "tktool", "tkadpt", "tkgate" }) |name| {
+    inline for (.{ "tkings", "tknorm", "tkdedu", "tkpoly", "tkaudt", "tkrepl", "metric", "tkdiag", "tkmodl", "tkagnt", "tkdisp", "tkcase", "tktool", "tkadpt", "tkgate", "tkport", "tkterm" }) |name| {
         const tile_id = tile_ids.lookup(name) orelse unreachable;
         try std.testing.expect(findById(tile_id) != null);
     }
+}
+
+test "exactly the tiles whose SHOULD_SHUTDOWN gates on the event count are event-gated" {
+    // The eleven stem tiles that stop at the run's end (tkport on tkpoly's
+    // run-end); tkrepl stops when its replay ends, and metric, tkdiag, tktool
+    // and tkadpt only on HALT.
+    const gated = [_]rt.tile.TileId{
+        tile_ids.tkgate, tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkcase,
+        tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkdisp, tile_ids.tkagnt, tile_ids.tkmodl,
+        tile_ids.tkport, tile_ids.tkterm,
+    };
+    for (entries) |e| {
+        const expected = for (gated) |g| {
+            if (g.eql(e.id)) break true;
+        } else false;
+        try std.testing.expectEqual(expected, e.event_gated);
+    }
+}
+
+test "every registry tile has exactly one entry in the C tile table, and every entry a registry tile" {
+    // Launch dispatch and scratch sizing read the C table (shim/tk_tiles.c);
+    // the supervisor reads this registry. A tile in one and not the other
+    // either cannot run or cannot be supervised.
+    const c_abi = @import("c_abi");
+    for (entries) |entry| {
+        var found: usize = 0;
+        for (0..c_abi.topob.tileTableCount()) |i| {
+            const name = std.mem.span(c_abi.topob.tileTableNameAt(i).?);
+            if (std.mem.eql(u8, name, entry.id.slice())) found += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 1), found);
+    }
+    for (0..c_abi.topob.tileTableCount()) |i| {
+        const name = std.mem.span(c_abi.topob.tileTableNameAt(i).?);
+        const tile_id = tile_ids.lookup(name) orelse return error.TileTableNameNotATileId;
+        try std.testing.expect(findById(tile_id) != null);
+    }
+    try std.testing.expectEqual(entries.len, c_abi.topob.tileTableCount());
+    try std.testing.expect(c_abi.topob.tileTableNameAt(entries.len) == null);
 }
 
 test "findById returns null for an unregistered id" {
@@ -42,11 +81,16 @@ test "findById returns null for an unregistered id" {
     try std.testing.expectEqual(@as(?*const TileEntry, null), findById(unknown));
 }
 
-test "process_fn is null for tiles with no process-mode role" {
-    inline for (.{ "tkings", "tknorm", "tkdedu", "tkpoly", "tkrepl", "metric", "tkdiag", "tkmodl", "tkagnt", "tkdisp", "tkcase", "tktool", "tkadpt" }) |name| {
-        const tile_id = tile_ids.lookup(name) orelse unreachable;
-        const entry = findById(tile_id).?;
-        try std.testing.expectEqual(@as(?ProcessFn, null), entry.process_fn);
+test "every counter slot is a distinct slot of its tile's CNC app region" {
+    // The registry and each tile's stem file name their slots from one
+    // header (tk_cnc_app.h); two fields on one slot would read one counter
+    // twice, and a slot past the region would read another object's memory.
+    const slot_cnt = @import("c_abi").cnc.app_slot_cnt;
+    for (entries) |entry| {
+        for (entry.counters, 0..) |a, i| {
+            try std.testing.expect(a.idx < slot_cnt);
+            for (entry.counters[i + 1 ..]) |b| try std.testing.expect(a.idx != b.idx);
+        }
     }
 }
 
@@ -60,7 +104,6 @@ test "counter schema matches known field meanings" {
     try std.testing.expectEqual(@as(usize, 2), tkgate.counters.len);
     try std.testing.expectEqual(CounterField.api_published, tkgate.counters[0].field);
     try std.testing.expectEqual(CounterField.api_wire_invalid, tkgate.counters[1].field);
-    try std.testing.expectEqual(LaunchMode.stem, tkgate.launch_mode);
     try std.testing.expectEqual(@as(u8, 1), tkgate.in_cnt);
     try std.testing.expectEqual(@as(u8, 1), tkgate.out_cnt);
 
@@ -70,7 +113,7 @@ test "counter schema matches known field meanings" {
     try std.testing.expectEqual(CounterField.invalid, tkrnorm.counters[1].field);
 }
 
-test "expected link cardinality matches the linear Phase 0 chain" {
+test "expected link cardinality matches the linear event spine" {
     const tkings = findById(tile_ids.tkings).?;
     try std.testing.expectEqual(@as(u8, 1), tkings.in_cnt);
     try std.testing.expectEqual(@as(u8, 1), tkings.out_cnt);
@@ -84,27 +127,52 @@ test "expected link cardinality matches the linear Phase 0 chain" {
     try std.testing.expectEqual(@as(u8, 0), tkrepl.out_cnt);
 }
 
-fn descriptorsFromRegistry() [8]rt.tile.TileDescriptor {
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
+/// Index of tkport in `descriptorsFromRegistry`: every topology with tkpoly
+/// carries tkport (plans/payment-rehall-plan.md, D9).
+const port_idx: u32 = event_spine_tile_cnt;
+
+fn descriptorsFromRegistry() [event_spine_tile_cnt + 1]rt.tile.TileDescriptor {
+    var descriptors: [event_spine_tile_cnt + 1]rt.tile.TileDescriptor = undefined;
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
+    descriptors[port_idx] = .{ .id = port_idx, .name = tile_ids.tkport };
     return descriptors;
 }
 
-/// tkings's input: the link no tile produces (its only source).
-fn ingestInput() rt.link.Channel {
-    return .{ .src_idx = rt.link.external_src, .dst_idx = 0, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = rt.link.WorkspaceName.parse("tkpay0") catch unreachable };
+/// The first `n` spine entries, then tkport at index `n`.
+fn spineWithPort(comptime n: usize) [n + 1]rt.tile.TileDescriptor {
+    var descriptors: [n + 1]rt.tile.TileDescriptor = undefined;
+    for (entries[0..n], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
+    descriptors[n] = .{ .id = n, .name = tile_ids.tkport };
+    return descriptors;
 }
 
-/// Channels matching the real linear Phase 0 chain: (external)->tkings(0)
-/// ->tknorm(1)->tkdedu(2)->tkpoly(3)->tkaudt(4); tkrepl/metric/tkdiag(5,6,7)
-/// have none.
-fn channelsFromRegistry() [5]rt.link.Channel {
+/// The workspace every test channel lives in.
+const test_wksp = rt.link.WorkspaceName.parse("wkinvest") catch unreachable;
+
+/// tkings's input: the link no tile produces (its only source).
+fn ingestInput() rt.link.Channel {
+    return .{ .src_idx = rt.link.external_src, .dst_idx = 0, .depth = 64, .mtu = 512, .workspace_name = test_wksp };
+}
+
+/// Channels matching the real event spine: (external)->tkings(0)
+/// ->tknorm(1)->tkdedu(2)->tkpoly(3)->tkaudt(4), the rejection links, and
+/// tkpoly <-> tkport (`port_idx`, appended last); tkrepl/metric/tkdiag
+/// (5,6,7) have none.
+fn channelsFromRegistry() [9]rt.link.Channel {
+    return channelsWithPortAt(port_idx);
+}
+
+fn channelsWithPortAt(port: u32) [9]rt.link.Channel {
     return .{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512 },
-        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 512 },
-        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 512 },
-        .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 512 },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
+        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
+        .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
         ingestInput(),
+        .{ .src_idx = 1, .dst_idx = 4, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
+        .{ .src_idx = 2, .dst_idx = 4, .depth = 64, .mtu = 512, .workspace_name = test_wksp },
+        .{ .src_idx = 3, .dst_idx = port, .depth = 32, .mtu = 64, .workspace_name = test_wksp },
+        .{ .src_idx = port, .dst_idx = 3, .depth = 32, .mtu = 64, .workspace_name = test_wksp },
     };
 }
 
@@ -124,19 +192,18 @@ test "validate rejects a topology with an unregistered tile" {
 }
 
 test "validate accepts a topology with fewer registered tiles" {
-    var descriptors: [7]rt.tile.TileDescriptor = undefined;
-    for (entries[0..7], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
-    const channels = channelsFromRegistry();
+    var descriptors = spineWithPort(7);
+    const channels = channelsWithPortAt(7);
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channels };
     try validate(topo);
 }
 
 test "validate accepts a removed observer tile and reordered observers" {
-    var descriptors = descriptorsFromRegistry();
+    var descriptors = spineWithPort(7);
     descriptors[5] = .{ .id = 5, .name = tile_ids.tkdiag };
     descriptors[6] = .{ .id = 6, .name = tile_ids.tkrepl };
-    const channels = channelsFromRegistry();
-    const topo = rt.topology.Topology{ .tiles = descriptors[0..7], .channels = &channels };
+    const channels = channelsWithPortAt(7);
+    const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channels };
     try validate(topo);
 }
 
@@ -210,20 +277,21 @@ test "fan-in tiles scale their expected links with the configured tkmodl count" 
         try std.testing.expectEqual(@as(usize, n + 1), reg.expectedInCnt(tkaudt, topo));
         try std.testing.expectEqual(@as(usize, n + 1), reg.expectedInCnt(tkagnt, topo));
         try std.testing.expectEqual(@as(usize, n + 2), reg.expectedOutCnt(tkagnt, topo));
-        // Tiles that do not take model links keep their fixed counts.
-        try std.testing.expectEqual(@as(usize, 1), reg.expectedInCnt(tkpoly, topo));
+        // Tiles that do not take model links keep their fixed counts: tkpoly
+        // takes its event input and tkport's replies.
+        try std.testing.expectEqual(@as(usize, 2), reg.expectedInCnt(tkpoly, topo));
         try std.testing.expectEqual(@as(usize, 2), reg.expectedInCnt(tkdisp, topo));
         try std.testing.expectEqual(@as(usize, 1), reg.expectedOutCnt(tkdisp, topo));
     }
 }
 
 test "tkings takes exactly one input, its only source" {
-    const wksp = try rt.link.WorkspaceName.parse("tkpay0");
+    const wksp = try rt.link.WorkspaceName.parse("wkinvest");
     const two = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkings },
         .{ .id = 1, .name = tile_ids.tkaudt },
     };
-    const out = rt.link.Channel{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = wksp };
+    const out = rt.link.Channel{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512, .workspace_name = wksp };
     const tkings = findById(tile_ids.tkings).?;
     try std.testing.expectEqual(@as(usize, 1), reg.expectedInCnt(tkings, .{ .tiles = &two, .channels = &.{out} }));
 
@@ -239,29 +307,29 @@ test "tkings takes exactly one input, its only source" {
 }
 
 test "validate refuses an externally produced link into any tile but tkings" {
-    const wksp = try rt.link.WorkspaceName.parse("tkpay0");
+    const wksp = try rt.link.WorkspaceName.parse("wkinvest");
     const two = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkings },
         .{ .id = 1, .name = tile_ids.tkaudt },
     };
     const channels = [_]rt.link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
-        .{ .src_idx = rt.link.external_src, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp },
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = rt.link.external_src, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
     };
     try std.testing.expectError(error.ExternalLinkNotIngest, validate(.{ .tiles = &two, .channels = &channels }));
 }
 
 test "validate: with tkgate in the topology the externally produced link enters tkgate, never tkings" {
-    const wksp = try rt.link.WorkspaceName.parse("tkpay0");
+    const wksp = try rt.link.WorkspaceName.parse("wkinvest");
     const three = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkgate },
         .{ .id = 1, .name = tile_ids.tkings },
         .{ .id = 2, .name = tile_ids.tkaudt },
     };
-    const api_to_ings = rt.link.Channel{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = wksp };
-    const ings_to_audt = rt.link.Channel{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = wksp };
-    const into_api = rt.link.Channel{ .src_idx = rt.link.external_src, .dst_idx = 0, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = wksp };
-    const into_ings = rt.link.Channel{ .src_idx = rt.link.external_src, .dst_idx = 1, .depth = 64, .mtu = 512, .backing = .tango_shm, .workspace_name = wksp };
+    const api_to_ings = rt.link.Channel{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 512, .workspace_name = wksp };
+    const ings_to_audt = rt.link.Channel{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 512, .workspace_name = wksp };
+    const into_api = rt.link.Channel{ .src_idx = rt.link.external_src, .dst_idx = 0, .depth = 64, .mtu = 512, .workspace_name = wksp };
+    const into_ings = rt.link.Channel{ .src_idx = rt.link.external_src, .dst_idx = 1, .depth = 64, .mtu = 512, .workspace_name = wksp };
 
     try std.testing.expect(reg.ingressTile(.{ .tiles = &three, .channels = &.{} }).eql(tile_ids.tkgate));
     try validate(.{ .tiles = &three, .channels = &.{ api_to_ings, ings_to_audt, into_api } });
@@ -276,7 +344,7 @@ test "the full workflow's links follow from which placeholder tiles the topology
     const tktool = findById(tile_ids.tktool).?;
     const tkadpt = findById(tile_ids.tkadpt).?;
 
-    // One model: tkaudt takes the payment chain (tkpoly), the model, the agent,
+    // One model: tkaudt takes the event spine (tkpoly), the model, the agent,
     // the case-audit link from tkcase, and one idle link each from tktool and
     // tkadpt; tkagnt sends one more idle
     // link to tktool; tkdisp becomes a scheduler (events and results in, the
@@ -301,7 +369,7 @@ test "the full workflow's links follow from which placeholder tiles the topology
     // tkcase and the placeholders have fixed shapes: tkcase takes tkdedu's
     // events and feeds tkpoly, tkdisp and tkaudt.
     try std.testing.expectEqual(@as(u8, 1), tkcase.in_cnt);
-    try std.testing.expectEqual(@as(u8, 3), tkcase.out_cnt);
+    try std.testing.expectEqual(@as(u8, 2), tkcase.out_cnt);
     try std.testing.expectEqual(@as(u8, 1), tktool.in_cnt);
     try std.testing.expectEqual(@as(u8, 2), tktool.out_cnt);
     try std.testing.expectEqual(@as(u8, 1), tkadpt.in_cnt);
@@ -324,16 +392,38 @@ test "the full workflow's links follow from which placeholder tiles the topology
 
 test "tkcase publishes its forwarded count in CNC slot 0" {
     const tkcase = findById(tile_ids.tkcase).?;
-    try std.testing.expectEqual(LaunchMode.stem, tkcase.launch_mode);
     try std.testing.expectEqual(@as(usize, 1), tkcase.counters.len);
     try std.testing.expectEqual(@as(u8, 0), tkcase.counters[0].idx);
     try std.testing.expectEqual(CounterField.forwarded, tkcase.counters[0].field);
 }
 
+test "tkdisp, tktool and tkadpt map the CNC slot 0 counter each one writes" {
+    inline for (.{
+        .{ tile_ids.tkdisp, CounterField.dispatch_scheduled },
+        .{ tile_ids.tktool, CounterField.tool_consumed },
+        .{ tile_ids.tkadpt, CounterField.adapter_consumed },
+    }) |pair| {
+        const entry = findById(pair[0]).?;
+        try std.testing.expectEqual(@as(usize, 1), entry.counters.len);
+        try std.testing.expectEqual(@as(u8, 0), entry.counters[0].idx);
+        try std.testing.expectEqual(pair[1], entry.counters[0].field);
+    }
+}
+
+test "metric publishes only what it writes: snapshots in CNC slot 0 and its boot timestamp in slot 2" {
+    // The metric tile has no output link, so a back-pressure counter in slot 1
+    // could only ever read 0; it is not mapped.
+    const metric = findById(tile_ids.metric).?;
+    try std.testing.expectEqual(@as(usize, 2), metric.counters.len);
+    try std.testing.expectEqual(@as(u8, 0), metric.counters[0].idx);
+    try std.testing.expectEqual(CounterField.metric_snapshots, metric.counters[0].field);
+    try std.testing.expectEqual(@as(u8, 2), metric.counters[1].idx);
+    try std.testing.expectEqual(CounterField.metric_boot_timestamp, metric.counters[1].field);
+    try std.testing.expect(!@hasField(CounterField, "metric_backpressure_waits"));
+}
+
 test "tkrepl is a stem tile publishing replay_checked and replay_match in CNC slots 0 and 1" {
     const tkrepl = findById(tile_ids.tkrepl).?;
-    try std.testing.expectEqual(LaunchMode.stem, tkrepl.launch_mode);
-    try std.testing.expect(tkrepl.process_fn == null);
     try std.testing.expectEqual(@as(usize, 2), tkrepl.counters.len);
     try std.testing.expectEqual(@as(u8, 0), tkrepl.counters[0].idx);
     try std.testing.expectEqual(CounterField.replay_checked, tkrepl.counters[0].field);
@@ -359,21 +449,21 @@ test "the replay side-channel exists only where the topology has both tkcase and
     try std.testing.expectEqual(@as(usize, 1), reg.replayLinks(repl_topo));
     try std.testing.expectEqual(@as(usize, 1), reg.expectedInCnt(tkrepl, repl_topo));
     try std.testing.expectEqual(@as(usize, 1), reg.expectedOutCnt(tkrepl, repl_topo));
-    try std.testing.expectEqual(@as(usize, 4), reg.expectedOutCnt(tkcase, repl_topo));
+    try std.testing.expectEqual(@as(usize, 3), reg.expectedOutCnt(tkcase, repl_topo));
     // tkmodl, tkcase and tkrepl feed tkaudt.
     try std.testing.expectEqual(@as(usize, 3), reg.expectedInCnt(tkaudt, repl_topo));
 
-    // No tkrepl (the agent topologies): tkcase keeps its three outputs.
+    // No tkrepl (the agent topologies): tkcase keeps its two outputs.
     const no_repl = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkcase },
         .{ .id = 1, .name = tile_ids.tkaudt },
         .{ .id = 2, .name = tile_ids.tkmodl },
     };
     const case_topo = rt.topology.Topology{ .tiles = &no_repl, .channels = &.{} };
-    try std.testing.expectEqual(@as(usize, 3), reg.expectedOutCnt(tkcase, case_topo));
+    try std.testing.expectEqual(@as(usize, 2), reg.expectedOutCnt(tkcase, case_topo));
     try std.testing.expectEqual(@as(usize, 2), reg.expectedInCnt(tkaudt, case_topo));
 
-    // No tkcase (the payment pipeline): tkrepl has no capsule, so no link.
+    // No tkcase (the event spine): tkrepl has no capsule, so no link.
     const no_case = [_]rt.tile.TileDescriptor{
         .{ .id = 0, .name = tile_ids.tkaudt },
         .{ .id = 1, .name = tile_ids.tkrepl },
@@ -382,18 +472,6 @@ test "the replay side-channel exists only where the topology has both tkcase and
     try std.testing.expectEqual(@as(usize, 0), reg.replayLinks(pay_topo));
     try std.testing.expectEqual(@as(usize, 0), reg.expectedInCnt(tkrepl, pay_topo));
     try std.testing.expectEqual(@as(usize, 0), reg.expectedOutCnt(tkrepl, pay_topo));
-}
-
-test "launch mode is owned by the registry" {
-    try std.testing.expectEqual(LaunchMode.stem, findById(tile_ids.tkings).?.launch_mode);
-    inline for (.{ tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt }) |tile_id| {
-        try std.testing.expectEqual(LaunchMode.stem, findById(tile_id).?.launch_mode);
-    }
-    // tkdiag is a minimal fd_stem observer: the supervisor spawns it through
-    // __stem-run, and it has no process-mode callback.
-    const diag = findById(tile_ids.tkdiag).?;
-    try std.testing.expectEqual(LaunchMode.stem, diag.launch_mode);
-    try std.testing.expect(diag.process_fn == null);
 }
 
 test "tkdiag is the diagnostic collector: no pipeline links, no output, CNC slots 0 to 4" {
@@ -418,7 +496,7 @@ test "tkdiag is the diagnostic collector: no pipeline links, no output, CNC slot
 
 test "exactly the spine tiles and runtime tiles are diagnostic producers" {
     const spine_producers = [_]rt.tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.tkcase };
-    const runtime_producers = [_]rt.tile.TileId{ tile_ids.tkmodl, tile_ids.tkagnt, tile_ids.tkdisp, tile_ids.tkgate };
+    const runtime_producers = [_]rt.tile.TileId{ tile_ids.tkmodl, tile_ids.tkagnt, tile_ids.tkdisp, tile_ids.tkgate, tile_ids.tkport, tile_ids.tkterm };
     for (&entries) |*e| {
         var is_spine_producer = false;
         for (spine_producers) |p| {
@@ -438,9 +516,10 @@ test "exactly the spine tiles and runtime tiles are diagnostic producers" {
 // ---------------------------------------------------------------------------
 // Diagnostic fan-in links (plans/v2.10-s14-tkdiag-fan-in.md)
 //
-// paymentPipelineProcess() shape: tkings(0) tknorm(1) tkdedu(2) tkpoly(3)
-// tkaudt(4) tkrepl(5) metric(6) tkdiag(7); channels 0..3 are the pipeline, 4..8
-// the diagnostic links of tkings..tkaudt into tkdiag, 9 tkings's input.
+// Shape: tkings(0) tknorm(1) tkdedu(2) tkpoly(3) tkaudt(4) tkrepl(5)
+// metric(6) tkdiag(7) tkport(8); in fanInChannels, 0..5 are the pipeline and
+// rejection links, 6..7 tkpoly <-> tkport, 8..12 the diagnostic links of
+// tkings..tkaudt into tkdiag, 13 tkings's input.
 // ---------------------------------------------------------------------------
 
 const diag_idx: u32 = 7;
@@ -449,12 +528,12 @@ fn diagLink(src: u32) rt.link.Channel {
     return .{ .src_idx = src, .dst_idx = diag_idx, .depth = 64, .mtu = 128, .reliability = .lossy };
 }
 
-fn fanInChannels() [10]rt.link.Channel {
+fn fanInChannels() [14]rt.link.Channel {
     const base = channelsFromRegistry();
-    return .{ base[0], base[1], base[2], base[3], diagLink(0), diagLink(1), diagLink(2), diagLink(3), diagLink(4), base[4] };
+    return .{ base[0], base[1], base[2], base[3], base[5], base[6], base[7], base[8], diagLink(0), diagLink(1), diagLink(2), diagLink(3), diagLink(4), base[4] };
 }
 
-test "validate accepts the payment process topology with five diagnostic links" {
+test "validate accepts the event spine process topology with five diagnostic links" {
     var descriptors = descriptorsFromRegistry();
     const channels = fanInChannels();
     try validate(.{ .tiles = &descriptors, .channels = &channels });
@@ -463,7 +542,7 @@ test "validate accepts the payment process topology with five diagnostic links" 
 test "validate accepts diagnostic links from only some producers" {
     var descriptors = descriptorsFromRegistry();
     const base = channelsFromRegistry();
-    const channels = [_]rt.link.Channel{ base[0], base[1], base[2], base[3], diagLink(4), base[4] };
+    const channels = [_]rt.link.Channel{ base[0], base[1], base[2], base[3], base[5], base[6], base[7], base[8], diagLink(4), base[4] };
     try validate(.{ .tiles = &descriptors, .channels = &channels });
 }
 
@@ -479,7 +558,7 @@ test "validate still checks a producer's pipeline links when it also has a diagn
 test "validate rejects a diagnostic link from a tile that is not a diagnostic producer" {
     var descriptors = descriptorsFromRegistry();
     var channels = fanInChannels();
-    channels[8] = diagLink(5); // tkrepl
+    channels[10] = diagLink(5); // tkrepl
     try std.testing.expectError(error.LinkCardinalityMismatch, validate(.{ .tiles = &descriptors, .channels = &channels }));
 }
 
@@ -500,7 +579,7 @@ test "validate rejects a link out of tkdiag" {
 test "validate rejects a reliable diagnostic link: diagnostics must never backpressure the pipeline" {
     var descriptors = descriptorsFromRegistry();
     var channels = fanInChannels();
-    channels[5].reliability = .reliable;
+    channels[9].reliability = .reliable;
     try std.testing.expectError(error.DiagLinkMustBeLossy, validate(.{ .tiles = &descriptors, .channels = &channels }));
 }
 
@@ -508,7 +587,7 @@ test "validate rejects a diagnostic link listed before its producer's pipeline l
     // A process tile finds its diagnostic output as its last output link.
     var descriptors = descriptorsFromRegistry();
     const base = channelsFromRegistry();
-    const channels = [_]rt.link.Channel{ base[0], diagLink(1), base[1], base[2], base[3], base[4] };
+    const channels = [_]rt.link.Channel{ base[0], diagLink(1), base[1], base[2], base[3], base[5], base[6], base[7], base[8], base[4] };
     try std.testing.expectError(error.DiagLinkNotLast, validate(.{ .tiles = &descriptors, .channels = &channels }));
 }
 
@@ -572,10 +651,10 @@ fn countOutbound(channels: []const rt.link.Channel, tile_idx: usize) u8 {
 // the registry entry for tkaudt gates acceptance via in_cnt).
 test "T10.4 positive fan-in: channel array has 2 inbound links to tkaudt" {
     const fanin_channels = [_]rt.link.Channel{
-        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128 }, // tkings -> tkrnorm
-        .{ .src_idx = 0, .dst_idx = 2, .depth = 64, .mtu = 128 }, // tkings -> tkdedu
-        .{ .src_idx = 1, .dst_idx = 3, .depth = 64, .mtu = 128 }, // tkrnorm -> tkaudt
-        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 128 }, // tkdedu -> tkaudt
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = test_wksp }, // tkings -> tkrnorm
+        .{ .src_idx = 0, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = test_wksp }, // tkings -> tkdedu
+        .{ .src_idx = 1, .dst_idx = 3, .depth = 64, .mtu = 128, .workspace_name = test_wksp }, // tkrnorm -> tkaudt
+        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 128, .workspace_name = test_wksp }, // tkdedu -> tkaudt
     };
 
     // Both inbound links to tkaudt (index 3) are present.
@@ -604,13 +683,6 @@ test "T10.4 positive fan-in: channel array has 2 inbound links to tkaudt" {
 // adapter-manifest validation tests.
 // ---------------------------------------------------------------------------
 
-test "tkings has no process callback after stem migration" {
-    const entry = findById(tile_ids.tkings).?;
-    try std.testing.expectEqual(@as(?ProcessFn, null), entry.process_fn);
-    // tkings is a stem tile whose only source is its input link.
-    try std.testing.expectEqual(LaunchMode.stem, entry.launch_mode);
-}
-
 // T10.15: provider-config validation tests — invalid CPU id, workspace name,
 // and placement mode should fail closed. These are structural checks that
 // the topology.validate() and cpu_placement.validate() functions already
@@ -628,8 +700,8 @@ test "validate rejects topology with empty tile name" { // Overwrite tile 0 with
 }
 
 test "validate topology rejects duplicate CPU exclusive placement" { // Two tiles with the same exclusive CPU id should fail topo.validate().
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 0 } };
     }
     // Give all tiles the same exclusive CPU — topology.validate() will reject.
@@ -638,8 +710,8 @@ test "validate topology rejects duplicate CPU exclusive placement" { // Two tile
 }
 
 test "validate topology rejects shared placement without explicit shared mode" {
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 0 } };
     }
     // Two tiles with exclusive=0 should conflict.
@@ -709,9 +781,8 @@ test "T10.12 validate rejects a misplaced tile with incompatible links" {
 }
 
 test "T10.12 validate accepts a registry entry absent from topology" {
-    var descriptors: [7]rt.tile.TileDescriptor = undefined;
-    for (entries[0..7], 0..) |*e, i| descriptors[i] = .{ .id = i, .name = e.id };
-    const channels = channelsFromRegistry();
+    var descriptors = spineWithPort(7);
+    const channels = channelsWithPortAt(7);
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channels };
     try validate(topo);
 }
@@ -741,8 +812,8 @@ test "T10.15 validate topology rejects CPU id at upper u16 boundary" { // A tile
     // check range — but cpu_placement.validate() does via CpuIdMalformed.
     // This test verifies that topology.validate() passes through to the
     // runtime validate() which rejects out-of-range ids.
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             // Give tkings an extreme CPU id that exceeds the CpuSet capacity.
             // cpu_placement.validateStatic() doesn't check range (that's the
@@ -767,8 +838,8 @@ test "T10.15 cpu_placement.validate rejects extreme CPU id as malformed" { // Th
         for (&a) |*b| b.* = 0xFF;
         break :blk a;
     }; // CPU 0-1023 available
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 65535 } };
         } else {
@@ -779,15 +850,13 @@ test "T10.15 cpu_placement.validate rejects extreme CPU id as malformed" { // Th
     try std.testing.expectError(error.CpuIdMalformed, rt.cpu_placement.validate(topo, &cpus));
 }
 
-// T10.15: explicit invalid workspace name for a tango_shm channel — the
-// topology validator requires a non-empty workspace_name when backing ==
-// .tango_shm, and channel validation happens in topology.validate() which
-// the registry validate() delegates to via Supervisor.init().
-test "T10.15 validate rejects tango_shm channel with empty workspace name" { // Build a topology with a tango_shm channel that has no workspace name.
+// T10.15: explicit invalid workspace name — the topology validator requires a
+// non-empty workspace_name on every channel, and channel validation happens in
+// topology.validate(), which Supervisor.init() runs.
+test "T10.15 validate rejects a channel with an empty workspace name" {
     var descriptors = descriptorsFromRegistry();
     var channels = channelsFromRegistry();
-    channels[0].backing = .tango_shm;
-    // WorkspaceName defaults to empty — no parse() was called.
+    channels[0].workspace_name = .{};
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channels };
     try std.testing.expectError(error.ChannelWorkspaceNameMissing, topo.validate());
 }
@@ -795,8 +864,8 @@ test "T10.15 validate rejects tango_shm channel with empty workspace name" { // 
 // T10.15: explicit invalid placement mode — floating tiles are accepted
 // (no CPU pinning, no conflict), while exclusive on the same CPU fails.
 test "T10.15 validate accepts floating placement mode" {
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .floating };
     }
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channelsFromRegistry() };
@@ -806,8 +875,8 @@ test "T10.15 validate accepts floating placement mode" {
 // T10.15: explicit placement mode validation — exclusive and shared
 // colliding on the same CPU must be rejected by topology.validate().
 test "T10.15 validate rejects exclusive and shared colliding on same CPU" {
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 2 } };
         } else {
@@ -826,8 +895,8 @@ test "T10.15 cpu_placement.validate rejects CPU id not in available set" { // Si
     var cpus: rt.cpu_placement.CpuSet = undefined;
     @memset(&cpus, 0);
     cpus[0] = 1; // only CPU 0
-    var descriptors: [8]rt.tile.TileDescriptor = undefined;
-    for (entries[0..phase0_tile_cnt], 0..) |*e, i| {
+    var descriptors = descriptorsFromRegistry();
+    for (entries[0..event_spine_tile_cnt], 0..) |*e, i| {
         if (i == 0) {
             // Pin tkings to CPU 1, which is not in the available set.
             descriptors[i] = .{ .id = i, .name = e.id, .cpu_placement = .{ .exclusive = 1 } };
@@ -837,4 +906,15 @@ test "T10.15 cpu_placement.validate rejects CPU id not in available set" { // Si
     }
     const topo = rt.topology.Topology{ .tiles = &descriptors, .channels = &channelsFromRegistry() };
     try std.testing.expectError(error.CpuUnavailable, rt.cpu_placement.validate(topo, &cpus));
+}
+
+test "ingress priority is tkterm, then tkgate, then tkings" {
+    const term = [_]rt.tile.TileDescriptor{
+        .{ .id = 0, .name = tile_ids.tkings },
+        .{ .id = 1, .name = tile_ids.tkgate },
+        .{ .id = 2, .name = tile_ids.tkterm },
+    };
+    try std.testing.expect(reg.ingressTile(.{ .tiles = &term, .channels = &.{} }).eql(tile_ids.tkterm));
+    try std.testing.expect(reg.ingressTile(.{ .tiles = term[0..2], .channels = &.{} }).eql(tile_ids.tkgate));
+    try std.testing.expect(reg.ingressTile(.{ .tiles = term[0..1], .channels = &.{} }).eql(tile_ids.tkings));
 }

@@ -41,6 +41,7 @@ pub const Logger = struct {
 
     /// Module filter: comma-separated list or empty (no filter = log everything).
     modules: []const u8 = "",
+    modules_buf: [4096]u8 = undefined,
 
     /// Whether colorize is enabled (TTY detected on init).
     colorize: bool = false,
@@ -48,10 +49,36 @@ pub const Logger = struct {
     /// Pre-allocated buffer for formatted log lines.
     line_buf: [1024]u8 = undefined,
 
+    file_fd: c_int = -1,
+    file_path: [256]u8 = undefined,
+    file_path_len: usize = 0,
+
+    pub fn attachFile(self: *Logger, path: []const u8) !void {
+        if (self.file_fd >= 0 and std.mem.eql(u8, self.file_path[0..self.file_path_len], path)) return;
+        self.detachFile();
+        if (path.len == 0 or path.len >= self.file_path.len) return error.InvalidLogPath;
+        self.file_fd = try util.os_api.openLogAppend(path);
+        @memcpy(self.file_path[0..path.len], path);
+        self.file_path_len = path.len;
+        // Structured lines in the shared file must not contain terminal codes.
+        self.colorize = false;
+    }
+
+    pub fn detachFile(self: *Logger) void {
+        if (self.file_fd >= 0) util.os_api.closeLog(self.file_fd);
+        self.file_fd = -1;
+        self.file_path_len = 0;
+    }
+
+    /// Also used by the fail-fast runner's std.log hook.
+    pub fn appendFileLine(self: *Logger, line: []const u8) void {
+        if (self.file_fd >= 0) util.os_api.writeLogLine(self.file_fd, line) catch @panic("Tickoni log file write failed");
+    }
+
     /// Initialize the logger: parse env vars, detect TTY, sync with Firedancer.
     pub fn init(self: *Logger) void {
         self.level = Logger.parseLogLevel();
-        self.modules = Logger.parseModules();
+        self.modules = self.parseModules();
         self.colorize = util.os_api.isatty(2);
         self.syncFiredancerLevels();
     }
@@ -74,12 +101,13 @@ pub const Logger = struct {
     }
 
     /// Parse TK_LOG_MODULES from environment.
-    fn parseModules() []const u8 {
+    fn parseModules(self: *Logger) []const u8 {
         const len = util.os_api.getenvLen("TK_LOG_MODULES");
         if (len == -1) return "";
         if (len >= 4096) return "";
         const env = util.os_api.getEnv("TK_LOG_MODULES") orelse return "";
-        return env;
+        @memcpy(self.modules_buf[0..env.len], env);
+        return self.modules_buf[0..env.len];
     }
 
     /// Sync TK_LOG_LEVEL to Firedancer FD_LOG_LEVEL_* env vars.
@@ -143,6 +171,7 @@ pub const Logger = struct {
         });
 
         _ = util.os_api.write(2, line);
+        self.appendFileLine(line);
 
         if (@backingInt(level) >= @backingInt(Level.warning)) {
             util.os_api.fflush();
@@ -188,10 +217,12 @@ pub const Logger = struct {
                 color_code, ts, level_str, message, reset,
             }) catch return;
             _ = util.os_api.write(2, raw);
+            self.appendFileLine(raw);
             if (@backingInt(level) >= @backingInt(Level.warning)) util.os_api.fflush();
             return;
         };
         _ = util.os_api.write(2, line);
+        self.appendFileLine(line);
         if (@backingInt(level) >= @backingInt(Level.warning)) util.os_api.fflush();
     }
 
@@ -275,6 +306,11 @@ pub fn isVerbose() bool {
     return global_logger.level == .debug;
 }
 
+/// Read the configured level even in test runners that do not call init().
+pub fn isDebugConfigured() bool {
+    return Logger.parseLogLevel() == .debug;
+}
+
 /// Initialize the global logger from environment variables.
 /// Call this early in main() before any logging.
 pub fn init() void {
@@ -297,6 +333,15 @@ test "Logger.parseLogLevel from string names" {
     util.os_api.setEnv("TK_LOG_LEVEL", "");
     const default_level = Logger.parseLogLevel();
     try std.testing.expect(default_level == .err);
+}
+
+test "Logger keeps its module filter after later environment reads" {
+    util.os_api.setEnv("TK_LOG_MODULES", "ingest");
+    defer util.os_api.setEnv("TK_LOG_MODULES", "");
+    var log = Logger{};
+    log.init();
+    _ = util.os_api.getEnv("TK_LOG_LEVEL");
+    try std.testing.expectEqualStrings("ingest", log.modules);
 }
 
 test "Logger.parseLogLevel from numeric string" {

@@ -12,6 +12,15 @@ def load_config():
         return json.load(f)
 
 
+def resolve_tool_path(path):
+    """Resolve configured tool paths relative to the repository root."""
+    expanded = os.path.expandvars(os.path.expanduser(path))
+    if os.path.isabs(expanded):
+        return os.path.normpath(expanded)
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.normpath(os.path.join(repo_root, expanded))
+
+
 def env_flag(name):
     """Interpret an environment variable as a boolean flag.
 

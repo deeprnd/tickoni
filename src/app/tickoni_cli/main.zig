@@ -52,7 +52,7 @@ fn doctorMain(gpa: std.mem.Allocator, io: std.Io, parsed: cli.Parser) !void {
     const format: doctor_output.Format = if (parsed.flags.json) .json else .text;
     var buf: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buf);
-    try doctor_output.runAndFormat(io, gpa, format, &writer);
+    _ = try doctor_output.runAndFormat(io, gpa, format, &writer);
     try std.Io.File.writeStreamingAll(std.Io.File.stdout(), io, writer.buffered());
 }
 
@@ -149,10 +149,19 @@ test "version output format" {
 
     try std.testing.expect(std.mem.startsWith(u8, result.stdout, "Tickoni "));
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Build ID:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Git:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "OS:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Runtime Tier:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Isolation Tier:") != null);
+    // The build names its kind and its full source commit (version-identity.md).
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "\nBuild: release\n") != null or
+        std.mem.indexOf(u8, result.stdout, "\nBuild: dev") != null);
+    const commit_at = (std.mem.indexOf(u8, result.stdout, "\nCommit: ") orelse return error.TestUnexpectedResult) + "\nCommit: ".len;
+    const commit_end = std.mem.indexOfScalarPos(u8, result.stdout, commit_at, '\n') orelse return error.TestUnexpectedResult;
+    const commit = result.stdout[commit_at..commit_end];
+    try std.testing.expect(commit.len == 40 or commit.len == 64);
+    for (commit) |c| try std.testing.expect(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'));
+    // The manifest is a runtime input of start-process, not a build property.
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Manifest") == null);
+    // Every platform runs the same runtime contract: no capability tier.
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Tier") == null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Policy Schema:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Replay Schema:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Compiler:") != null);
@@ -167,7 +176,8 @@ test "doctor --plain output" {
     defer std.testing.allocator.free(result.stderr);
 
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "tickoni doctor") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "Platform tier:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "OS: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "tier") == null);
 }
 
 test "doctor --json output" {
@@ -194,7 +204,9 @@ test "doctor --json output" {
     };
 
     // Check required fields exist.
-    try std.testing.expect(obj.get("platform_tier") != null);
+    try std.testing.expect(obj.get("os") != null);
+    try std.testing.expect(obj.get("arch") != null);
+    try std.testing.expect(obj.get("platform_tier") == null);
     try std.testing.expect(obj.get("result") != null);
     try std.testing.expect(obj.get("checks") != null);
 

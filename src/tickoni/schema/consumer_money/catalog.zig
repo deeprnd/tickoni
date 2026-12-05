@@ -27,6 +27,8 @@ pub const RiskPreference = schema.RiskPreference;
 pub const CanonicalId = schema.CanonicalId;
 pub const ClassificationRef = schema.ClassificationRef;
 pub const ClassificationRefList = schema.ClassificationRefList;
+pub const sectorRef = cls.sectorRef;
+pub const industryRef = cls.industryRef;
 pub const ThemeIdList = schema.ThemeIdList;
 
 pub const catalog_schema_version = schema.catalog_schema_version;
@@ -64,29 +66,15 @@ fn nameBuf(comptime s: []const u8) [max_name_len]u8 {
     return buf;
 }
 
-fn sectorRef(code: []const u8) cls.ClassificationRefError!cls.ClassificationRef {
-    return thesis.ClassificationRef.init("gics_sector", sector_taxonomy_version, code);
-}
-
-fn industryRef(code: []const u8) cls.ClassificationRefError!cls.ClassificationRef {
-    return thesis.ClassificationRef.init("gics_industry", industry_taxonomy_version, code);
-}
-
-fn sectors(codes: []const []const u8) cls.ClassificationRefError!cls.ClassificationRefList {
+fn sectors(comptime list: []const cls.Sector) cls.ClassificationRefList {
     var refs = cls.ClassificationRefList{};
-    for (codes) |code| {
-        const ref = try sectorRef(code);
-        try refs.append(ref);
-    }
+    inline for (list) |sector| refs.append(cls.sectorRef(sector)) catch unreachable;
     return refs;
 }
 
-fn industries(codes: []const []const u8) cls.ClassificationRefError!cls.ClassificationRefList {
+fn industries(comptime list: []const cls.Industry) cls.ClassificationRefList {
     var refs = cls.ClassificationRefList{};
-    for (codes) |code| {
-        const ref = try industryRef(code);
-        try refs.append(ref);
-    }
+    inline for (list) |industry| refs.append(cls.industryRef(industry)) catch unreachable;
     return refs;
 }
 
@@ -135,40 +123,42 @@ fn mkEntry(
 
 pub const catalog = [_]InstrumentEntry{
     // --- Semiconductors / AI infrastructure stocks ---
-    // Note: sectors()/industries()/themes() return errors but these are
+    // ETFs carry no sector or industry (a fund is not one GICS company); a
+    // thesis sector or industry filter rejects them.
+    // Note: themes() returns errors but these are
     // comptime-initialized with hardcoded canonical IDs, so catch unreachable
     // is safe (compile-time error if violated).
-    mkEntry("NVDA", "NVIDIA Corporation", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 0, false, .none),
-    mkEntry("AMD", "Advanced Micro Devices Inc.", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 0, false, .none),
-    mkEntry("AVGO", "Broadcom Inc.", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .moderate, 0, false, .none),
-    mkEntry("MSFT", "Microsoft Corporation", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"systems_software"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "cloud" }) catch unreachable, .moderate, 0, false, .none),
+    mkEntry("NVDA", "NVIDIA Corporation", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.semiconductors}), themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 0, false, .none),
+    mkEntry("AMD", "Advanced Micro Devices Inc.", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.semiconductors}), themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 0, false, .none),
+    mkEntry("AVGO", "Broadcom Inc.", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.semiconductors}), themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .moderate, 0, false, .none),
+    mkEntry("MSFT", "Microsoft Corporation", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.software}), themes(&[_][]const u8{ "ai_infrastructure", "cloud" }) catch unreachable, .moderate, 0, false, .none),
     // --- AI infrastructure ETFs ---
-    mkEntry("BOTZ", "Global X Robotics & AI ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{ "information_technology", "industrials" }) catch unreachable, industries(&[_][]const u8{"robotics_and_ai"}) catch unreachable, themes(&[_][]const u8{"ai_infrastructure"}) catch unreachable, .moderate, 68, false, .none),
-    mkEntry("SOXX", "iShares Semiconductor ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 35, false, .none),
+    mkEntry("BOTZ", "Global X Robotics & AI ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"ai_infrastructure"}) catch unreachable, .moderate, 68, false, .none),
+    mkEntry("SOXX", "iShares Semiconductor ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 35, false, .none),
     // --- Cloud ---
-    mkEntry("AMZN", "Amazon.com Inc.", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{ "consumer_discretionary", "information_technology" }) catch unreachable, industries(&[_][]const u8{ "internet_retail", "cloud_platforms" }) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "cloud" }) catch unreachable, .moderate, 0, false, .none),
-    mkEntry("WCLD", "WisdomTree Cloud Computing ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"cloud_software"}) catch unreachable, themes(&[_][]const u8{"cloud"}) catch unreachable, .moderate, 45, false, .none),
+    mkEntry("AMZN", "Amazon.com Inc.", .equity, .stock, .us, .nasdaq, sectors(&.{ .consumer_discretionary, .information_technology }), industries(&.{ .internet_direct_retail, .it_services }), themes(&[_][]const u8{ "ai_infrastructure", "cloud" }) catch unreachable, .moderate, 0, false, .none),
+    mkEntry("WCLD", "WisdomTree Cloud Computing ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cloud"}) catch unreachable, .moderate, 45, false, .none),
     // --- Cyber security ---
-    mkEntry("PANW", "Palo Alto Networks Inc.", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"cybersecurity"}) catch unreachable, themes(&[_][]const u8{"cyber_security"}) catch unreachable, .high, 0, false, .none),
-    mkEntry("CRWD", "CrowdStrike Holdings Inc.", .equity, .stock, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"cybersecurity"}) catch unreachable, themes(&[_][]const u8{"cyber_security"}) catch unreachable, .high, 0, false, .none),
-    mkEntry("HACK", "ETFMG Prime Cyber Security ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"cybersecurity"}) catch unreachable, themes(&[_][]const u8{"cyber_security"}) catch unreachable, .moderate, 60, false, .none),
-    mkEntry("CIBR", "First Trust NASDAQ Cybersecurity ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"cybersecurity"}) catch unreachable, themes(&[_][]const u8{"cyber_security"}) catch unreachable, .moderate, 60, false, .none),
+    mkEntry("PANW", "Palo Alto Networks Inc.", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.software}), themes(&[_][]const u8{"cyber_security"}) catch unreachable, .high, 0, false, .none),
+    mkEntry("CRWD", "CrowdStrike Holdings Inc.", .equity, .stock, .us, .nasdaq, sectors(&.{.information_technology}), industries(&.{.software}), themes(&[_][]const u8{"cyber_security"}) catch unreachable, .high, 0, false, .none),
+    mkEntry("HACK", "ETFMG Prime Cyber Security ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cyber_security"}) catch unreachable, .moderate, 60, false, .none),
+    mkEntry("CIBR", "First Trust NASDAQ Cybersecurity ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cyber_security"}) catch unreachable, .moderate, 60, false, .none),
     // --- Broad market ---
-    mkEntry("SPY", "SPDR S&P 500 ETF Trust", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{ "information_technology", "financials", "health_care" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 9, false, .none),
-    mkEntry("IVV", "iShares Core S&P 500 ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{ "information_technology", "financials", "health_care" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
-    mkEntry("VOO", "Vanguard S&P 500 ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{ "information_technology", "financials", "health_care" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
-    mkEntry("VTI", "Vanguard Total Stock Market ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{ "information_technology", "financials", "health_care" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
+    mkEntry("SPY", "SPDR S&P 500 ETF Trust", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 9, false, .none),
+    mkEntry("IVV", "iShares Core S&P 500 ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
+    mkEntry("VOO", "Vanguard S&P 500 ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
+    mkEntry("VTI", "Vanguard Total Stock Market ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"broad_market"}) catch unreachable, .low, 3, false, .none),
     // --- Dividends ---
-    mkEntry("VYM", "Vanguard High Dividend Yield ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{ "financials", "health_care", "consumer_staples" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"dividends"}) catch unreachable, .low, 6, false, .none),
-    mkEntry("DVY", "iShares Select Dividend ETF", .equity, .etf, .us, .nasdaq, sectors(&[_][]const u8{ "financials", "utilities", "consumer_staples" }) catch unreachable, industries(&[_][]const u8{}) catch unreachable, themes(&[_][]const u8{"dividends"}) catch unreachable, .low, 38, false, .none),
+    mkEntry("VYM", "Vanguard High Dividend Yield ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"dividends"}) catch unreachable, .low, 6, false, .none),
+    mkEntry("DVY", "iShares Select Dividend ETF", .equity, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"dividends"}) catch unreachable, .low, 38, false, .none),
     // --- Cash-like ---
-    mkEntry("SHV", "iShares Short Treasury Bond ETF", .cash, .etf, .us, .nasdaq, sectors(&[_][]const u8{}) catch unreachable, industries(&[_][]const u8{"sovereign_debt"}) catch unreachable, themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 15, false, .none),
-    mkEntry("SGOV", "iShares 0-3 Month Treasury Bond ETF", .cash, .etf, .us, .nyse, sectors(&[_][]const u8{}) catch unreachable, industries(&[_][]const u8{"sovereign_debt"}) catch unreachable, themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 9, false, .none),
-    mkEntry("BIL", "SPDR Bloomberg 1-3 Month T-Bill ETF", .cash, .etf, .us, .nyse, sectors(&[_][]const u8{}) catch unreachable, industries(&[_][]const u8{"sovereign_debt"}) catch unreachable, themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 14, false, .none),
+    mkEntry("SHV", "iShares Short Treasury Bond ETF", .cash, .etf, .us, .nasdaq, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 15, false, .none),
+    mkEntry("SGOV", "iShares 0-3 Month Treasury Bond ETF", .cash, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 9, false, .none),
+    mkEntry("BIL", "SPDR Bloomberg 1-3 Month T-Bill ETF", .cash, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"cash_like"}) catch unreachable, .low, 14, false, .none),
     // --- Restricted leveraged/inverse ETFs ---
-    mkEntry("SOXL", "Direxion Daily Semiconductor Bull 3X ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 77, true, .leveraged_etf),
-    mkEntry("SOXS", "Direxion Daily Semiconductor Bear 3X ETF", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"semiconductors"}) catch unreachable, themes(&[_][]const u8{"semiconductors"}) catch unreachable, .high, 92, true, .inverse_etf),
-    mkEntry("BULZ", "MicroSectors FANG 3X Bull Leveraged ETN", .equity, .etf, .us, .nyse, sectors(&[_][]const u8{"information_technology"}) catch unreachable, industries(&[_][]const u8{"robotics_and_ai"}) catch unreachable, themes(&[_][]const u8{"ai_infrastructure"}) catch unreachable, .high, 95, true, .leveraged_etf),
+    mkEntry("SOXL", "Direxion Daily Semiconductor Bull 3X ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{ "ai_infrastructure", "semiconductors" }) catch unreachable, .high, 77, true, .leveraged_etf),
+    mkEntry("SOXS", "Direxion Daily Semiconductor Bear 3X ETF", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"semiconductors"}) catch unreachable, .high, 92, true, .inverse_etf),
+    mkEntry("BULZ", "MicroSectors FANG 3X Bull Leveraged ETN", .equity, .etf, .us, .nyse, sectors(&.{}), industries(&.{}), themes(&[_][]const u8{"ai_infrastructure"}) catch unreachable, .high, 95, true, .leveraged_etf),
 };
 
 pub fn validateCatalog() CatalogValidationError!void {
@@ -385,7 +375,7 @@ test "filterByTheme: every returned entry has the requested theme id" {
 
 test "filterBySector: information technology returns tagged entries" {
     var out: [catalog.len]*const InstrumentEntry = undefined;
-    const ref = try sectorRef("information_technology");
+    const ref = sectorRef(.information_technology);
     const n = filterBySector(ref, &out);
     try std.testing.expect(n > 0);
     for (out[0..n]) |entry| {
@@ -395,7 +385,7 @@ test "filterBySector: information technology returns tagged entries" {
 
 test "filterByIndustry: semiconductors returns tagged entries" {
     var out: [catalog.len]*const InstrumentEntry = undefined;
-    const ref = try industryRef("semiconductors");
+    const ref = industryRef(.semiconductors);
     const n = filterByIndustry(ref, &out);
     try std.testing.expect(n > 0);
     for (out[0..n]) |entry| {
@@ -405,20 +395,19 @@ test "filterByIndustry: semiconductors returns tagged entries" {
 
 test "catalog: sector and industry refs preserve canonical taxonomy metadata" {
     const amzn = lookupByTicker("AMZN").?;
-    const cd_ref = try sectorRef("consumer_discretionary");
-    const it_ref = try sectorRef("information_technology");
+    const cd_ref = sectorRef(.consumer_discretionary);
+    const it_ref = sectorRef(.information_technology);
     try std.testing.expect(amzn.sectors.has(cd_ref));
     try std.testing.expect(amzn.sectors.has(it_ref));
     for (amzn.sectors.values[0..amzn.sectors.count]) |sector| {
-        try std.testing.expectEqualStrings("gics_sector", sector.taxonomy_id.slice());
+        try std.testing.expect(sector.taxonomy_id.eql(cls.sector_taxonomy_id));
         try std.testing.expectEqual(sector_taxonomy_version, sector.taxonomy_version);
     }
 
-    const botz = lookupByTicker("BOTZ").?;
-    const ra_ref = try industryRef("robotics_and_ai");
-    try std.testing.expect(botz.industries.has(ra_ref));
-    for (botz.industries.values[0..botz.industries.count]) |industry| {
-        try std.testing.expectEqualStrings("gics_industry", industry.taxonomy_id.slice());
+    const nvda = lookupByTicker("NVDA").?;
+    try std.testing.expect(nvda.industries.has(industryRef(.semiconductors)));
+    for (nvda.industries.values[0..nvda.industries.count]) |industry| {
+        try std.testing.expect(industry.taxonomy_id.eql(cls.industry_taxonomy_id));
         try std.testing.expectEqual(industry_taxonomy_version, industry.taxonomy_version);
     }
 }
@@ -476,7 +465,7 @@ test "lookupByTicker: NVDA returns correct entry" {
     try std.testing.expectEqual(Venue.nasdaq, entry.?.venue);
     try std.testing.expect(entry.?.themes.has(try thesis.CanonicalId.init("ai_infrastructure")));
     try std.testing.expect(entry.?.themes.has(try thesis.CanonicalId.init("semiconductors")));
-    try std.testing.expect(entry.?.industries.has(try industryRef("semiconductors")));
+    try std.testing.expect(entry.?.industries.has(industryRef(.semiconductors)));
     try std.testing.expect(!entry.?.restricted);
     try std.testing.expectEqual(@as(u16, 0), entry.?.expense_ratio_bps);
 }

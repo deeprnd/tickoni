@@ -11,8 +11,8 @@
    built and checked on their own:
 
      tk_os_stats_linux.c    /proc/<pid>/task/<tid>/{stat,sched}, as Firedancer.
-                            Descriptors are opened once, before the sandbox, and
-                            kept (tk_os_probe_fds lists them for the sandbox).
+                            Descriptors are opened once, in privileged_init,
+                            and kept.
      tk_os_stats_macos.c    proc_pidinfo(PROC_PIDTASKINFO): CPU, faults, context
                             switches, resident size.  No wait time, no CPU id,
                             and the kernel does not split voluntary from
@@ -58,7 +58,7 @@ enum {
 
 /* Binds the probe to a process (and, on Linux, one of its threads).  Returns
    TK_OS_PROBE_OK, TK_OS_PROBE_GONE if the process is already gone, or
-   TK_OS_PROBE_ERROR.  Call before sandbox entry. */
+   TK_OS_PROBE_ERROR. */
 int tk_os_probe_open( tk_os_probe_t * probe, uint64_t pid, uint64_t tid );
 
 /* Reads the current statistics.  TK_OS_PROBE_GONE once the process has exited. */
@@ -66,11 +66,6 @@ int tk_os_probe_read( tk_os_probe_t * probe, tk_os_stats_t * out );
 
 /* Releases the probe.  Idempotent. */
 void tk_os_probe_close( tk_os_probe_t * probe );
-
-/* The open file descriptors the probe needs to keep working after sandbox
-   entry.  Writes at most `cap` of them to `out` and returns how many were
-   written. */
-uint64_t tk_os_probe_fds( tk_os_probe_t const * probe, int * out, uint64_t cap );
 
 /* The calling process's and thread's ids, as tk_os_probe_open takes them (the
    tile's TILE_PID/TILE_TID gauges are not set yet while it initializes). */

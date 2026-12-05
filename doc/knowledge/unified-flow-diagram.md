@@ -28,20 +28,22 @@ tkdisp is the **enterprise service bus (ESB)** — it sits between the determini
 
 This is the ESB's validation role: it doesn't understand content, it validates that results match dispatched requests. A rogue or compromised tkagnt cannot inject arbitrary results — tkdisp enforces the one-request-one-result invariant. tk_gate trusts the ring buffer because every result has been validated against a dispatched request.
 
+For the full tile architecture overview (subsystems, Firedancer substrate, design principles), see [tile-architecture.md](tile-architecture.md).
+
 ## The Unified Flow
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  OPERATOR UI (generic client terminal)                                      │
 │                                                                             │
-│  Sends commands via tk_gate shared-memory channel.                           │
+│  Sends commands via tk_gate shared-memory channel.                          │
 │  Receives responses back through the same channel.                          │
 └──────────────────────────┬──────────────────────────────────────────────────┘
                            │ tk_gate (shared-memory command channel)
                            │ All operator/agent commands enter here
                            v
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  tk_gate entry point                                                         │
+│  tk_gate entry point                                                        │
 │  Validates shape, routes to pipeline                                        │
 └──────────────────────────┬──────────────────────────────────────────────────┘
                            │
@@ -69,68 +71,68 @@ This is the ESB's validation role: it doesn't understand content, it validates t
                            │ tkcase output (pipeline events)
                            │
                            v
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  tkdisp (enterprise service bus — central routing hub) — THREE PATHS, ONE TILE ID         │
-│                                                                             │
-│  **Replay side-channel** (UC-11 only — test infrastructure, not in the      │
-│  main spine): tkrepl reads a replay capsule from tkcase + tkaudt, runs      │
-│  deterministic replay with external effects disabled, and returns a         │
-│  divergence report or decision narrative to tk_gate.                        │
-│                                                                             │
-│  tkcase.capsule + tkaudt ──> tkrepl ──> tk_gate ──> Terminal               │
-│  (UC-11 only)                                                             │
-│                                                                             │
-│  tkcase ──> tkdisp ──┐                      │                               │
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  tkdisp (ESB — central routing hub) — THREE PATHS, ONE TILE ID               │
+│                                                                              │
+│  **Replay side-channel** (UC-11 only — test infrastructure, not in the       │
+│  main spine): tkrepl reads a replay capsule from tkcase + tkaudt, runs       │
+│  deterministic replay with external effects disabled, and returns a          │
+│  divergence report or decision narrative to tk_gate.                         │
+│                                                                              │
+│  tkcase.capsule + tkaudt ──> tkrepl ──> tk_gate ──> Terminal                 │
+│  (UC-11 only)                                                                │
+│                                                                              │
+│   tkcase ──> tkdisp ──┐                      │                               │
 │                       │ tkdisp routing       │                               │
 │                       │ decision:            │                               │
 │                       │                      │                               │
 │              ┌────────┴────────┐             │                               │
 │              │                 │             │                               │
 │              v                 v             v                               │
-│   ┌──────────────────┐ ┌────────────┐ ┌──────────────┐                      │
-│   │ PATH A: Agent Run│ │ PATH B:    │ │ PATH C:      │                      │
-│   │ (UC-02 only)     │ │ Data Read  │ │ Pure Sink    │                      │
-│   │                  │ │ (UC-06,    │ │ (UC-01,03-05,│                      │
-│   │ tkdisp ──> tkagnt│ │  UC-07,    │ │  UC-08-11)   │                      │
-│   │                  │ │  UC-09,    │ │              │                      │
-│   │ If agent needs   │ │  UC-10)    │ │              │                      │
-│   │ external access: │ │            │ │              │                      │
-│   │ tkagnt ──> tkdisp│ │ tkdisp ──> │ │              │                      │
-│   │    ──> tkpoly ──>│ │ tkpoly ──>│ │ tkdisp ──>   │                      │
-│   │                  │ │ tktool     │ │ result ring  │                      │
-│   │ tkmodl           │ │ tkadpt     │ │              │                      │
-│   │ (model, fees,    │ │ tkport     │ │              │                      │
-│   │  scope, budget)  │ │            │ │              │                      │
-│   │                  │ │ (policy    │ │              │                      │
-│   │ tktool           │ │  checks    │ │              │                      │
-│   │ (broker, access, │ │  apply)    │ │              │                      │
-│   │  permissions)    │ │            │ │              │                      │
-│   │                  │ │            │ │              │                      │
-│   │ tkadpt           │ │            │ │              │                      │
-│   │ (adapter,        │ │            │ │              │                      │
-│   │  signed/stub)    │ │            │ │              │                      │
-│   │                  │ │            │ │              │                      │
-│   │ tkport           │ │            │ │              │                      │
-│   │ (portfolio,      │ │            │ │              │                      │
-│   │  exposure)       │ │            │ │              │                      │
-│   └────────┬─────────┘ └────────────┘ └──────────────┘                      │
+│   ┌──────────────────┐ ┌────────────┐ ┌──────────────┐                       │
+│   │ PATH A: Agent Run│ │ PATH B:    │ │ PATH C:      │                       │
+│   │ (UC-02 only)     │ │ Data Read  │ │ Pure Sink    │                       │
+│   │                  │ │ (UC-06,    │ │ (UC-01,03-05,│                       │
+│   │ tkdisp ──> tkagnt│ │  UC-07,    │ │  UC-08-11)   │                       │
+│   │                  │ │  UC-09,    │ │              │                       │
+│   │ If agent needs   │ │  UC-10)    │ │              │                       │
+│   │ external access: │ │            │ │              │                       │
+│   │ tkagnt ──> tkdisp│ │ tkdisp ──> │ │              │                       │
+│   │    ──> tkpoly ──>│ │ tkpoly ──> │ │ tkdisp ──>   │                       │
+│   │                  │ │ tktool     │ │ result ring  │                       │
+│   │ tkmodl           │ │ tkadpt     │ │              │                       │
+│   │ (model, fees,    │ │ tkport     │ │              │                       │
+│   │  scope, budget)  │ │            │ │              │                       │
+│   │                  │ │ (policy    │ │              │                       │
+│   │ tktool           │ │  checks    │ │              │                       │
+│   │ (broker, access, │ │  apply)    │ │              │                       │
+│   │  permissions)    │ │            │ │              │                       │
+│   │                  │ │            │ │              │                       │
+│   │ tkadpt           │ │            │ │              │                       │
+│   │ (adapter,        │ │            │ │              │                       │
+│   │  signed/stub)    │ │            │ │              │                       │
+│   │                  │ │            │ │              │                       │
+│   │ tkport           │ │            │ │              │                       │
+│   │ (portfolio,      │ │            │ │              │                       │
+│   │  exposure)       │ │            │ │              │                       │
+│   └────────┬─────────┘ └────────────┘ └──────────────┘                       │
 │            │                                                                 │
 │            └─────────────────────────────────────────────────────┐           │
-│                                                                │           │
-│                          tkdisp result ring                    │           │
-│                          (PATH A results stored here)          │           │
-│                          [validated against dispatched request] │           │
-│                          [one request → one result]            │           │
-│                          [rogue results rejected]              │           │
-└────────────────────────────────────────────────────────────────┴───────────┘
+│                                                                  │           │
+│                          tkdisp result ring                      │           │
+│                          (PATH A results stored here)            │           │
+│                          [validated against dispatched request]  │           │
+│                          [one request → one result]              │           │
+│                          [rogue results rejected]                │           │
+└──────────────────────────────────────────────────────────────────┴───────────┘
                            │ tkdisp result ring
                            │ tk_gate retrieves results, formats for terminal
                            v
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  tk_gate retrieves from result ring (or case/audit store) and formats        │
+│  tk_gate retrieves from result ring (or case/audit store) and formats       │
 │  responses for the terminal                                                 │
 │                                                                             │
-│  (tknorm normalizes inbound events; tk_gate formats outbound results)        │
+│  (tknorm normalizes inbound events; tk_gate formats outbound results)       │
 │  This is symmetric: canonicalize in, format out.                            │
 └──────────────────────────┬──────────────────────────────────────────────────┘
                            │
@@ -144,40 +146,40 @@ This is the ESB's validation role: it doesn't understand content, it validates t
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────┐
-│ Use Case                          │ tkdisp path  │ Agents needed? │
+│ Use Case                          │ tkdisp path  │ Agents needed? │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-01: Terminal Dashboard         │ C (sink)     │ No             │
-│     (read data, no model)         │              │                │
+│ UC-01: Terminal Dashboard         │ C (sink)     │ No             │            │
+│     (read data, no model)         │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-02: Valuation Analysis         │ A (agent)    │ Yes (tkmodl)   │
-│     (analyze ticker, get model)   │              │                │
+│ UC-02: Valuation Analysis         │ A (agent)    │ Yes (tkmodl)   │            │
+│     (analyze ticker, get model)   │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-03: Trade Proposal Buy         │ C (sink)     │ No             │
-│     (propose order, policy check) │              │                │
+│ UC-03: Trade Proposal Buy         │ C (sink)     │ No             │            │
+│     (propose order, policy check) │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-04: Trade Execution Buy        │ C (sink)     │ No             │
-│     (execute approved order)      │              │                │
+│ UC-04: Trade Execution Buy        │ C (sink)     │ No             │            │
+│     (execute approved order)      │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-05: Trade Proposal Sell        │ C (sink)     │ No             │
-│     (propose sell, policy check)  │              │                │
+│ UC-05: Trade Proposal Sell        │ C (sink)     │ No             │            │
+│     (propose sell, policy check)  │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-06: Ticker Detailed Data       │ B (data read)│ No             │
-│     (deep market data read)       │              │                │
+│ UC-06: Ticker Detailed Data       │ B (data read)│ No             │            │
+│     (deep market data read)       │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-07: Portfolio Exposure         │ B (data read)│ No             │
-│     (portfolio risk snapshot)     │              │                │
+│ UC-07: Portfolio Exposure         │ B (data read)│ No             │            │
+│     (portfolio risk snapshot)     │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-08: Portfolio Rebalancing      │ B (data read)│ No             │
-│     (rebalance, no execution)     │              │                │
+│ UC-08: Portfolio Rebalancing      │ B (data read)│ No             │            │
+│     (rebalance, no execution)     │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-09: Trade Retrospective        │ B (data read)│ No             │
-│     (post-trade analysis read)    │              │                │
+│ UC-09: Trade Retrospective        │ B (data read)│ No             │            │
+│     (post-trade analysis read)    │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-10: Portfolio Simulator        │ B (data read)│ No             │
-│     (scenario simulation)         │              │                │
+│ UC-10: Portfolio Simulator        │ B (data read)│ No             │            │
+│     (scenario simulation)         │              │                │            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│ UC-11: Agent Decision Audit       │ C (sink)     │ No             │
-│     (audit trail read)            │              │                │
+│ UC-11: Agent Decision Audit       │ C (sink)     │ No             │            │
+│     (audit trail read)            │              │                │            │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 

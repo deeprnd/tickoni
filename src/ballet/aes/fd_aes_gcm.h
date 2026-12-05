@@ -104,13 +104,16 @@ fd_aes_gcm_decrypt( fd_aes_gcm_t * aes_gcm,
                     ulong          aad_sz,
                     uchar const    tag[ 16 ] );
 
-#define FD_AES_GCM_DECRYPT_FAIL (0)
-#define FD_AES_GCM_DECRYPT_OK   (1)
-
 /* fd_aes_gcm_cleanup releases the OpenSSL EVP_CIPHER_CTX* allocated by
    fd_aes_128_gcm_init.  Callers that allocate fd_aes_gcm_t on the stack
    (fd_aes_gcm_t aes_gcm[1]) should call this before the object goes
    out of scope. */
+
+void
+fd_aes_gcm_cleanup( fd_aes_gcm_t * aes_gcm );
+
+#define FD_AES_GCM_DECRYPT_FAIL (0)
+#define FD_AES_GCM_DECRYPT_OK   (1)
 
 FD_PROTOTYPES_END
 

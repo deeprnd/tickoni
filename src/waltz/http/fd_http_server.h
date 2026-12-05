@@ -30,7 +30,7 @@
    progress. */
 
 #include "../../util/fd_util_base.h"
-#include "../../tickoni/c_abi/shim/tk_http_socket.h"
+#include "fd_http_socket.h"
 
 #define FD_HTTP_SERVER_ALIGN       (128UL)
 
@@ -179,7 +179,7 @@ struct fd_http_server_callbacks {
      be NULL in which case the callback will not be invoked. */
 
   void                      ( * open        )( ulong              conn_id,
-                                                tk_http_socket_t   socket,
+                                                fd_http_socket_t   socket,
                                                 void *             ctx );
 
   /* Close an HTTP request.  This is called back once all the data has
@@ -283,7 +283,7 @@ fd_http_server_join( void * shhttp );
 
 fd_http_server_t *
 fd_http_server_set_transport( fd_http_server_t *                     http,
-                              tk_http_socket_transport_t const * transport );
+                              fd_http_socket_transport_t const * transport );
 
 void *
 fd_http_server_leave( fd_http_server_t * http );
@@ -293,7 +293,7 @@ fd_http_server_delete( void * shhttp );
 
 /* fd_http_server_socket returns the width-safe listener handle. */
 
-tk_http_socket_t
+fd_http_socket_t
 fd_http_server_socket( fd_http_server_t * http );
 
 /* fd_http_server_fd is for Linux/macOS seccomp and allowed-FD callers.

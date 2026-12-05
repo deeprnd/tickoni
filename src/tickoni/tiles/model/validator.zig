@@ -16,8 +16,9 @@ pub fn validateTkModlRequest(config: TkModlConfig, req: TkModlRequest) TkModlDec
     if (req.actor_role.len == 0) return .{ .deny_missing_scope = "actor_role" };
     if (req.workflow.len == 0) return .{ .deny_missing_scope = "workflow" };
 
-    // Model allowlist. count == 0 means no restriction.
-    if (config.allowed_model_id_count > 0) {
+    // Model allowlist.  count == 0 is a deny (deny-by-default; SEC-19).
+    if (config.allowed_model_id_count == 0) return .deny_model_not_allowed;
+    {
         var allowed = false;
         for (config.allowed_model_ids[0..config.allowed_model_id_count]) |id| {
             if (std.mem.eql(u8, req.model_id, id)) {
@@ -28,21 +29,24 @@ pub fn validateTkModlRequest(config: TkModlConfig, req: TkModlRequest) TkModlDec
         if (!allowed) return .deny_model_not_allowed;
     }
 
-    // Hard output-token limit. 0 means no enforcement.
-    if (config.hard_max_output_tokens > 0 and req.max_output_tokens > config.hard_max_output_tokens)
+    // Hard output-token limit.
+    if (req.max_output_tokens > config.hard_max_output_tokens)
         return .deny_output_limit;
 
-    // Hard context-token limit. 0 means no enforcement.
-    if (config.hard_max_context_tokens > 0 and req.max_context_tokens > config.hard_max_context_tokens)
+    // Hard context-token limit.
+    if (req.max_context_tokens > config.hard_max_context_tokens)
         return .deny_context_limit;
 
-    // Hard retry limit. 0 means no enforcement.
-    if (config.hard_max_retry_count > 0 and req.retry_limit > config.hard_max_retry_count)
+    // Hard retry limit.
+    if (req.retry_limit > config.hard_max_retry_count)
         return .deny_retry_limit;
 
+    // Hard timeout.
+    if (req.timeout_ms > config.hard_timeout_ms)
+        return .deny_timeout;
+
     // Per-run budget: a single request cannot exceed the entire run token budget.
-    // 0 means no enforcement.
-    if (config.per_run_token_budget > 0 and req.max_output_tokens > config.per_run_token_budget)
+    if (req.max_output_tokens > config.per_run_token_budget)
         return .deny_budget_exhausted;
 
     // Live provider must be explicitly enabled for live-mode requests.
@@ -182,13 +186,13 @@ test "validateTkModlRequest deny_model_not_allowed: model absent from allowlist"
     try std.testing.expectEqual(TkModlDecision.deny_model_not_allowed, d);
 }
 
-test "validateTkModlRequest deny_model_not_allowed: empty allowlist allows any model" {
+test "validateTkModlRequest deny_model_not_allowed: empty allowlist denies" {
     var config = baseConfig();
     config.allowed_model_id_count = 0;
     var req = baseLiveReq();
     req.model_id = "any-model";
     const d = validateTkModlRequest(config, req);
-    try std.testing.expectEqual(TkModlDecision.allow_live, d);
+    try std.testing.expectEqual(TkModlDecision.deny_model_not_allowed, d);
 }
 
 test "validateTkModlRequest deny_output_limit: max_output_tokens exceeds hard limit" {
@@ -198,14 +202,14 @@ test "validateTkModlRequest deny_output_limit: max_output_tokens exceeds hard li
     try std.testing.expectEqual(TkModlDecision.deny_output_limit, d);
 }
 
-test "validateTkModlRequest deny_output_limit: zero hard limit means no enforcement" {
+test "validateTkModlRequest deny_output_limit: zero hard limit denies (SEC-19)" {
     var config = baseConfig();
     config.hard_max_output_tokens = 0;
     config.per_run_token_budget = 0; // also disable budget so only the hard limit is under test
     var req = baseLiveReq();
     req.max_output_tokens = 99_999;
     const d = validateTkModlRequest(config, req);
-    try std.testing.expectEqual(TkModlDecision.allow_live, d);
+    try std.testing.expectEqual(TkModlDecision.deny_output_limit, d);
 }
 
 test "validateTkModlRequest deny_context_limit: max_context_tokens exceeds hard limit" {
@@ -222,12 +226,35 @@ test "validateTkModlRequest deny_retry_limit: retry_limit exceeds hard limit" {
     try std.testing.expectEqual(TkModlDecision.deny_retry_limit, d);
 }
 
+test "validateTkModlRequest deny_timeout: timeout_ms exceeds hard limit" {
+    var req = baseLiveReq();
+    req.timeout_ms = 60_000; // hard_timeout_ms = 30_000
+    const d = validateTkModlRequest(baseConfig(), req);
+    try std.testing.expectEqual(TkModlDecision.deny_timeout, d);
+}
+
+test "validateTkModlRequest allow_live: timeout_ms at hard limit is allowed" {
+    var req = baseLiveReq();
+    req.timeout_ms = 30_000; // hard_timeout_ms = 30_000
+    const d = validateTkModlRequest(baseConfig(), req);
+    try std.testing.expectEqual(TkModlDecision.allow_live, d);
+}
+
+test "validateTkModlRequest deny_timeout: zero hard timeout denies (SEC-19)" {
+    var config = baseConfig();
+    config.hard_timeout_ms = 0;
+    var req = baseLiveReq();
+    req.timeout_ms = 99_999;
+    const d = validateTkModlRequest(config, req);
+    try std.testing.expectEqual(TkModlDecision.deny_timeout, d);
+}
+
 test "validateTkModlRequest deny_budget_exhausted: output tokens exceed per-run budget" {
     var config = baseConfig();
-    config.hard_max_output_tokens = 0; // disable hard output limit
+    config.hard_max_output_tokens = 999_999; // hard limit far above request
     config.per_run_token_budget = 200;
     var req = baseLiveReq();
-    req.max_output_tokens = 512; // within hard limit (disabled) but exceeds budget of 200
+    req.max_output_tokens = 512; // within hard limit but exceeds budget of 200
     const d = validateTkModlRequest(config, req);
     try std.testing.expectEqual(TkModlDecision.deny_budget_exhausted, d);
 }

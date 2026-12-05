@@ -1,6 +1,7 @@
 const std = @import("std");
 const c_abi = @import("c_abi");
 const util = @import("util");
+const logger = @import("logger");
 const schema = @import("model_messages");
 const fixture_paths = @import("fixture_paths");
 
@@ -255,20 +256,24 @@ const default_http_timeout_ns: u64 = std.time.ns_per_s;
 
 /// Connect to the HTTP server with bounded retries so we never block
 /// forever on an unreachable or dead endpoint.  After 100 failed
-/// attempts (5 s total) we give up.
+/// attempts (5 s total) we give up, and log the last connect error with the
+/// timeout so the caller's `error.ConnectionTimeout` keeps its cause.
 fn connectWithTimeout(
     io: std.Io,
     host: []const u8,
     port: u16,
 ) anyerror!std.Io.net.Stream {
     var address = try std.Io.net.IpAddress.parse(host, port);
+    var last_err: anyerror = error.ConnectionTimeout;
     var attempt: u8 = 0;
     while (attempt < 100) : (attempt += 1) {
         if (std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream, .protocol = .tcp })) |stream| {
             return stream;
-        } else |_| {}
+        } else |err| last_err = err;
         util.os_api.sleepNanos(50 * std.time.ns_per_ms);
     }
+    var msg_buf: [160]u8 = undefined;
+    logger.get().err("model_backend", "connectWithTimeout", std.fmt.bufPrint(&msg_buf, "connect to {s}:{d} failed {d} times, last error {t}", .{ host, port, attempt, last_err }) catch "connect failed; last error not formatted");
     return error.ConnectionTimeout;
 }
 

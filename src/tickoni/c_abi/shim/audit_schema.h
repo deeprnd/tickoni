@@ -17,7 +17,10 @@
 
 /* ─── Tile IDs ─── */
 
-#define AUDIT_SCHEMA_VERSION 3
+/* 4: the policy decision records the order-intent concentration inputs
+   (account_value_cents, ticker_exposure_cents, sector_exposure_cents). */
+#define AUDIT_SCHEMA_VERSION 4
+_Static_assert( AUDIT_SCHEMA_VERSION==4, "AUDIT_HASH_K1 (audit_consts.h) and audit_schema_version_value (build-lib/mod/modules.zig) are the schema version: change all three" );
 
 /* A request trace id (TkEvent.trace_id and every copy of it): 16 opaque
    bytes, W3C Trace Context / OpenTelemetry trace-id order (byte 0 is the
@@ -50,13 +53,15 @@
 #define TILE_ID_TKADPT  "tkadpt"
 #define TILE_ID_TKEXEC  "tkexec"
 #define TILE_ID_TKGATE   "tkgate"
+#define TILE_ID_TKTERM   "tkterm"
 #define TILE_ID_METRIC  "metric"
 #define TILE_ID_TKDIAG  "tkdiag"
+#define TILE_ID_TKPORT  "tkport"
 
 /* ─── Workspace Names ─── */
 
-#define WKSP_NAME_METRIC    "metric"
-#define WKSP_NAME_METRIC_IN "metric_in"
+#define WKSP_NAME_METRIC    "wkmetric"
+#define WKSP_NAME_METRIC_IN "wkmetric_in"
 
 /* ─── PolicyOutcome (matches Zig audit.PolicyOutcome enum(u8)) ─── */
 
@@ -90,6 +95,7 @@ enum {
     RECORD_DUPLICATION            = 12,
     RECORD_CASE_CREATION          = 13,
     RECORD_CASE_COMPLETION        = 14,
+    RECORD_AGENT_TIER_CHANGE      = 15,
 };
 
 /* ─── Header (matches Zig audit.Header struct) ─── */
@@ -106,15 +112,15 @@ typedef struct {
     uint64_t  logical_actor_id; /* 56 - logical actor (0 for pipeline) */
     uint8_t   policy_version[32]; /* 64 - policy version string */
     uint64_t  case_id;          /* 96 - CaseOps case (TkEvent.case_id); 0 until tkcase assigns one */
-    uint64_t  capability_envelope_id; /* 104 - capability envelope reference (simplified stub) */
+    uint64_t  capability_envelope_id; /* 104 - id of the request envelope whose capability decision this record records (tk_capability_envelope.h); 0 when it records none */
     uint64_t  timestamp_ns;     /* 112 - nanosecond timestamp */
     uint64_t  prev_hash;        /* 120 - hash chain link */
     uint64_t  record_hash;      /* 128 - hash of this record */
-    uint8_t   version[64];      /* 136 - semver string, null-terminated */
-    uint8_t   platform_tier[64]; /* 200 - e.g. "linux_full" */
-    uint8_t   isolation_tier[64]; /* 264 - e.g. "retail" */
-    uint8_t   release_digest[64]; /* 328 - git SHA or build digest */
-    uint8_t   manifest_id[64];    /* 392 - which manifest was loaded */
+    uint8_t   version[64];      /* 136 - release version (SemVer), NUL-padded; hashed */
+    uint8_t   platform_tier[64]; /* 200 - host platform, e.g. "linux-x86_64"; not hashed */
+    uint8_t   isolation_tier[64]; /* 264 - empty (no isolation tiers); not hashed */
+    uint8_t   release_digest[64]; /* 328 - full source commit, hex, NUL-padded; hashed */
+    uint8_t   manifest_id[64];    /* 392 - deployment manifest SHA-256, 64 hex; hashed */
 } AuditHeader;                  /* 400 */
 
 /* ─── PolicyDecisionPayload (matches Zig audit.PolicyDecisionPayload) ─── */
@@ -130,7 +136,13 @@ typedef struct {
     uint8_t   taxonomy_id[32];      /* 60 - taxonomy identifier */
     uint32_t  taxonomy_version;     /* 92 - taxonomy version */
     uint8_t   classification_code[32]; /* 96 - classification code */
-} PolicyDecisionPayload;
+    /* An order intent's concentration inputs (TkEventOrderIntent): the
+       account's total value and the post-trade ticker and sector exposure
+       tkpoly decided on, in the order currency.  0 for every other record. */
+    int64_t   account_value_cents;     /* 128 */
+    int64_t   ticker_exposure_cents;   /* 136 */
+    int64_t   sector_exposure_cents;   /* 144 */
+} PolicyDecisionPayload;              /* 152 */
 
 
 /* ─── Wire-format payload types (for binary serialization) ───
@@ -227,6 +239,14 @@ typedef struct {
     int64_t   total_allocated_cents;
 } WireCaseCreationPayload;
 
+/* tkagnt applied an allowed agent tier update: the tier it served chat
+   requests at before, and the tier it serves them at from this record on
+   (TK_AGENT_TIER_* ordinals).  A refused update is a RECORD_DENIAL instead. */
+typedef struct {
+    uint8_t   previous_tier;
+    uint8_t   tier;
+} WireAgentTierChangePayload;
+
 /* ─── tkmodl wire contract (fixture/replay-only tkmodl, wire version 1) ───
 
    Fixed-size, pointer-free, little-endian records.  Strings are fixed-width
@@ -265,6 +285,7 @@ enum {
     MODEL_DENY_LIVE_PROVIDER_DISABLED   = 8,
     MODEL_DENY_REPLAY_SUBSTITUTION_MISSING = 9,
     MODEL_DENY_EMBEDDING_DIMENSION      = 10,  /* embedding width missing, not allowed, or not the capture's */
+    MODEL_DENY_TIMEOUT                  = 11,  /* request timeout_ms exceeds hard_timeout_ms */
 };
 
 #define TKMODL_REPLAY_MODE_LIVE    0
@@ -361,7 +382,7 @@ enum { TK_CASE_AUDIT_LINK_MTU = 128 };
 
 /* The scope of a run's case, as tkcase holds it.  workflow, actor_id and
    account_id come from the opening event (an agent request's model-request
-   scope, or a payment's account); they are zero where the event names none. */
+   scope, or an order intent's account); they are zero where the event names none. */
 typedef struct {
     uint64_t  case_id;                 /* 0  - random, nonzero once the case is open */
     uint64_t  actor_id;                /* 8  */
@@ -393,8 +414,9 @@ typedef struct {
    src/app/tickoni/model_instances.zig) and passed to the C tile through
    tkmodl_configure().  This tile is fixture/replay only, so
    live_provider_enabled must be zero: the tile rejects a configuration that
-   enables a live provider.  Zero limits and an empty allowlist keep the
-   validator.zig meaning (no enforcement / no restriction). */
+   enables a live provider.  Chat limits and the chat model allowlist must be
+   non-zero (SEC-19: missing configuration resolves to deny); embedding
+   allowlists are optional (0 = chat-only, no embedding governance). */
 
 #define TKMODL_CONFIG_MAGIC          0x544b4d43u  /* "TKMC" */
 #define TKMODL_CONFIG_VERSION        2
@@ -424,14 +446,14 @@ typedef struct {
     uint16_t  version;                /* 4  - TKMODL_CONFIG_VERSION */
     uint8_t   allowed_model_count;    /* 6  - <= TKMODL_MAX_ALLOWED_MODELS */
     uint8_t   live_provider_enabled;  /* 7  - must be 0 for the fixture/replay tile */
-    uint32_t  hard_max_context_tokens; /* 8  - 0 = no enforcement */
-    uint32_t  hard_max_output_tokens;  /* 12 - 0 = no enforcement */
-    uint32_t  hard_timeout_ms;        /* 16 */
-    uint32_t  per_run_token_budget;   /* 20 - 0 = no enforcement */
-    uint8_t   hard_max_retry_count;   /* 24 - 0 = no enforcement */
+    uint32_t  hard_max_context_tokens; /* 8  - required, non-zero */
+    uint32_t  hard_max_output_tokens;  /* 12 - required, non-zero */
+    uint32_t  hard_timeout_ms;        /* 16 - required, non-zero */
+    uint32_t  per_run_token_budget;   /* 20 - required, non-zero */
+    uint8_t   hard_max_retry_count;   /* 24 - required, non-zero */
     uint8_t   fixture_count;          /* 25 - <= TKMODL_FIXTURE_CAP */
-    uint8_t   allowed_embedding_model_count;     /* 26 - <= TKMODL_MAX_ALLOWED_MODELS; 0 = no restriction */
-    uint8_t   allowed_embedding_dimension_count; /* 27 - <= TKMODL_MAX_EMBEDDING_DIMENSIONS; 0 = no restriction */
+    uint8_t   allowed_embedding_model_count;     /* 26 - <= TKMODL_MAX_ALLOWED_MODELS; 0 = chat-only, no embedding governance */
+    uint8_t   allowed_embedding_dimension_count; /* 27 - <= TKMODL_MAX_EMBEDDING_DIMENSIONS; 0 = chat-only */
     uint8_t   _pad[4];                /* 28 */
     uint8_t   allowed_model_ids[TKMODL_MAX_ALLOWED_MODELS][TKMODL_MODEL_ID_LEN]; /* 32 - chat/completion models */
     TkModlFixtureEntry fixtures[TKMODL_FIXTURE_CAP];
@@ -460,6 +482,7 @@ typedef struct {
         WireDenialPayload     denial;
         WireCaseCreationPayload case_creation;   /* RECORD_CASE_CREATION and RECORD_CASE_COMPLETION */
         WireReplayResultPayload replay_result;   /* RECORD_REPLAY_RESULT */
+        WireAgentTierChangePayload agent_tier_change; /* RECORD_AGENT_TIER_CHANGE */
     };
 } AuditEvent;                   /* 488 */
 
@@ -486,7 +509,10 @@ _Static_assert( offsetof(AuditHeader, capability_envelope_id)==112UL, "AuditHead
 
 #include "tk_agent_wire.h"
 #include "tk_event_wire.h"
+#include "tk_port_wire.h"
+#include "tk_cnc_app.h"
 #include "tk_diag_fragment.h"
 #include "tkrepl_frag.h"
+#include "tk_environment.h"
 
 #endif /* __AUDIT_SCHEMA_H__ */

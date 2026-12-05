@@ -21,6 +21,7 @@
  *   tk_fflush               — flush stderr
  *   tk_setenv               — set an environment variable
  *   tk_getenv               — get an environment variable (thread-local buffer)
+ *   tk_environ_each         — visit every NAME=VALUE entry of the environment
  */
 
 #if FD_HAS_LINUX
@@ -28,11 +29,14 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "os.h"
@@ -185,10 +189,12 @@ int tk_parent_pid( int pid ) {
 #else
   /* macOS: sysctl(KERN_PROC_PID) returns a kinfo_proc struct containing
    * kp_eproc.e_ppid. This is the Darwin equivalent of /proc parsing. */
+  if( pid<=0 ) return -1;
   struct kinfo_proc info;
   size_t size = sizeof(info);
   int mib[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
   if( sysctl( mib, 4, &info, &size, NULL, 0 )!=0 ) return -1;
+  if( size!=sizeof(info) ) return -1;
   return (int)info.kp_eproc.e_ppid;
 #endif
 }
@@ -218,6 +224,35 @@ int tk_write( int fd, void const * buf, size_t count ) {
   return n<0 ? 0 : (int)n;
 }
 
+int tk_log_open_append( char const * path ) {
+  /* Create parent directory hierarchy so the file can be opened.
+   * Walk the path component-by-component, calling mkdir for each prefix. */
+  size_t len = strlen( path );
+  if( len==0 ) return -1;
+  /* Build each prefix up to the last '/' and mkdir it. */
+  for( size_t i=1; i<len; i++ ) {
+    if( path[i]=='/' ) {
+      char tmp[ 4096 ];
+      if( i+1 > sizeof(tmp) ) return -1;
+      memcpy( tmp, path, i );
+      tmp[ i ] = '\0';
+      mkdir( tmp, 0755 );
+    }
+  }
+  int fd = open( path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, S_IRUSR | S_IWUSR );
+  if( fd<0 ) return -1;
+  if( fchmod( fd, S_IRUSR | S_IWUSR ) ) { close( fd ); return -1; }
+  return fd;
+}
+
+int tk_log_write_line( int fd, void const * buf, size_t count ) {
+  if( count>(size_t)INT_MAX ) return -1;
+  return write( fd, buf, count )==(ssize_t)count ? 0 : -1;
+}
+
+int tk_log_close( int fd ) { return close( fd ); }
+uint tk_log_process_id( void ) { return (uint)getpid(); }
+
 int tk_isatty( int fd ) {
   return isatty( fd );
 }
@@ -242,6 +277,8 @@ int tk_setenv( const char * name, const char * value, int overwrite ) {
   return setenv( name, value, overwrite );
 }
 
+int tk_unsetenv( const char * name ) { return unsetenv( name ); }
+
 const char * tk_getenv( const char * name ) {
   /* Static thread-local buffer — zero heap, cross-platform stable.
    * Env var values are small and short-lived; caller must use the
@@ -264,34 +301,36 @@ long tk_getenv_len( const char * name ) {
   return (long)strlen( val );
 }
 
-int tk_get_affinity(int pid, unsigned char *mask) {
-  /* Linux/macOS: sched_getaffinity returns the CPU affinity mask.
-   * On Linux this is a real syscall; on macOS it's a no-op stub.
-   * mask must point to a buffer of at least TK_CPU_SET_BYTES bytes. */
-#if FD_HAS_LINUX
-  size_t len = TK_CPU_SET_BYTES; /* cpu_set_bytes — matches CpuSet size */
-  int rc = sched_getaffinity((pid_t)pid, len, (cpu_set_t *)mask);
-  return rc < 0 ? -1 : 0;
-#else
-  /* macOS: no sched_getaffinity; return all bits set (all CPUs available). */
-  (void)pid;
-  for (size_t i = 0; i < TK_CPU_SET_BYTES; i++) mask[i] = 0xFF;
+/* macOS <unistd.h> does not declare environ; executables may reference it. */
+extern char ** environ;
+
+int tk_environ_each( tk_environ_visit_fn visit, void * ctx ) {
+  for( char ** e = environ; *e; e++ ) {
+    int rc = visit( *e, ctx );
+    if( rc ) return rc;
+  }
   return 0;
-#endif
 }
 
-int tk_set_affinity(int pid, const unsigned char *mask) {
-  /* Linux/macOS: sched_setaffinity sets the CPU affinity mask.
-   * On Linux this is a real syscall; on macOS it's a no-op stub.
-   * mask must point to a buffer of at least TK_CPU_SET_BYTES bytes. */
+/* The CPUs process `pid` (0: this process) may run on, as a
+   TK_CPU_SET_BYTES-byte bit mask.  Every OS answers the same question for
+   the same host shape: Linux from the process's affinity mask (which a
+   cpuset or taskset narrows), macOS from the CPUs the kernel has active
+   (hw.activecpu; macOS has no per-process affinity, so every process may use
+   all of them), Windows from GetProcessAffinityMask. */
+int tk_get_affinity(int pid, unsigned char *mask) {
+  if( FD_UNLIKELY( !mask ) ) return -1;
 #if FD_HAS_LINUX
-  size_t len = TK_CPU_SET_BYTES; /* cpu_set_bytes — matches CpuSet size */
-  int rc = sched_setaffinity((pid_t)pid, len, (cpu_set_t *)mask);
+  int rc = sched_getaffinity((pid_t)pid, TK_CPU_SET_BYTES, (cpu_set_t *)mask);
   return rc < 0 ? -1 : 0;
 #else
-  /* macOS: no sched_setaffinity; no-op. */
   (void)pid;
-  (void)mask;
+  int    active = 0;
+  size_t sz     = sizeof(active);
+  if( FD_UNLIKELY( sysctlbyname( "hw.activecpu", &active, &sz, NULL, 0 )!=0 || active<=0 ) ) return -1;
+  memset( mask, 0, TK_CPU_SET_BYTES );
+  ulong cnt = fd_ulong_min( (ulong)active, TK_CPU_SET_BYTES*8UL );
+  for( ulong cpu=0UL; cpu<cnt; cpu++ ) mask[ cpu/8UL ] |= (unsigned char)(1U << (cpu%8UL));
   return 0;
 #endif
 }
@@ -357,6 +396,13 @@ tk_process_force_terminate( ulong                           process_token,
 }
 
 void
+tk_process_abort_reap( tk_process_reap_result_t * out ) {
+  memset( out, 0, sizeof(*out) );
+  out->kind   = TK_PROCESS_REAP_SIGNALED;
+  out->signal = (uint)SIGABRT;
+}
+
+void
 tk_process_suspend( ulong                         process_token,
                     tk_process_control_result_t * out ) {
   memset( out, 0, sizeof(*out) );
@@ -391,6 +437,7 @@ tk_process_release( ulong process_token,
  * winsock2.h MUST come before windows.h to avoid socket type conflicts. */
 
 #include <winsock2.h>
+#include <aclapi.h>
 #include <limits.h>
 #include <io.h>
 #include <windows.h>
@@ -512,6 +559,70 @@ int tk_write( int fd, void const * buf, size_t count ) {
   return n<0 ? 0 : n;
 }
 
+int tk_log_open_append( char const * path ) {
+  size_t len = strlen( path );
+  if( !len ) return -1;
+  for( size_t i=1; i<len; i++ ) {
+    if( path[i]!='/' && path[i]!='\\' ) continue;
+    if( i==2 && path[1]==':' ) continue; /* drive root */
+    if( (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\') ) {
+      size_t server_end = strcspn( path+2, "/\\" )+2;
+      if( i<=server_end ) continue;
+      size_t share_end = strcspn( path+server_end+1, "/\\" )+server_end+1;
+      if( i<=share_end ) continue; /* UNC share root */
+    }
+    char tmp[ 4096 ];
+    if( i>=sizeof(tmp) ) return -1;
+    memcpy( tmp, path, i );
+    tmp[i] = '\0';
+    if( !CreateDirectoryA( tmp, NULL ) && GetLastError()!=ERROR_ALREADY_EXISTS ) return -1;
+  }
+  HANDLE token;
+  if( !OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ) ) return -1;
+  BYTE user_buf[ 256 ];
+  DWORD user_len = 0;
+  BOOL got_user = GetTokenInformation( token, TokenUser, user_buf, sizeof(user_buf), &user_len );
+  CloseHandle( token );
+  if( !got_user ) return -1;
+  PSID sid = ((TOKEN_USER *)user_buf)->User.Sid;
+  BYTE acl_buf[ 256 ];
+  DWORD acl_len = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid( sid ));
+  if( acl_len>sizeof(acl_buf) ) return -1;
+  PACL acl = (PACL)acl_buf;
+  if( !InitializeAcl( acl, acl_len, ACL_REVISION ) ) return -1;
+  if( !AddAccessAllowedAce( acl, ACL_REVISION, FILE_ALL_ACCESS, sid ) ) return -1;
+  SECURITY_DESCRIPTOR descriptor;
+  if( !InitializeSecurityDescriptor( &descriptor, SECURITY_DESCRIPTOR_REVISION ) ) return -1;
+  if( !SetSecurityDescriptorDacl( &descriptor, TRUE, acl, FALSE ) ) return -1;
+  SECURITY_ATTRIBUTES attrs = { sizeof(attrs), &descriptor, FALSE };
+  /* READ_CONTROL: SetSecurityInfo reads the current descriptor before it
+     writes the DACL, and fails with ERROR_ACCESS_DENIED without it. */
+  HANDLE handle = CreateFileA( path, FILE_APPEND_DATA | WRITE_DAC | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+  if( handle==INVALID_HANDLE_VALUE ) return -1;
+  DWORD open_status = GetLastError();
+  /* Security attributes apply on creation; only existing files need a DACL rewrite.
+     PROTECTED keeps the parent's inheritable ACEs out, so the file stays owner-only
+     like a new one (the POSIX shim's fchmod 0600). */
+  if( open_status==ERROR_ALREADY_EXISTS &&
+      SetSecurityInfo( handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                       NULL, NULL, acl, NULL )!=ERROR_SUCCESS ) {
+    CloseHandle( handle );
+    return -1;
+  }
+  int fd = _open_osfhandle( (intptr_t)handle, _O_APPEND | _O_BINARY );
+  if( fd<0 ) { CloseHandle( handle ); return -1; }
+  return fd;
+}
+
+int tk_log_write_line( int fd, void const * buf, size_t count ) {
+  if( count>(size_t)INT_MAX ) return -1;
+  return _write( fd, buf, (unsigned int)count )==(int)count ? 0 : -1;
+}
+
+int tk_log_close( int fd ) { return _close( fd ); }
+uint tk_log_process_id( void ) { return (uint)GetCurrentProcessId(); }
+
 int tk_isatty( int fd ) {
   /* Windows: _isatty() has the same signature as POSIX isatty(). */
   return _isatty( fd );
@@ -536,6 +647,8 @@ int tk_setenv( const char * name, const char * value, int overwrite ) {
   }
   return -1;
 }
+
+int tk_unsetenv( const char * name ) { return _putenv_s( name, "" ); }
 
 const char * tk_getenv( const char * name ) {
   /* Windows: _dupenv_s allocates a heap buffer (caller must free).
@@ -562,6 +675,22 @@ long tk_getenv_len( const char * name ) {
   return -1;
 }
 
+int tk_environ_each( tk_environ_visit_fn visit, void * ctx ) {
+  /* The CRT's narrow environ table is not exported as a linkable symbol on
+   * MinGW; read the process block instead.  Entries are NUL-separated and the
+   * block ends with an empty entry. */
+  char * block = GetEnvironmentStringsA();
+  if( !block ) return 0;
+  int rc = 0;
+  for( char * e = block; *e; e += strlen( e ) + 1 ) {
+    if( *e=='=' ) continue; /* hidden per-drive cwd entries */
+    rc = visit( e, ctx );
+    if( rc ) break;
+  }
+  FreeEnvironmentStringsA( block );
+  return rc;
+}
+
 int tk_get_affinity(int pid, unsigned char *mask) {
   /* Windows exposes the process affinity mask as a native ULONG_PTR rather
    * than a POSIX cpu_set_t.  Tickoni's CpuSet is TK_CPU_SET_BYTES bytes;
@@ -580,12 +709,6 @@ int tk_get_affinity(int pid, unsigned char *mask) {
   if( FD_UNLIKELY( !ok ) ) return -1;
 
   memcpy( mask, &process_mask, sizeof(process_mask) );
-  return 0;
-}
-
-int tk_set_affinity(int pid, const unsigned char *mask) {
-  /* Windows: no POSIX affinity API; no-op. */
-  (void)pid; (void)mask;
   return 0;
 }
 
@@ -640,6 +763,18 @@ tk_process_force_terminate( ulong                           process_token,
   out->accepted     = 1U;
   out->action_kind  = TK_PROCESS_TERMINATION_EXIT_CODE;
   out->action_value = (uint)force_exit_code;
+}
+
+/* The executables link the UCRT, whose abort() with the default SIGABRT
+   action fast-fails (__fastfail(FAST_FAIL_FATAL_APP_EXIT)), ending the
+   process with STATUS_STACK_BUFFER_OVERRUN; only the legacy msvcrt exits 3. */
+
+void
+tk_process_abort_reap( tk_process_reap_result_t * out ) {
+  static DWORD const status_stack_buffer_overrun = 0xC0000409U;
+  memset( out, 0, sizeof(*out) );
+  out->kind      = TK_PROCESS_REAP_EXITED;
+  out->exit_code = (uint)status_stack_buffer_overrun;
 }
 
 /* NtSuspendProcess / NtResumeProcess are exported by ntdll but have no

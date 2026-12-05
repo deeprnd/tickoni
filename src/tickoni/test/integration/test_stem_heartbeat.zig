@@ -1,4 +1,4 @@
-/// CNC liveness of every stem tile in the payment pipeline, with real child
+/// CNC liveness of every stem tile in the event spine process topology, with real child
 /// processes (tknorm, tkdedu, tkpoly, tkaudt and tkdiag are stem tiles here, and
 /// so is metric, which runs fd_metric_tile.c's stem loop; tkings and tkrepl stay
 /// on the generic path and are not examined).
@@ -28,8 +28,9 @@ const Supervisor = supervisor_mod.Supervisor;
 fn startIdlePipeline(sup: *Supervisor, run_dir: []const u8) !void {
     var workspace_buf: [16]u8 = undefined;
     // Idle (event_count 0): no events, so no producer on tkings's input.
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
@@ -51,9 +52,9 @@ test "stem_heartbeat: every stem tile reaches CNC RUN and advances its heartbeat
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -75,9 +76,9 @@ test "stem_heartbeat: a frozen tkdiag is classified stale and no other stem tile
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -113,9 +114,9 @@ test "stem_heartbeat: an idle stem tile sleeps instead of spinning on a core" {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -163,9 +164,9 @@ test "stem_heartbeat: a sleeping idle stem tile keeps its heartbeat for the whol
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);
@@ -188,9 +189,9 @@ test "stem_heartbeat: every stem tile of the pipeline is classified stale when f
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     try startIdlePipeline(&sup, run_dir);

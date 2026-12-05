@@ -19,7 +19,7 @@ extern fd_topo_run_tile_t const * tk_get_replay_run_tile( void );
 /* Scratch layout of the tile object, without the fd_topo_run_tile_t
    definition.  Both call through TK_REPL_RUN, so the builder and the tile
    cannot disagree. */
-extern ulong tkrepl_tile_scratch_footprint( void );
+extern ulong tkrepl_tile_scratch_footprint( ulong event_count );
 extern ulong tkrepl_tile_scratch_align( void );
 
 /* tkrepl_set_hooks( TkReplHooks const * ) registers the Zig-owned verdict hook

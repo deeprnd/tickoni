@@ -1,4 +1,4 @@
-/// Bounded-poll wait tuning shared by the reliable link Producer/Consumer,
+/// Bounded-poll wait tuning for the reliable link Producer (runtime/link/producer.zig),
 /// replacing an unconditional fixed nanosleep on every miss.
 ///
 /// Matches src/tango/mcache/fd_mcache.h's FD_MCACHE_WAIT convention for the

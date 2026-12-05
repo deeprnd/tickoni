@@ -684,6 +684,23 @@ struct fd_topo_tile {
       int   recent_only;
       ulong recent_slots_per_file;
     } solcap;
+
+    /* Tickoni tiles (src/tickoni/c_abi/shim/tk_*_stem.c).  Set by
+       tk_tile_configure before fd_topob_finish, so a tile's
+       scratch_footprint and init callbacks read the run's parameters from
+       the tile itself, as every tile kind above does. */
+    struct {
+      ulong event_count; /* events the run admits; 0 = no event-count gate */
+      ulong case_seed;   /* tkcase case-id seed; 0 = seed from the tick counter */
+      /* The run's identity (doc/knowledge/version-identity.md, section 3):
+         the deployment environment (TK_ENVIRONMENT_*), and the release
+         version, source commit and manifest id, each NUL-padded to the width
+         of the audit header field tkaudt copies it into. */
+      uchar environment;
+      uchar release_version[ 64 ];
+      uchar release_commit [ 64 ];
+      uchar manifest_id    [ 64 ];
+    } tickoni;
   };
 };
 

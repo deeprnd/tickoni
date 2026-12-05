@@ -138,7 +138,10 @@ def update_badge(name: str, exit_code: int, doc_path: Path | None = None) -> Non
     doc_path = doc_path or README_PATH
     doc_text = doc_path.read_text(encoding="utf-8")
     alt, label, badge_type, cov_path = BADGE_SPECS[name]
-    if badge_type == "coverage":
+    if name == "e2e" and exit_code == 0:
+        # Placeholder recipes exit successfully without running an E2E scenario.
+        badge_line = badge_unknown(alt, label)
+    elif badge_type == "coverage":
         badge_line = badge_for_coverage(alt, label, exit_code, cov_path)
     else:
         badge_line = badge_for_exit_code(alt, label, exit_code)

@@ -200,9 +200,8 @@ test "runInvestmentAgent blocks oversized trade and skips paper execution" {
     quote_snapshot.quotes[0].ask_cents = 10_000;
     quote_snapshot.quotes[0].last_cents = 10_000;
 
-    var account: portfolio.BrokerageAccount = std.mem.zeroes(portfolio.BrokerageAccount);
+    var account: portfolio.BrokerageAccount = std.mem.zeroInit(portfolio.BrokerageAccount, .{ .currency = .usd });
     account.account_id = proposed_basket.account_id;
-    account.currency = .usd;
     account.cash_cents = 5_000_000;
     account.buying_power_cents = 5_000_000;
     account.day_notional_limit_cents = 5_000_000;

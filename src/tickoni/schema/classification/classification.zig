@@ -5,6 +5,7 @@
 /// facts, basket construction, and policy screening.
 const std = @import("std");
 const fixture_paths = @import("fixture_paths");
+const gics = @import("gics");
 
 comptime {
     @setEvalBranchQuota(50_000);
@@ -369,10 +370,24 @@ pub fn classificationRefList(comptime values: anytype) ClassificationRefList {
 // against each other silently.
 // ---------------------------------------------------------------------------
 
-pub const sector_taxonomy_id = canonicalId("gics_sector");
-pub const industry_taxonomy_id = canonicalId("gics_industry");
-pub const sector_taxonomy_version: u16 = 2025;
-pub const industry_taxonomy_version: u16 = 2025;
+pub const Sector = gics.Sector;
+pub const Industry = gics.Industry;
+
+pub const sector_taxonomy_id = canonicalId(gics.sector_taxonomy_id);
+pub const industry_taxonomy_id = canonicalId(gics.industry_taxonomy_id);
+pub const sector_taxonomy_version: u16 = gics.taxonomy_version;
+pub const industry_taxonomy_version: u16 = gics.taxonomy_version;
+
+/// The `gics_sector` reference of a sector. Fixtures, the catalog and policy
+/// name a sector through this, never by its id text.
+pub fn sectorRef(comptime sector: Sector) ClassificationRef {
+    return comptime classificationRef(gics.sector_taxonomy_id, gics.taxonomy_version, @tagName(sector));
+}
+
+/// The `gics_industry` reference of an industry.
+pub fn industryRef(comptime industry: Industry) ClassificationRef {
+    return comptime classificationRef(gics.industry_taxonomy_id, gics.taxonomy_version, @tagName(industry));
+}
 
 pub const known_theme_ids = [_]CanonicalId{
     canonicalId("ai_infrastructure"),
@@ -388,28 +403,30 @@ pub const known_theme_ids = [_]CanonicalId{
     canonicalId("memecoins"),
 };
 
-pub const known_sector_codes = [_]CanonicalId{
-    canonicalId("information_technology"),
-    canonicalId("industrials"),
-    canonicalId("consumer_discretionary"),
-    canonicalId("financials"),
-    canonicalId("health_care"),
-    canonicalId("consumer_staples"),
-    canonicalId("utilities"),
-    canonicalId("materials"),
+/// The GICS sectors, from the wire taxonomy (c_abi/shim/tk_gics.h through
+/// gics.zig), less `multi_sector`: that is the wire's marker for a broad fund,
+/// not a sector an investor or a catalog entry names.
+pub const known_sector_codes = blk: {
+    var out: [gics.sector_count - 1]CanonicalId = undefined;
+    var n: usize = 0;
+    for (gics.all_sectors) |sector| {
+        if (sector == .multi_sector) continue;
+        out[n] = canonicalId(@tagName(sector));
+        n += 1;
+    }
+    break :blk out;
 };
 
-pub const known_industry_codes = [_]CanonicalId{
-    canonicalId("semiconductors"),
-    canonicalId("systems_software"),
-    canonicalId("robotics_and_ai"),
-    canonicalId("internet_retail"),
-    canonicalId("cloud_platforms"),
-    canonicalId("cloud_software"),
-    canonicalId("cybersecurity"),
-    canonicalId("sovereign_debt"),
-    canonicalId("chemicals"),
-    canonicalId("gold"),
+/// The GICS industries, from the same wire taxonomy, less `multi_sector`.
+pub const known_industry_codes = blk: {
+    var out: [gics.industry_count - 1]CanonicalId = undefined;
+    var n: usize = 0;
+    for (gics.all_industries) |industry| {
+        if (industry == .multi_sector) continue;
+        out[n] = canonicalId(@tagName(industry));
+        n += 1;
+    }
+    break :blk out;
 };
 
 /// True when value is present in a plain []const CanonicalId list (linear
@@ -592,7 +609,7 @@ test "assetClassList rejects duplicates" {
 
 test "classificationRefList validates taxonomy version and uniqueness" {
     var list = ClassificationRefList{};
-    const sector = try ClassificationRef.init("gics_sector", 2025, "information_technology");
+    const sector = sectorRef(.information_technology);
     try list.append(sector);
     try std.testing.expectError(ClassificationRefError.DuplicateValue, list.append(sector));
     try std.testing.expectError(

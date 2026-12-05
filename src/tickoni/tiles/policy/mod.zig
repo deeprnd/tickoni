@@ -186,7 +186,7 @@ test "screenBasketIntent: sector filter rejects instruments outside the allowed 
     const screening = screenBasketIntent(intent);
 
     // All candidates must be in the information_technology sector.
-    const it_ref = catalog.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable;
+    const it_ref = catalog.sectorRef(.information_technology);
     for (screening.candidateSlice()) |entry| {
         try std.testing.expect(entry.sectors.has(it_ref));
     }
@@ -205,47 +205,47 @@ test "screenBasketIntent: industry filter rejects instruments outside the allowe
     var input = thesis.fixtures.ai_infrastructure;
     var industry_refs = thesis.ClassificationRefList{};
     industry_refs.append(
-        thesis.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable,
+        thesis.industryRef(.semiconductors),
     ) catch unreachable;
     input.industry_filters = industry_refs;
     const intent = try thesis.normalize(input);
     const screening = screenBasketIntent(intent);
 
     // All candidates must be in the semiconductors industry.
-    const semi_ref = catalog.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable;
+    const semi_ref = catalog.industryRef(.semiconductors);
     for (screening.candidateSlice()) |entry| {
         try std.testing.expect(entry.industries.has(semi_ref));
     }
 
-    // BOTZ (robotics_and_ai industry) must be rejected with wrong_industry.
-    var found_botz_wrong_industry = false;
+    // MSFT (software industry) must be rejected with wrong_industry.
+    var found_msft_wrong_industry = false;
     for (screening.rejectedSlice()) |rejected| {
-        if (std.mem.eql(u8, rejected.tickerSlice(), "BOTZ")) {
+        if (std.mem.eql(u8, rejected.tickerSlice(), "MSFT")) {
             try std.testing.expectEqual(basket.RejectionReason.wrong_industry, rejected.reason_code);
-            found_botz_wrong_industry = true;
+            found_msft_wrong_industry = true;
         }
     }
-    try std.testing.expect(found_botz_wrong_industry);
+    try std.testing.expect(found_msft_wrong_industry);
 }
 
 test "screenBasketIntent: sector and industry are distinct dimensions — sector pass does not imply industry pass" {
     // Use a sector filter (information_technology) with an industry filter (semiconductors).
-    // MSFT is IT sector but systems_software industry — should be rejected by industry filter.
+    // MSFT is IT sector but software industry — should be rejected by industry filter.
     var input = thesis.fixtures.ai_infrastructure;
     var sector_refs = thesis.ClassificationRefList{};
     sector_refs.append(
-        thesis.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable,
+        thesis.sectorRef(.information_technology),
     ) catch unreachable;
     var industry_refs = thesis.ClassificationRefList{};
     industry_refs.append(
-        thesis.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable,
+        thesis.industryRef(.semiconductors),
     ) catch unreachable;
     input.sector_filters = sector_refs;
     input.industry_filters = industry_refs;
     const intent = try thesis.normalize(input);
     const screening = screenBasketIntent(intent);
 
-    // MSFT must not appear in candidates (systems_software industry, not semiconductors).
+    // MSFT must not appear in candidates (software industry, not semiconductors).
     for (screening.candidateSlice()) |entry| {
         try std.testing.expect(!std.mem.eql(u8, entry.tickerSlice(), "MSFT"));
     }
@@ -285,7 +285,7 @@ test "screenBasketIntent: unknown classification in sector filter fails closed d
     var input = thesis.fixtures.ai_infrastructure;
     var sector_refs = thesis.ClassificationRefList{};
     sector_refs.append(
-        thesis.ClassificationRef.init("gics_sector", 2025, "real_estate") catch unreachable,
+        thesis.ClassificationRef.init("gics_sector", 2025, "space_tourism") catch unreachable,
     ) catch unreachable;
     input.sector_filters = sector_refs;
     try std.testing.expectError(thesis.ThesisError.MalformedClassification, thesis.normalize(input));

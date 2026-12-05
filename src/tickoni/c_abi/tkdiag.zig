@@ -19,13 +19,13 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("diag", TopoRunTile);
 
-extern fn tkdiag_tile_scratch_footprint() usize;
+extern fn tkdiag_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkdiag_tile_scratch_align() usize;
-extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, alignment_out: *usize, footprint_out: *usize) void;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_requirements(tile_name: [*:0]const u8, event_count: u64, alignment_out: *usize, footprint_out: *usize) c_int;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 pub fn scratchFootprint() usize {
-    return tkdiag_tile_scratch_footprint();
+    return tkdiag_tile_scratch_footprint(0);
 }
 
 pub fn scratchAlign() usize {
@@ -64,10 +64,10 @@ test "tkdiag scratch — deterministic, aligned, and larger than one byte" {
 test "tkdiag scratch — topob wrapper matches the direct call" {
     var alignment: usize = 0;
     var footprint: usize = 0;
-    tk_topob_tickoni_tile_scratch_requirements("tkdiag", &alignment, &footprint);
+    try std.testing.expectEqual(@as(c_int, 1), tk_topob_tickoni_tile_scratch_requirements("tkdiag", 0, &alignment, &footprint));
     try std.testing.expectEqual(scratchAlign(), alignment);
     try std.testing.expectEqual(scratchFootprint(), footprint);
-    try std.testing.expectEqual(scratchFootprint(), tk_topob_tickoni_tile_scratch_footprint("tkdiag"));
+    try std.testing.expectEqual(scratchFootprint(), tk_topob_tickoni_tile_scratch_footprint("tkdiag", 0));
 }
 
 // ---------------------------------------------------------------------------
@@ -107,7 +107,9 @@ test "diag fragment — type codes: the spine in pipeline order, then the runtim
     try std.testing.expectEqual(@as(u32, 8), audit_mod.TK_DIAG_TYPE_DISPATCH);
     try std.testing.expectEqual(@as(u32, 9), audit_mod.TK_DIAG_TYPE_AGENT);
     try std.testing.expectEqual(@as(u32, 10), audit_mod.TK_DIAG_TYPE_MODEL);
-    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_MODEL), audit_mod.TK_DIAG_TYPE_LAST);
+    try std.testing.expectEqual(@as(u32, 11), audit_mod.TK_DIAG_TYPE_PORTFOLIO);
+    try std.testing.expectEqual(@as(u32, 12), audit_mod.TK_DIAG_TYPE_TERMINAL);
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_TERMINAL), audit_mod.TK_DIAG_TYPE_LAST);
     // tkdiag can bind one input per producer type.
     try std.testing.expect(audit_mod.TKDIAG_MAX_INPUTS >= audit_mod.TK_DIAG_TYPE_LAST);
 }
@@ -128,6 +130,8 @@ test "diag fragment — tile names map to their type code, anything else to zero
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_DISPATCH), f("tkdisp"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_AGENT), f("tkagnt"));
     try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_MODEL), f("tkmodl"));
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_PORTFOLIO), f("tkport"));
+    try std.testing.expectEqual(@as(u32, audit_mod.TK_DIAG_TYPE_TERMINAL), f("tkterm"));
     try std.testing.expectEqual(@as(u32, 0), f("tktool"));
     try std.testing.expectEqual(@as(u32, 0), f("tkadpt"));
     try std.testing.expectEqual(@as(u32, 0), f("tkrepl"));
@@ -140,7 +144,7 @@ test "diag fragment — tile names map to their type code, anything else to zero
 // Aggregation (tkdiag_agg_*)
 // ---------------------------------------------------------------------------
 
-/// Five inputs bound as the payment process topology binds them: tkings,
+/// Five inputs bound as the event spine process topology binds them: tkings,
 /// tknorm, tkdedu, tkpoly, tkaudt, with Firedancer tile ids 0..4.
 const bound_ids = [_]u32{ 0, 1, 2, 3, 4 };
 const bound_types = [_]u32{
@@ -201,7 +205,7 @@ test "tkdiag agg — binds one input per producer type, spine and runtime, and a
     try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_agg_init(&agg, ids.len, &ids, &types));
     var f = std.mem.zeroes(Frag);
     f.tile_id = ids[ids.len - 1];
-    f.tile_type = audit_mod.TK_DIAG_TYPE_MODEL;
+    f.tile_type = audit_mod.TK_DIAG_TYPE_LAST;
     f.seq = 1;
     try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_agg_accept(&agg, ids.len - 1, &f));
     try std.testing.expectEqual(@as(u64, 1), agg.tiles_reporting);
@@ -524,4 +528,24 @@ test "tkdiag backlog — correct across the 64-bit sequence wrap" {
     // Producer is 3 past the wrap, tile is 2 before it: sequence numbers
     // max-1, max, 0, 1, 2 lie between, after the one just processed (max-2).
     try std.testing.expectEqual(@as(u64, 5), audit_mod.tkdiag_backlog(3, max - 2));
+}
+
+test "tkdiag input pending — the line at the next sequence number holds it or a later one" {
+    // Published: the line holds exactly the next sequence number.
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(100, 100));
+    // Overrun: the producer has lapped the line, a later fragment waits.
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(100 + 64, 100));
+    // Drained: the line still holds the fragment one lap earlier.
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(100 - 64, 100));
+}
+
+test "tkdiag input pending — a fresh mcache holds nothing at sequence 0" {
+    // fd_mcache_new(seq0 = 0) stores seq - 1 in each line, so line 0 holds 2^64 - 1.
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(std.math.maxInt(u64), 0));
+}
+
+test "tkdiag input pending — correct across the 64-bit sequence wrap" {
+    const max = std.math.maxInt(u64);
+    try std.testing.expectEqual(@as(c_int, 1), audit_mod.tkdiag_input_pending(1, max - 1));
+    try std.testing.expectEqual(@as(c_int, 0), audit_mod.tkdiag_input_pending(max - 1, 1));
 }

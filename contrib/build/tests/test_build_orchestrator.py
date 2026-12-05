@@ -191,3 +191,18 @@ def test_linux_only_firedancer_tests_are_platform_guarded():
     udpsock_test = udpsock_local_mk.index("make-unit-test,test_udpsock_echo")
     udpsock_guard_end = udpsock_local_mk.index("endif", udpsock_test)
     assert udpsock_guard < udpsock_test < udpsock_guard_end
+
+
+def test_sanitizer_and_unit_test_builds_never_retry_without_extras():
+    from contrib.build.orchestrator import may_retry_without_extras
+
+    # Plain test/cov builds keep the existing fallback.
+    assert may_retry_without_extras("test", "lz4 blst zstd", False)
+    assert may_retry_without_extras("cov", "", False)
+    # libs mode never retried.
+    assert not may_retry_without_extras("libs", "lz4", False)
+    # A sanitizer build fails closed instead of dropping its sanitizers.
+    assert not may_retry_without_extras("test", "asan ubsan blst zstd lz4", False)
+    assert not may_retry_without_extras("test", "ubsan", False)
+    # So does a build whose unit tests are about to run.
+    assert not may_retry_without_extras("test", "lz4 blst zstd", True)

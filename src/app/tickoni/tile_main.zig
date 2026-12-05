@@ -1,221 +1,176 @@
-/// Entrypoint for the internal `__tile-run <spec-file>` subcommand that
-/// src/app/tickoni/supervisor.zig's startPaymentPipelineProcess self-execs
-/// into for every v2.14.S1 process-mode tile. Not part of the advertised
-/// CLI surface (see main.zig's usage text) — this is a supervisor-to-child
-/// handoff, matching the Firedancer convention of one binary re-execd per
-/// tile rather than a family of small per-tile binaries.
-///
-/// The generic single-tile boot/heartbeat/halt lifecycle lives in
-/// src/tickoni/runtime/tile_process.zig; this file only looks up this
-/// tile's process-mode callback in tile_registry.zig (v2.14.S8.T1's single
-/// source of truth for tile id -> behavior) and runs it.
-///
-/// stemRun: minimal boot path for stem tiles (tkaudt). Skips Zig callbacks
-/// and heartbeat/halt loop — dispatches straight to the tile's own
-/// fd_stem-based run loop via c_abi.topo_run.runTileSimple.
+/// Internal `__stem-run <spec-file>` child entry point. Rebuilds the topology
+/// and dispatches to the tile's fd_stem-based run loop.
 const std = @import("std");
 const rt = @import("runtime");
 const c_abi = @import("c_abi");
-const tile_registry = @import("tile_registry.zig");
-const config = @import("tile_main_config.zig");
-const model_instances = @import("model_instances.zig");
+const tile_handoff = @import("tile_handoff.zig");
 const logger = @import("logger");
+const alloc_guard = @import("alloc_guard.zig");
 
-pub fn run(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) u8 {
-    const log = logger.get();
-    log.enter("tile_main", "run");
-    defer log.exit("tile_main", "run");
+/// Test builds on supported platforms run every tile under the post-initialization
+/// allocation guard (SEC-20).
+const use_alloc_guard = rt.test_build.enabled and alloc_guard.supported;
 
-    log.debug("tile_main", "run", "loading spec from file");
-    return rt.tile_process.run(io, allocator, spec_path, runPipelineStage);
+/// Reports a setup failure at ERR, which the logger always prints, before
+/// stemRun returns 1.
+fn logFailure(comptime fmt: []const u8, args: anytype) void {
+    var buf: [256]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, fmt, args) catch "setup failed (message too long)";
+    logger.get().err("tile_main", "stemRun", msg);
 }
 
-/// Minimal boot path for stem tiles (tkaudt). Does NOT set up Zig callbacks
-/// or a heartbeat loop — the tile's own fd_stem-based run loop (TK_AUDIT_RUN)
-/// handles its full lifecycle via its own privileged_init and stem_run.
-///
-/// Returns 1 if setup fails before the harness call; 0 if the tile runs to
-/// completion and the harness returns cleanly.
-pub fn stemRun(io: std.Io, allocator: std.mem.Allocator, spec_path: []const u8) u8 {
-    const log = logger.get();
-    log.enter("tile_main", "stemRun");
-    defer log.exit("tile_main", "stemRun");
+/// The topology this child rebuilds: the TopologySpec the supervisor wrote and
+/// the descriptor view of it, whose slices point into this struct's buffers,
+/// so it is filled in place and never moved.
+const Rebuilt = struct {
+    topo_spec: rt.topology_spec.TopologySpec,
+    tiles_buf: [rt.topology_spec.max_tiles]rt.tile.TileDescriptor,
+    channels_buf: [rt.topology_spec.max_channels]rt.link.Channel,
+    topo_desc: rt.topology.Topology,
+};
 
-    std.debug.print("[tile-main] stemRun: START\n", .{});
-
-    const spec = rt.launch_spec.LaunchSpec.readFromFile(io, std.Io.Dir.cwd(), spec_path) catch |err| {
-        std.debug.print("tile_main: failed to read launch spec {s}: {t}\n", .{ spec_path, err });
-        return 1;
+/// Reads the run's TopologySpec beside the shared memory and checks that the
+/// launch spec names a tile it holds. Returns false, having logged why, on
+/// any failure.
+fn readTopology(io: std.Io, spec: *const rt.launch_spec.LaunchSpec, out: *Rebuilt) bool {
+    var path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/topology.spec", .{spec.shmemPath()}) catch {
+        logFailure("shmem path too long for tile {d}", .{spec.tile_idx});
+        return false;
     };
-    std.debug.print("[tile-main] stemRun: read launch spec ok\n", .{});
-
-    // Build topology BEFORE boot. Firedancer's fd_boot() can interfere with
-    // Zig's page_allocator; topology build only touches in-memory structures.
-    var topology_spec_path_buf: [rt.launch_spec.shmem_path_cap + 32]u8 = undefined;
-    const topology_spec_path = std.fmt.bufPrint(&topology_spec_path_buf, "{s}/topology.spec", .{spec.shmemPath()}) catch {
-        std.debug.print("tile_main: shmem path too long for tile {d}\n", .{spec.tile_idx});
-        return 1;
+    out.topo_spec = rt.topology_spec.TopologySpec.readFromFile(io, std.Io.Dir.cwd(), path) catch |err| {
+        logFailure("failed to read topology spec for tile {d}: {t}", .{ spec.tile_idx, err });
+        return false;
     };
-    const topo_spec = rt.topology_spec.TopologySpec.readFromFile(io, std.Io.Dir.cwd(), topology_spec_path) catch |err| {
-        std.debug.print("tile_main: failed to read topology spec for tile {d}: {t}\n", .{ spec.tile_idx, err });
-        return 1;
+    out.topo_desc = out.topo_spec.toTopology(&out.tiles_buf, &out.channels_buf);
+    spec.checkAgainst(out.topo_desc) catch |err| {
+        logFailure("launch identity check failed for tile {d} ({s}#{d}): {t}", .{ spec.tile_idx, spec.tile_id.slice(), spec.tile_kind_id, err });
+        return false;
     };
-    var tiles_buf: [rt.topology_spec.max_tiles]rt.tile.TileDescriptor = undefined;
-    var channels_buf: [rt.topology_spec.max_channels]rt.link.Channel = undefined;
-    std.debug.print("[tile-main] stemRun: calling toTopology\n", .{});
+    return true;
+}
 
-    const topo_desc = topo_spec.toTopology(&tiles_buf, &channels_buf);
-    std.debug.print("[tile-main] stemRun: toTopology ok\n", .{});
-    spec.checkAgainst(topo_desc) catch |err| {
-        std.debug.print("tile_main: launch identity check failed for tile {d} ({s}#{d}): {t}\n", .{ spec.tile_idx, spec.tile_id.slice(), spec.tile_kind_id, err });
-        return 1;
-    };
-
-    std.debug.print("[tile-main] stemRun: calling topo_build.build\n", .{});
-    // tkcase's case-id seed (0: from the tick counter). Read in its privileged_init.
-    c_abi.tkcase.setRngSeed(topo_spec.case_rng_seed);
-    const built = rt.topo_build.build(allocator, topo_desc, spec.workspace_name.slice(), topo_spec.metric_port, topo_spec.event_count) catch |err| {
-        std.debug.print("tile_main: failed to rebuild topology for tile {d}: {t}\n", .{ spec.tile_idx, err });
-        return 1;
-    };
-    std.debug.print("[tile-main] stemRun: topo_build.build ok\n", .{});
-    var built_opt: ?rt.topo_build.BuiltTopo = built;
-    errdefer c_abi.boot.haltForTileProcess();
-    errdefer if (built_opt) |*b| b.deinit(allocator);
-
-    // Boot Firedancer AFTER topology build (avoids allocator interference)
-    rt.boot.bootWithSyntheticArgv(spec.shmemPath(), "") catch |err| {
-        std.debug.print("tile_main: bootWithSyntheticArgv failed for tile {d}: {t}\n", .{ spec.tile_idx, err });
-        return 1;
-    };
-    std.debug.print("[tile-main] stemRun: bootWithSyntheticArgv ok\n", .{});
-
-    // Firedancer's fd_topo_run_tile (called via runTileSimple below) handles
-    // workspace joining internally: it calls fd_topo_join_tile_workspaces
-    // before privileged_init, scratch allocation, and tile_run->run. This
-    // matches the tkings/__tile-run path and avoids a double-join that
-    // corrupts workspace state (stemRun's explicit topoJoinWorkspaces +
-    // topoWkspNewChild + Firedancer's internal join caused SIGSEGV in tkaudt).
-    std.debug.print("[tile-main] stemRun: skipping explicit workspace join (fd_topo_run_tile handles it)\n", .{});
-
+/// Everything between the rebuilt topology and the run loop: this tile's
+/// test-build faults, the allocation guard, its configuration handoff and
+/// shutdown permission. Returns the tile's index, or null having logged why.
+fn prepareTile(io: std.Io, allocator: std.mem.Allocator, spec: *const rt.launch_spec.LaunchSpec, topo_desc: rt.topology.Topology, built: *const rt.topo_build.BuiltTopo) ?usize {
     var tile_id_buf: [7]u8 = undefined;
     const id_slice = spec.tile_id.slice();
     @memcpy(tile_id_buf[0..id_slice.len], id_slice);
     tile_id_buf[id_slice.len] = 0;
-    const tile_id_z: [*:0]const u8 = @ptrCast(&tile_id_buf);
-
-    std.debug.print("[tile-main] stemRun: calling topoFindTile\n", .{});
-    const tile_idx = c_abi.topob.topoFindTile(built.topo, tile_id_z, spec.tile_kind_id);
+    const tile_idx = c_abi.topob.topoFindTile(built.topo, @ptrCast(&tile_id_buf), spec.tile_kind_id);
     if (tile_idx == c_abi.topob.not_found) {
-        std.debug.print("tile_main: tile {s}#{d} not found in rebuilt topology\n", .{ id_slice, spec.tile_kind_id });
-        return 1;
+        logFailure("tile {s}#{d} not found in rebuilt topology", .{ id_slice, spec.tile_kind_id });
+        return null;
     }
     // Test-build liveness faults apply to whichever stem tile the supervisor
-    // selected, through the shared stem liveness path (stk_cnc_liveness), the
-    // way tile_process.zig applies crash_after_heartbeats to Zig tiles.
+    // selected, through the shared stem liveness path (stk_cnc_liveness).
     if (rt.test_build.enabled) c_abi.cnc.setLivenessFaults(spec.crash_after_heartbeats, spec.stuck_after_heartbeats);
-    // tkpoly is the only stem tile with a behavior parameter outside
-    // TopologySpec: the signed policy limit lives in payment_pipeline.config,
-    // written by the supervisor beside topology.spec. Load it here, before
-    // the C harness runs — neither privileged_init nor a fragment callback
-    // may read a file. Fail closed: tk_policy_stem.c's privileged_init
-    // rejects an unconfigured limit rather than falling back to a default.
-    if (rt.tile_ids.tkpoly.eql(spec.tile_id)) {
-        config.loadPolicyLimit(io, &spec, topo_spec.event_count, null) catch |err| {
-            std.debug.print(
-                "tile_main: tkpoly policy limit handoff failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
-
-    // tkmodl's limits, allowlist and fixture table live in this instance's own
-    // tkmodl.<kind_id>.config. Same fail-closed rule as the policy limit:
-    // tk_model_stem.c's privileged_init rejects an unconfigured tile, and
-    // loadModelConfig installs nothing from a missing, swapped, stale,
-    // malformed or live-enabled file.
-    if (rt.tile_ids.tkmodl.eql(spec.tile_id)) {
-        _ = config.loadModelConfig(io, &spec, model_instances.instanceCount(topo_desc), null, allocator) catch |err| {
-            std.debug.print(
-                "tile_main: tkmodl config handoff failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
-
-    // tkrepl: Zig owns the replay verdict. Register it before the C harness
-    // runs; a tile with a capsule to replay refuses to start without it.
-    if (rt.tile_ids.tkrepl.eql(spec.tile_id)) {
-        config.loadReplaySetup() catch |err| {
-            std.debug.print(
-                "tile_main: tkrepl verdict hook setup failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
-
-    // tkagnt: Zig owns its decisions. Register them and the tier-to-instance
-    // routes before the C harness runs; the tile refuses to start without them.
-    if (rt.tile_ids.tkagnt.eql(spec.tile_id)) {
-        config.loadAgentSetup(io, topo_desc, spec.shmemPath(), null, allocator) catch |err| {
-            std.debug.print(
-                "tile_main: tkagnt setup failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
-
-    // tkdisp sends the run's dispatch template for every payment event (an
-    // agent-request event carries its own request); the template must be
-    // installed before the C harness runs.
-    if (rt.tile_ids.tkdisp.eql(spec.tile_id)) {
-        config.loadDispatchTemplate(io, &spec, null, allocator) catch |err| {
-            std.debug.print(
-                "tile_main: tkdisp dispatch template handoff failed for tile {d}: {t}\n",
-                .{ spec.tile_idx, err },
-            );
-            return 1;
-        };
-    }
-
-    std.debug.print("[tile-main] stemRun: topoFindTile ok, calling runTileSimple\n", .{});
+    if (use_alloc_guard) alloc_guard.install(spec.allocGuardSelfTest());
+    // This tile's configuration handoff, if it takes one (tile_handoff.zig),
+    // installed before the C harness runs; a tile that refuses its handoff
+    // never starts.
+    tile_handoff.install(io, spec, topo_desc, allocator) catch |err| {
+        logFailure("configuration handoff failed for tile {d} ({s}#{d}): {t}", .{ spec.tile_idx, id_slice, spec.tile_kind_id, err });
+        return null;
+    };
     c_abi.topob.topoTileSetAllowShutdown(built.topo, tile_idx, true);
-
-    c_abi.topo_run.runTileSimple(built.topo, c_abi.topob.topoTilePtr(built.topo, tile_idx));
-    // This line is reached ONLY if runTileSimple returns cleanly.
-    // If the tile crashes inside fd_topo_run_tile (before or inside tk_audit_run),
-    // this line is never reached and the crash output comes from the C side.
-    std.debug.print("[tile-main] stemRun: runTileSimple returned\n", .{});
-    return 0;
+    return tile_idx;
 }
 
-/// Dispatches the deterministic payment pipeline stage for this tile's
-/// role and runs it to completion (bounded by the shared payment-pipeline
-/// config's event_count). Runs
-/// before the heartbeat/halt-wait loop above so the supervisor's stop
-/// sequence (signal every cnc to halt, wait for exit) stays uniform
-/// whether or not a tile has pipeline work.
+/// The tile's own fd_stem loop handles its lifecycle.
 ///
-/// metric/tkdiag have no process-mode pipeline role, and every stem tile runs
-/// through stemRun — see the module doc comment in
-/// tiles/payment_pipeline/process.zig for the scope boundary; their
-/// tile_registry entry has process_fn == null and is a no-op here.
-fn runPipelineStage(io: std.Io, wksp: *c_abi.wksp.Wksp, spec: *const rt.launch_spec.LaunchSpec, cnc: *c_abi.cnc.Cnc, allocator: std.mem.Allocator) !void {
+/// Returns 1 if setup fails before the harness call; 0 if the tile runs to
+/// completion and the harness returns cleanly.
+pub fn stemRun(io: std.Io, child_allocator: std.mem.Allocator, spec_path: []const u8) u8 {
     const log = logger.get();
-    log.enter("tile_main", "runPipelineStage");
-    defer log.exit("tile_main", "runPipelineStage");
+    log.enter("tile_main", "stemRun");
+    defer log.exit("tile_main", "stemRun");
 
-    const entry = tile_registry.findById(spec.tile_id) orelse return error.UnregisteredTile;
-    log.debug("tile_main", "runPipelineStage", "tile found in registry");
-    const process_fn = entry.process_fn orelse return;
-    try process_fn(io, wksp, spec, cnc, allocator);
+    const allocator = if (use_alloc_guard) alloc_guard.wrap(child_allocator) else child_allocator;
+
+    const spec = rt.launch_spec.LaunchSpec.readFromFile(io, std.Io.Dir.cwd(), spec_path) catch |err| {
+        logFailure("failed to read launch spec {s}: {t}", .{ spec_path, err });
+        return 1;
+    };
+
+    var test_log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+    var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+    const test_id = if (rt.test_build.enabled) rt.integration_log.inheritedId(&test_id_buf) catch |err| {
+        logFailure("invalid integration test ID: {t}", .{err});
+        return 1;
+    } else null;
+    const test_log_path = if (test_id) |id| rt.integration_log.path(&test_log_path_buf, id, .{ .tile = .{ .id = spec.tile_id.slice(), .kind_id = spec.tile_kind_id } }, @intCast(c_abi.sandbox.getpid())) catch |err| {
+        logFailure("invalid tile log path: {t}", .{err});
+        return 1;
+    } else null;
+    if (test_log_path) |path| {
+        log.attachFile(path) catch |err| {
+            logFailure("cannot open tile log: {t}", .{err});
+            return 1;
+        };
+        log.info("tile_main", "stemRun", "launch spec loaded before Firedancer boot");
+    }
+
+    // Adopt the supervisor's tick rate before anything reads it, so this tile
+    // never measures its own (readFromFile has rejected an invalid one).
+    c_abi.tempo.setTickPerNs(spec.tick_per_ns.mu, spec.tick_per_ns.sigma);
+    var tick_msg_buf: rt.launch_spec.TickRate.AdoptedLine = undefined;
+    log.info("tile_main", "stemRun", spec.tick_per_ns.adoptedLine(&tick_msg_buf));
+
+    // Build topology BEFORE boot. Firedancer's fd_boot() can interfere with
+    // Zig's page_allocator; topology build only touches in-memory structures.
+    var rebuilt: Rebuilt = undefined;
+    if (!readTopology(io, &spec, &rebuilt)) return 1;
+    // A child runs only the release its supervisor runs: a spec from another
+    // build would make its audit records name a release that did not write
+    // them (version-identity.md, section 3).
+    rebuilt.topo_spec.identity.checkRelease(rt.release.version, rt.release.commit) catch |err| {
+        const spec_commit = rebuilt.topo_spec.identity.commitSlice();
+        logFailure("tile {d}: spec release {s} ({s}) is not this binary's {s} ({s}): {t}", .{
+            spec.tile_idx,      rebuilt.topo_spec.identity.versionSlice(), spec_commit[0..@min(spec_commit.len, 12)],
+            rt.release.version, rt.release.commit[0..12],                  err,
+        });
+        return 1;
+    };
+    const built = rt.topo_build.build(allocator, rebuilt.topo_desc, spec.workspace_name.slice(), .{
+        .metric_port = rebuilt.topo_spec.metric_port,
+        .event_count = rebuilt.topo_spec.event_count,
+        .case_seed = rebuilt.topo_spec.case_rng_seed,
+        .identity = rebuilt.topo_spec.identity,
+    }) catch |err| {
+        logFailure("failed to rebuild topology for tile {d}: {t}", .{ spec.tile_idx, err });
+        return 1;
+    };
+    // Teardown owner: process exit, on every OS. Every path below returns
+    // and main.zig passes the result straight to std.process.exit, which
+    // reclaims the topology buffer, the Firedancer boot state and the
+    // workspace joins (crash-only: a tile process never calls fd_halt). There
+    // is no errdefer here: this function returns u8, not an error union, so
+    // an errdefer would never run.
+
+    // Boot Firedancer AFTER topology build (avoids allocator interference).
+    // The launcher joins the tile's workspaces itself, before privileged_init;
+    // joining them here too would double-join and corrupt workspace state.
+    var log_path_buf: [rt.launch_spec.shmem_path_cap + 64]u8 = undefined;
+    const log_path = if (test_log_path) |path| path else if (!rt.test_build.enabled or logger.isVerbose())
+        std.fmt.bufPrint(&log_path_buf, "{s}/logs/{s}-{d}.log", .{ spec.shmemPath(), spec.tile_id.slice(), spec.tile_kind_id }) catch unreachable
+    else
+        "";
+    rt.boot.bootWithSyntheticArgv(spec.shmemPath(), log_path) catch |err| {
+        logFailure("bootWithSyntheticArgv failed for tile {d}: {t}", .{ spec.tile_idx, err });
+        return 1;
+    };
+
+    const tile_idx = prepareTile(io, allocator, &spec, rebuilt.topo_desc, &built) orelse return 1;
+    c_abi.topo_run.runTileSimple(built.topo, c_abi.topob.topoTilePtr(built.topo, tile_idx));
+    // Reached only if the tile's run loop returns cleanly; a crash inside the
+    // launcher reports from the C side.
+    log.kvFmt("tile_main", "stemRun", "tile run returned", .{});
+    return 0;
 }
 
 test {
     // Pull the config-handoff tests into the test-tile-main lane.
-    _ = config;
+    _ = tile_handoff;
 }

@@ -58,22 +58,16 @@ const fd_http_server_params_t METRICS_PARAMS = {
 
 FD_FN_CONST inline ulong
 scratch_align( void ) {
-  FD_LOG_NOTICE(( "fd_metric_tile: scratch_align ENTER" ));
-  ulong result = 128UL;
-  FD_LOG_NOTICE(( "fd_metric_tile: scratch_align EXIT %lu", result ));
-  return result;
+  return 128UL;
 }
 
 FD_FN_PURE inline ulong
 scratch_footprint( fd_topo_tile_t const * tile ) {
   (void)tile;
-  FD_LOG_NOTICE(( "fd_metric_tile: scratch_footprint ENTER" ));
   ulong l = FD_LAYOUT_INIT;
   l = FD_LAYOUT_APPEND( l, alignof( fd_metric_ctx_t ), sizeof( fd_metric_ctx_t ) );
   l = FD_LAYOUT_APPEND( l, fd_http_server_align(), fd_http_server_footprint( METRICS_PARAMS ) );
-  ulong result = FD_LAYOUT_FINI( l, scratch_align() );
-  FD_LOG_NOTICE(( "fd_metric_tile: scratch_footprint EXIT %lu", result ));
-  return result;
+  return FD_LAYOUT_FINI( l, scratch_align() );
 }
 
 /* ---------------------------------------------------------------------
@@ -84,7 +78,6 @@ void
 before_credit( fd_metric_ctx_t *   ctx,
                fd_stem_context_t * stem,
                int *               charge_busy ) {
-  FD_LOG_DEBUG(( "fd_metric_tile: before_credit ENTER ctx=%p", (void*)ctx ));
   /* Non-blocking: when idle, fd_stem's idle sleep is the bounded wait
      (doc/knowledge/tile-orchestration.md, "The same deviation in
      `fd_stem`").  A 1 ms poll timeout blocked about 10 ms per iteration on
@@ -101,7 +94,6 @@ before_credit( fd_metric_ctx_t *   ctx,
     ulong *app = (ulong *)fd_cnc_app_laddr((fd_cnc_t *)ctx->cnc);
     app[0]++;
   }
-  FD_LOG_DEBUG(( "fd_metric_tile: before_credit EXIT charge_busy=%d app[0]=%lu", *charge_busy, ctx->cnc ? *(ulong *)fd_cnc_app_laddr((fd_cnc_t *)ctx->cnc) : 0UL ));
 }
 
 /* ---------------------------------------------------------------------
@@ -156,16 +148,12 @@ metrics_http_request( fd_http_server_request_t const * request ) {
 
 static void
 metrics_write( fd_metric_ctx_t * ctx ) {
-  FD_LOG_DEBUG(( "fd_metric_tile: metrics_write ENTER boot_ts=%lld", (long long)ctx->boot_ts ));
-
   FD_MGAUGE_SET( METRIC, BOOT_TIMESTAMP_NANOS, (ulong)ctx->boot_ts );
 
   FD_MGAUGE_SET( METRIC, CONN_ACTIVE, ctx->metrics_server->metrics.connection_cnt );
 
   FD_MCNT_SET( METRIC, BYTES_WRITTEN, ctx->metrics_server->metrics.bytes_written );
   FD_MCNT_SET( METRIC, BYTES_READ,    ctx->metrics_server->metrics.bytes_read );
-
-  FD_LOG_DEBUG(( "fd_metric_tile: metrics_write EXIT" ));
 }
 
 /* ---------------------------------------------------------------------
@@ -175,7 +163,6 @@ metrics_write( fd_metric_ctx_t * ctx ) {
 void
 privileged_init( fd_topo_t const *      topo,
                  fd_topo_tile_t const * tile ) {
-  FD_LOG_NOTICE(( "fd_metric_tile: privileged_init ENTER tile_id=%lu", tile->id ));
   void * scratch = fd_topo_obj_laddr( topo, tile->tile_obj_id );
 
   FD_SCRATCH_ALLOC_INIT( l, scratch );
@@ -183,8 +170,6 @@ privileged_init( fd_topo_t const *      topo,
 
   fd_http_server_t * _metrics = FD_SCRATCH_ALLOC_APPEND( l, fd_http_server_align(), fd_http_server_footprint( METRICS_PARAMS ) );
 
-  FD_LOG_NOTICE(( "metric_tile: priv_init prometheus_listen_addr=%u port=%u",
-                  tile->metric.prometheus_listen_addr, tile->metric.prometheus_listen_port ));
   fd_http_server_callbacks_t metrics_callbacks = {
     .request = metrics_http_request,
   };
@@ -197,24 +182,17 @@ privileged_init( fd_topo_t const *      topo,
     FD_LOG_ERR(( "metric_tile: prometheus listen failed on " FD_IP4_ADDR_FMT ":%u",
                  FD_IP4_ADDR_FMT_ARGS( tile->metric.prometheus_listen_addr ),
                  tile->metric.prometheus_listen_port ));
-  FD_LOG_NOTICE(( "fd_metric_tile: privileged_init EXIT tile_id=%lu", tile->id ));
 }
 
 void
 unprivileged_init( fd_topo_t const *      topo,
                    fd_topo_tile_t const * tile ) {
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init ENTER tile_id=%lu", tile->id ));
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init checking topo ptr=%p", (void*)topo ));
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init checking tile tile_obj_id=%lu", tile->tile_obj_id ));
   void * scratch = fd_topo_obj_laddr( topo, tile->tile_obj_id );
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init scratch ptr=%p", scratch ));
   if( FD_UNLIKELY( !scratch ) )
     FD_LOG_ERR(( "fd_metric_tile: scratch is NULL — bad tile_obj_id=%lu", tile->tile_obj_id ));
 
   FD_SCRATCH_ALLOC_INIT( l, scratch );
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init scratch alloc init ok" ));
   fd_metric_ctx_t * ctx = FD_SCRATCH_ALLOC_APPEND( l, alignof( fd_metric_ctx_t ), sizeof( fd_metric_ctx_t ) );
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init ctx alloc ok ctx=%p", (void*)ctx ));
 
   ctx->topo = topo;
   ctx->boot_ts = fd_log_wallclock_nanos();
@@ -222,12 +200,10 @@ unprivileged_init( fd_topo_t const *      topo,
   ctx->liveness = NULL;
 
   ulong scratch_top = FD_SCRATCH_ALLOC_FINI( l, scratch_align() );
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init scratch fini top=%lu", scratch_top ));
   if( FD_UNLIKELY( scratch_top > (ulong)scratch + scratch_footprint( tile ) ) )
     FD_LOG_ERR(( "scratch overflow %lu %lu %lu", scratch_top - (ulong)scratch - scratch_footprint( tile ), scratch_top, (ulong)scratch + scratch_footprint( tile ) ));
 
   FD_LOG_NOTICE(( "prometheus metrics endpoint listening at http://" FD_IP4_ADDR_FMT ":%u/metrics", FD_IP4_ADDR_FMT_ARGS( tile->metric.prometheus_listen_addr ), tile->metric.prometheus_listen_port ));
-  FD_LOG_NOTICE(( "fd_metric_tile: unprivileged_init EXIT tile_id=%lu", tile->id ));
 }
 
 /* ---------------------------------------------------------------------

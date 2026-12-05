@@ -18,9 +18,9 @@ extern fd_topo_run_tile_t TK_NORM_RUN;
    never need to know the symbol name. */
 extern fd_topo_run_tile_t const * tk_get_norm_run_tile( void );
 
-/* Query the scratch footprint for the norm tile without needing a
-   fd_topo_tile_t pointer. */
-extern ulong tknorm_tile_scratch_footprint( void );
+/* The norm tile's scratch footprint in a run of `event_count` events,
+   without a topology. */
+extern ulong tknorm_tile_scratch_footprint( ulong event_count );
 
 /* Query the alignment of the norm tile's scratch object without needing the
    fd_topo_run_tile_t definition.  Calls through TK_NORM_RUN.scratch_align, so
@@ -35,8 +35,5 @@ extern void * tk_get_norm_run_scratch_align( void );
 extern void * tk_get_norm_run_scratch_footprint( void );
 extern void * tk_get_norm_run_privileged_init( void );
 extern void * tk_get_norm_run_unprivileged_init( void );
-
-/* Set event_count from topo_build.build() — called before any footprint queries. */
-extern void tknorm_set_event_count( ulong event_count );
 
 #endif /* __TK_NORM_STEM_H__ */

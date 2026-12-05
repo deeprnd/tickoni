@@ -9,8 +9,10 @@
 //! deterministic and keeps agent policy out of the C shim.
 //!
 //! One request, one model dispatch, one result. There is no cascade: the
-//! topology defines which tiers exist and a request names the tier it needs
-//! (owner decision, tkagnt fd_stem migration plan). A classifier result with
+//! topology defines which tiers exist, and tkagnt asks for its current tier
+//! for every chat request, whatever tier the request names (plan
+//! v2.NN-investment-full-workflow-stubs, Task 15, which replaces the earlier
+//! owner decision that a request names its tier). A classifier result with
 //! low confidence is reported as it is; nothing here dispatches a follow-up or
 //! substitutes a tier the model did not recommend.
 
@@ -19,6 +21,12 @@ const runtime = @import("runtime");
 const audit_mod = @import("audit_mod");
 
 const Tier = runtime.model_tier.TkAgntModelTier;
+
+comptime {
+    // The C tile tells a chat tier from the embedding tier by this ordinal.
+    std.debug.assert(@backingInt(Tier.embedding) == audit_mod.TK_AGENT_TIER_EMBEDDING);
+    std.debug.assert(Tier.count == audit_mod.TK_AGENT_TIER_COUNT);
+}
 
 pub const RouteQuery = audit_mod.TkAgentRouteQuery;
 pub const RouteDirective = audit_mod.TkAgentRouteDirective;
@@ -57,11 +65,11 @@ fn isConfigured(configured_mask: u16, tier: Tier) bool {
     return (configured_mask >> shift) & 1 == 1;
 }
 
-/// Validates the tier a request names and dispatches there. A chat request must
-/// name a chat tier; an embedding request goes to the embedding tier (naming it
-/// is optional, naming any other is contradictory). A tier that is not
-/// configured is an explicit denial: the request is never rerouted to a
-/// different model.
+/// Validates the tier tkagnt asks for and dispatches there. For a chat request
+/// that is tkagnt's current tier, which must be a chat tier; an embedding
+/// request asks for none (or the embedding tier) and goes to the embedding
+/// tier. A tier that is not configured is an explicit denial: the request is
+/// never rerouted to a different model.
 pub fn route(q: RouteQuery) RouteDirective {
     var d = std.mem.zeroes(RouteDirective);
     d.verdict = route_deny_invalid;

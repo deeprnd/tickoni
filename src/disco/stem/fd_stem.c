@@ -199,10 +199,13 @@
    was caught up or held its frag, or there are no inputs, and no credit
    callback was busy) is idle.  After STEM_IDLE_SPIN_MAX consecutive idle
    iterations, every further idle iteration ends with a bounded
-   fd_log_sleep( STEM_IDLE_SLEEP_NS ), until progress resets the count.  The
-   shutdown check and the housekeeping/credit events still run at the top of
-   every iteration.  Define STEM_IDLE_SLEEP_NS as 0 to keep upstream's pure
-   spin. */
+   fd_log_sleep, until progress resets the count.  The first sleep is
+   STEM_IDLE_SLEEP_NS and each further consecutive one doubles, up to
+   STEM_IDLE_SLEEP_MAX_NS: a tile that stays idle wakes about eight times less
+   often, since its CPU is its wake rate times the host's cost per timer wake
+   (tile-orchestration.md, "Why the sleep backs off").  The shutdown check and
+   the housekeeping/credit events still run at the top of every iteration.
+   Define STEM_IDLE_SLEEP_NS as 0 to keep upstream's pure spin. */
 #ifndef STEM_IDLE_SPIN_MAX
 #define STEM_IDLE_SPIN_MAX (4096UL)
 #endif
@@ -211,18 +214,25 @@
 #define STEM_IDLE_SLEEP_NS (100000L) /* 100 us, as runtime/link/wait.zig idle_sleep_ns */
 #endif
 
+/* Below 1 ms, so every platform's fd_log_sleep serves it at sub-millisecond
+   resolution (tile-orchestration.md, "The same deviation in fd_stem"). */
+#ifndef STEM_IDLE_SLEEP_MAX_NS
+#define STEM_IDLE_SLEEP_MAX_NS (8L*STEM_IDLE_SLEEP_NS) /* 800 us */
+#endif
+
 #if STEM_IDLE_SLEEP_NS>0
-#define STEM_PRIVATE_PROGRESS() do { idle_iters = 0UL; } while(0)
+#define STEM_PRIVATE_PROGRESS() do { idle_iters = 0UL; idle_sleep_ns = (long)STEM_IDLE_SLEEP_NS; } while(0)
 #define STEM_PRIVATE_IDLE()     do {                                           \
     if( FD_UNLIKELY( idle_iters>=(ulong)STEM_IDLE_SPIN_MAX ) ) {               \
-      fd_log_sleep( (long)STEM_IDLE_SLEEP_NS );                                \
+      fd_log_sleep( idle_sleep_ns );                                           \
+      idle_sleep_ns = fd_long_min( 2L*idle_sleep_ns, (long)STEM_IDLE_SLEEP_MAX_NS ); \
     } else {                                                                   \
       idle_iters++;                                                            \
     }                                                                          \
   } while(0)
 #else
-#define STEM_PRIVATE_PROGRESS() do { (void)idle_iters; } while(0)
-#define STEM_PRIVATE_IDLE()     do { (void)idle_iters; } while(0)
+#define STEM_PRIVATE_PROGRESS() do { (void)idle_iters; (void)idle_sleep_ns; } while(0)
+#define STEM_PRIVATE_IDLE()     do { (void)idle_iters; (void)idle_sleep_ns; } while(0)
 #endif
 
 #define STEM_SHUTDOWN_SEQ (ULONG_MAX-1UL)
@@ -425,6 +435,7 @@ STEM_(run1)( ulong                        in_cnt,
   fd_tick_t then = fd_tickcount_wide();
   fd_tick_t now  = then;
   ulong idle_iters = 0UL; /* consecutive iterations without progress, see STEM_IDLE_SLEEP_NS */
+  long  idle_sleep_ns = (long)STEM_IDLE_SLEEP_NS; /* the next idle sleep, see STEM_IDLE_SLEEP_MAX_NS */
   for(;;) {
 
 #ifdef STEM_CALLBACK_SHOULD_SHUTDOWN
@@ -937,6 +948,7 @@ STEM_(run)( fd_topo_t *      topo,
 #undef STEM_LAZY
 #undef STEM_IDLE_SPIN_MAX
 #undef STEM_IDLE_SLEEP_NS
+#undef STEM_IDLE_SLEEP_MAX_NS
 #undef STEM_PRIVATE_PROGRESS
 #undef STEM_PRIVATE_IDLE
 #undef STEM_CALLBACK_SHOULD_SHUTDOWN

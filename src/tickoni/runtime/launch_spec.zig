@@ -16,12 +16,12 @@
 /// table read from shmem at tile boot (the real Firedancer
 /// `fd_topo_tile_t` shape). That indirection does not exist yet; these
 /// arrays instead carry already-resolved `LinkHandles` (mcache/dcache/fseq
-/// gaddrs), same as the single-link fields they replace. Payment-pipeline
-/// test config (event_count/policy_limit_cents/duplicate/inject_malformed)
-/// is intentionally not a field here — this record stays
-/// generic bootstrap data (identity, CPU placement, workspace, cnc address,
-/// links, heartbeat); see tiles/payment_pipeline/process.zig's
-/// writeProcessConfig/readProcessConfig for where that lives instead.
+/// gaddrs), same as the single-link fields they replace. Run parameters
+/// (the event count, tkcase's seed) and per-tile configuration are
+/// intentionally not fields here — this record stays generic bootstrap data
+/// (identity, CPU placement, workspace, cnc address, links, heartbeat, the
+/// run's tick rate, and the test-build faults); the run parameters travel in TopologySpec and the
+/// per-tile configuration in src/app/tickoni/tile_handoff.zig's files.
 const std = @import("std");
 const tile = @import("tile.zig");
 const tile_ids = @import("tile_ids.zig");
@@ -35,7 +35,48 @@ pub const magic: u32 = 0x544b5350; // "TKSP"
 /// v2: carries the resolved `tile_kind_id` and raises the per-tile link
 /// capacity to the approved 128 inputs / 32 outputs.
 /// v3: carries the stem-tile stuck hook (`stuck_after_heartbeats`).
-pub const version: u16 = 3;
+/// v4: carries the allocation-guard self-test (`alloc_guard_self_test`).
+/// v5: carries the run's tick rate (`tick_per_ns`).
+pub const version: u16 = 5;
+
+/// The tick rate the supervisor measured once for the run
+/// (fd_tempo_tick_per_ns): `mu` ticks per ns and its spread `sigma`. Every
+/// tile adopts it (fd_tempo_set_tick_per_ns) instead of measuring its own, so
+/// all tiles of a run use the identical rate; see tile-orchestration.md, "One
+/// tick rate per run".
+pub const TickRate = struct {
+    mu: f64,
+    sigma: f64,
+
+    /// A rate the stem can schedule with: `mu` finite and positive, `sigma`
+    /// finite and non-negative. Anything else fails the launch closed.
+    pub fn isValid(self: TickRate) bool {
+        return std.math.isFinite(self.mu) and self.mu > 0 and
+            std.math.isFinite(self.sigma) and self.sigma >= 0;
+    }
+
+    pub const AdoptedLine = [96]u8;
+
+    /// The line a tile logs when it adopts this rate. The integration lane
+    /// looks for it in every tile's log, so tile and test share this one
+    /// format. Scientific notation bounds the length for any f64.
+    pub fn adoptedLine(self: TickRate, buf: *AdoptedLine) []const u8 {
+        return std.fmt.bufPrint(buf, "tick_per_ns adopted mu={e} sigma={e}", .{ self.mu, self.sigma }) catch unreachable;
+    }
+};
+
+/// Test-only (SEC-20): the one post-initialization violation a tile child
+/// commits right after the allocation guard arms, so a test can prove the
+/// guard catches it (src/app/tickoni/alloc_guard.zig). `off` runs normally.
+pub const AllocGuardSelfTest = enum(u8) {
+    off = 0,
+    /// A libc heap allocation (`malloc`).
+    libc_malloc = 1,
+    /// A new page mapping (`mmap`).
+    mmap = 2,
+    /// An allocation through the Zig allocator handed to the tile.
+    zig_allocator = 3,
+};
 
 pub const shmem_path_cap: usize = 128;
 
@@ -70,6 +111,8 @@ pub const LaunchSpec = struct {
     shmem_path_buf: [shmem_path_cap]u8 = std.mem.zeroes([shmem_path_cap]u8),
     shmem_path_len: u16,
     heartbeat_interval_ns: u64,
+    /// The run's tick rate, adopted by the tile before it boots.
+    tick_per_ns: TickRate,
     /// Test-only hook (v2.14.S1.T12 crash isolation): if > 0, the tile
     /// self-exits(1) after this many heartbeats instead of waiting for
     /// SIGTERM. 0 means run normally until signaled.
@@ -78,6 +121,10 @@ pub const LaunchSpec = struct {
     /// this many heartbeats the tile blocks forever, emitting no heartbeat and
     /// never observing HALT. Null means run normally.
     stuck_after_heartbeats: ?u32 = null,
+    /// Test-only hook (SEC-20 allocation guard proof): an `AllocGuardSelfTest`
+    /// value, stored as its integer so a stray byte is rejected on read
+    /// instead of becoming an invalid enum. Read it with `allocGuardSelfTest`.
+    alloc_guard_self_test: u8 = @backingInt(AllocGuardSelfTest.off),
 
     pub fn init(fields: struct {
         tile_idx: u32,
@@ -88,8 +135,10 @@ pub const LaunchSpec = struct {
         cnc_gaddr: usize,
         shmem_path: []const u8,
         heartbeat_interval_ns: u64,
+        tick_per_ns: TickRate,
         crash_after_heartbeats: u32 = 0,
         stuck_after_heartbeats: ?u32 = null,
+        alloc_guard_self_test: AllocGuardSelfTest = .off,
         /// Topology channels and their resolved shared-memory handles
         /// (parallel arrays, same index in both). Bucketed here into
         /// in_links/out_links by matching tile_idx against each channel's
@@ -97,11 +146,12 @@ pub const LaunchSpec = struct {
         /// last one.
         channels: []const link.Channel = &.{},
         link_handles: []const link.LinkHandles = &.{},
-    }) error{ ShmemPathTooLong, TooManyInLinks, TooManyOutLinks }!LaunchSpec {
+    }) error{ ShmemPathTooLong, InvalidTickRate, TooManyInLinks, TooManyOutLinks }!LaunchSpec {
         const log = logger.get();
         log.enter("launch_spec", "LaunchSpec.init");
         defer log.exit("launch_spec", "LaunchSpec.init");
         if (fields.shmem_path.len > shmem_path_cap) return error.ShmemPathTooLong;
+        if (!fields.tick_per_ns.isValid()) return error.InvalidTickRate;
         var spec = LaunchSpec{
             .tile_idx = fields.tile_idx,
             .tile_id = fields.tile_id,
@@ -111,8 +161,10 @@ pub const LaunchSpec = struct {
             .cnc_gaddr = fields.cnc_gaddr,
             .shmem_path_len = @intCast(fields.shmem_path.len),
             .heartbeat_interval_ns = fields.heartbeat_interval_ns,
+            .tick_per_ns = fields.tick_per_ns,
             .crash_after_heartbeats = fields.crash_after_heartbeats,
             .stuck_after_heartbeats = fields.stuck_after_heartbeats,
+            .alloc_guard_self_test = @backingInt(fields.alloc_guard_self_test),
         };
         @memcpy(spec.shmem_path_buf[0..fields.shmem_path.len], fields.shmem_path);
         for (fields.channels, fields.link_handles) |ch, lh| {
@@ -157,6 +209,12 @@ pub const LaunchSpec = struct {
         return self.shmem_path_buf[0..self.shmem_path_len];
     }
 
+    /// The allocation-guard self-test. `readFromFile` has already rejected
+    /// any value that is not an `AllocGuardSelfTest`.
+    pub fn allocGuardSelfTest(self: *const LaunchSpec) AllocGuardSelfTest {
+        return @fromBackingInt(@intCast(self.alloc_guard_self_test));
+    }
+
     const fio = @import("file_io.zig");
 
     pub fn writeToFile(self: *const LaunchSpec, io: std.Io, dir: std.Io.Dir, sub_path: []const u8) !void {
@@ -175,7 +233,9 @@ pub const LaunchSpec = struct {
         if (spec.magic_field != magic) return error.LaunchSpecBadMagic;
         if (spec.version_field != version) return error.LaunchSpecUnsupportedVersion;
         if (spec.shmem_path_len > shmem_path_cap) return error.LaunchSpecMalformed;
+        if (!spec.tick_per_ns.isValid()) return error.LaunchSpecInvalidTickRate;
         if (spec.in_cnt > max_in_links or spec.out_cnt > max_out_links) return error.LaunchSpecMalformed;
+        if (std.enums.fromInt(AllocGuardSelfTest, spec.alloc_guard_self_test) == null) return error.LaunchSpecMalformed;
         return spec;
     }
 };
@@ -183,6 +243,9 @@ pub const LaunchSpec = struct {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// A rate as fd_tempo measures it on an x86 TSC host.
+const test_tick_rate: TickRate = .{ .mu = 2.9, .sigma = 1e-7 };
 
 test "LaunchSpec round-trips through a file" {
     var tmp = util.tmpDir();
@@ -192,12 +255,14 @@ test "LaunchSpec round-trips through a file" {
         .tile_idx = 3,
         .tile_id = tile_ids.tkpoly,
         .cpu_placement = .{ .exclusive = 2 },
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 4096,
         .shmem_path = "/tmp/tickoni-run",
         .heartbeat_interval_ns = 50_000_000,
+        .tick_per_ns = test_tick_rate,
         .crash_after_heartbeats = 7,
         .stuck_after_heartbeats = 0,
+        .alloc_guard_self_test = .mmap,
     });
     try spec.writeToFile(std.testing.io, tmp.dir, "tile.spec");
 
@@ -205,12 +270,14 @@ test "LaunchSpec round-trips through a file" {
     try std.testing.expectEqual(@as(u32, 3), read_back.tile_idx);
     try std.testing.expectEqualStrings(tile_ids.tkpoly.slice(), read_back.tile_id.slice());
     try std.testing.expectEqual(cpu_placement.CpuPlacement{ .exclusive = 2 }, read_back.cpu_placement);
-    try std.testing.expectEqualStrings("tkpay0", read_back.workspace_name.slice());
+    try std.testing.expectEqualStrings("wkinvest", read_back.workspace_name.slice());
     try std.testing.expectEqual(@as(usize, 4096), read_back.cnc_gaddr);
     try std.testing.expectEqualStrings("/tmp/tickoni-run", read_back.shmemPath());
     try std.testing.expectEqual(@as(u64, 50_000_000), read_back.heartbeat_interval_ns);
+    try std.testing.expectEqual(test_tick_rate, read_back.tick_per_ns);
     try std.testing.expectEqual(@as(u32, 7), read_back.crash_after_heartbeats);
     try std.testing.expectEqual(@as(?u32, 0), read_back.stuck_after_heartbeats);
+    try std.testing.expectEqual(AllocGuardSelfTest.mmap, read_back.allocGuardSelfTest());
     try std.testing.expectEqual(@as(u8, 0), read_back.in_cnt);
     try std.testing.expectEqual(@as(u8, 0), read_back.out_cnt);
 }
@@ -234,10 +301,11 @@ test "LaunchSpec readFromFile rejects a bad magic" {
         .tile_idx = 0,
         .tile_id = tile_ids.tkings,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     spec.magic_field = 0xdeadbeef;
     try spec.writeToFile(std.testing.io, tmp.dir, "bad_magic.spec");
@@ -252,10 +320,11 @@ test "LaunchSpec init rejects an over-long shmem path" {
         .tile_idx = 0,
         .tile_id = tile_ids.tkings,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = &too_long,
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     }));
 }
 
@@ -273,10 +342,11 @@ test "LaunchSpec init keeps every matching inbound channel, not just the last (f
         .tile_idx = 2,
         .tile_id = tile_ids.tkaudt,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
         .channels = &channels,
         .link_handles = &handles,
     });
@@ -301,10 +371,11 @@ test "LaunchSpec init keeps every matching outbound channel (fan-out)" {
         .tile_idx = 0,
         .tile_id = tile_ids.tkings,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
         .channels = &channels,
         .link_handles = &handles,
     });
@@ -337,10 +408,11 @@ test "LaunchSpec init keeps all 12 result inputs and 13 outputs of the widest tk
         .tile_idx = 1,
         .tile_id = tile_ids.tkagnt,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
         .channels = &channels,
         .link_handles = &handles,
     });
@@ -359,10 +431,11 @@ test "LaunchSpec carries the resolved tile kind_id through a file" {
         .tile_id = tile_ids.tkmodl,
         .tile_kind_id = 6,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     try spec.writeToFile(std.testing.io, tmp.dir, "model6.spec");
     const read_back = try LaunchSpec.readFromFile(std.testing.io, tmp.dir, "model6.spec");
@@ -382,10 +455,11 @@ test "LaunchSpec init fails closed when inbound links exceed max_in_links" {
         .tile_idx = 5,
         .tile_id = tile_ids.tkaudt,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
         .channels = &channels,
         .link_handles = &handles,
     }));
@@ -403,10 +477,11 @@ test "LaunchSpec init fails closed when outbound links exceed max_out_links" {
         .tile_idx = 5,
         .tile_id = tile_ids.tkagnt,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
         .channels = &channels,
         .link_handles = &handles,
     }));
@@ -420,10 +495,11 @@ test "LaunchSpec readFromFile rejects a link count above the capacity" {
         .tile_idx = 0,
         .tile_id = tile_ids.tkings,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     spec.in_cnt = 255;
     try spec.writeToFile(std.testing.io, tmp.dir, "in.spec");
@@ -435,6 +511,82 @@ test "LaunchSpec readFromFile rejects a link count above the capacity" {
     try std.testing.expectError(error.LaunchSpecMalformed, LaunchSpec.readFromFile(std.testing.io, tmp.dir, "out.spec"));
 }
 
+test "LaunchSpec readFromFile rejects an unknown allocation-guard self-test" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+
+    var spec = try LaunchSpec.init(.{
+        .tile_idx = 0,
+        .tile_id = tile_ids.tkings,
+        .cpu_placement = .floating,
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
+        .cnc_gaddr = 0,
+        .shmem_path = "/tmp",
+        .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
+    });
+    spec.alloc_guard_self_test = 0xff;
+    try spec.writeToFile(std.testing.io, tmp.dir, "guard.spec");
+    try std.testing.expectError(error.LaunchSpecMalformed, LaunchSpec.readFromFile(std.testing.io, tmp.dir, "guard.spec"));
+}
+
+/// Tick rates no stem can schedule with: not finite, not positive, or with a
+/// spread that is not finite and non-negative.
+const invalid_tick_rates = [_]TickRate{
+    .{ .mu = 0, .sigma = 0 },
+    .{ .mu = -1, .sigma = 0 },
+    .{ .mu = std.math.nan(f64), .sigma = 0 },
+    .{ .mu = std.math.inf(f64), .sigma = 0 },
+    .{ .mu = 1, .sigma = -1 },
+    .{ .mu = 1, .sigma = std.math.nan(f64) },
+    .{ .mu = 1, .sigma = std.math.inf(f64) },
+};
+
+test "TickRate adoptedLine fits every f64, however small or large" {
+    var buf: TickRate.AdoptedLine = undefined;
+    const extremes = [_]f64{ std.math.floatMin(f64), std.math.floatTrueMin(f64), std.math.floatMax(f64), -std.math.floatMax(f64), std.math.nan(f64), std.math.inf(f64) };
+    for (extremes) |mu| for (extremes) |sigma| {
+        _ = (TickRate{ .mu = mu, .sigma = sigma }).adoptedLine(&buf);
+    };
+    try std.testing.expectEqualStrings("tick_per_ns adopted mu=2.9e0 sigma=1e-7", test_tick_rate.adoptedLine(&buf));
+}
+
+test "LaunchSpec init refuses a tick rate no stem can schedule with" {
+    for (invalid_tick_rates) |rate| {
+        try std.testing.expectError(error.InvalidTickRate, LaunchSpec.init(.{
+            .tile_idx = 0,
+            .tile_id = tile_ids.tkings,
+            .cpu_placement = .floating,
+            .workspace_name = try link.WorkspaceName.parse("wkinvest"),
+            .cnc_gaddr = 0,
+            .shmem_path = "/tmp",
+            .heartbeat_interval_ns = 1,
+            .tick_per_ns = rate,
+        }));
+    }
+}
+
+test "LaunchSpec readFromFile rejects a tick rate no stem can schedule with" {
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+
+    var spec = try LaunchSpec.init(.{
+        .tile_idx = 0,
+        .tile_id = tile_ids.tkings,
+        .cpu_placement = .floating,
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
+        .cnc_gaddr = 0,
+        .shmem_path = "/tmp",
+        .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
+    });
+    for (invalid_tick_rates) |rate| {
+        spec.tick_per_ns = rate;
+        try spec.writeToFile(std.testing.io, tmp.dir, "tick.spec");
+        try std.testing.expectError(error.LaunchSpecInvalidTickRate, LaunchSpec.readFromFile(std.testing.io, tmp.dir, "tick.spec"));
+    }
+}
+
 test "LaunchSpec readFromFile rejects a previous version" {
     var tmp = util.tmpDir();
     defer tmp.cleanup();
@@ -443,10 +595,11 @@ test "LaunchSpec readFromFile rejects a previous version" {
         .tile_idx = 0,
         .tile_id = tile_ids.tkings,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     spec.version_field = version - 1;
     try spec.writeToFile(std.testing.io, tmp.dir, "old.spec");
@@ -465,10 +618,11 @@ test "LaunchSpec checkAgainst accepts the descriptor this process was launched a
         .tile_id = tile_ids.tkmodl,
         .tile_kind_id = 1,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     try spec.checkAgainst(topo);
 }
@@ -487,10 +641,11 @@ test "LaunchSpec checkAgainst rejects a swapped kind_id" {
         .tile_id = tile_ids.tkmodl,
         .tile_kind_id = 0,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     try std.testing.expectError(error.LaunchIdentityMismatch, spec.checkAgainst(topo));
 }
@@ -505,10 +660,11 @@ test "LaunchSpec checkAgainst rejects a wrong tile name and an out-of-range inde
         .tile_idx = 1,
         .tile_id = tile_ids.tkaudt,
         .cpu_placement = .floating,
-        .workspace_name = try link.WorkspaceName.parse("tkpay0"),
+        .workspace_name = try link.WorkspaceName.parse("wkinvest"),
         .cnc_gaddr = 0,
         .shmem_path = "/tmp",
         .heartbeat_interval_ns = 1,
+        .tick_per_ns = test_tick_rate,
     });
     try std.testing.expectError(error.LaunchIdentityMismatch, spec.checkAgainst(topo));
 

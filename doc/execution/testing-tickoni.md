@@ -27,11 +27,11 @@ Tickoni repository.
   <!-- badge:integration:end -->
 
   <!-- badge:system:start -->
-  <img alt="System Tests" src="https://img.shields.io/badge/system%20tests-passing-brightgreen?style=flat-square" />
+  <img alt="System Tests" src="https://img.shields.io/badge/system%20tests-failing-red?style=flat-square" />
   <!-- badge:system:end -->
 
   <!-- badge:e2e:start -->
-  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-passing-brightgreen?style=flat-square" />
+  <img alt="E2E Tests" src="https://img.shields.io/badge/e2e%20tests-unknown-lightgrey?style=flat-square" />
   <!-- badge:e2e:end -->
 </p>
 
@@ -41,13 +41,18 @@ Tickoni repository.
   <!-- badge:cov-fd:end -->
 
   <!-- badge:cov-tk:start -->
-  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-47.4%25-red?style=flat-square" />
+  <img alt="Tests Coverage" src="https://img.shields.io/badge/tests%20coverage-42.0%25-red?style=flat-square" />
   <!-- badge:cov-tk:end -->
 </p>
 
 The [Testing Firedancer](../testing.md) page is the Firedancer-style test
 guide. This file is intentionally separate for now so the current `justfile`
 command matrix can be documented without merging those two views.
+
+Both component E2E recipes currently return `@true`, so the E2E badge must
+remain `unknown` when their aggregate exits successfully. A failing aggregate
+may still show a failure. Use the named integration, system, or CI lane results
+for the coverage they actually provide.
 
 ## Test-Driven Development
 
@@ -69,7 +74,7 @@ appropriate.
 The repository currently has:
 
 - Harness unit tests for Tickoni-owned supervisor, topology, queue, sandbox,
-  Phase 0 payment pipeline, audit, case, disp, schema, model, adapter, and
+  synthetic order event spine, audit, case, disp, schema, model, adapter, and
   evidence module behavior
 - Qt harness tests for the Qt terminal CMake build tree
 - **CLI unit and integration tests** — fixture-backed, no llama.cpp or
@@ -100,6 +105,9 @@ Tickoni-owned Zig:
 - `just test-integration-tk-infra-tile` — one test file per tile (`test_tile_*.zig`)
 - `just test-integration-tk-infra-process` — supervisor, topology, link, heartbeat and
   model-HTTP files (everything in the infra lane that is not a `test_tile_*.zig` file).
+  The process topology tests exercise `eventSpineProcess()` with a synthetic
+  order fixture; they do not prove case dispatch or a replay verdict in
+  that ten-tile topology.
   `test_process_wksp_exclusive_create.zig` checks that a workspace name another
   process holds cannot be created again, on every OS. It spawns `tk-wksp-probe`, a
   test-only executable built under `-Dtest` and installed next to `tickoni-supervisor`.
@@ -137,14 +145,14 @@ Current placeholder test recipes:
 - `just test-integration-fd` — no-op (`@true`). Firedancer does not have a
   separate repo-facing intermediate integration layer.
 - `just test-e2e-tk` — no-op (`@true`). Tickoni e2e is currently folded into
-  `test-integration-cli` and `test-e2e-fd` (which is also a no-op). E2E-tk is
-  waiting for 3rd-party system integrations to be available locally.
+  `test-integration-cli`; that lane does not substitute for an E2E check.
+  E2E-tk is waiting for third-party system integrations to be available locally.
 - `just test-system-fd` — no-op (`@true`). Firedancer system testing uses
   `test-e2e-fd` (also a no-op locally; CI exercises Firedancer integration-test directly).
-- `just test-e2e-fd` — no-op (`@true`). E2E-fd is stubbed for good cause:
-  these are Firedancer internals and we don't need to e2e-test them here. CI
-  exercises Firedancer's `integration-test` target directly through the build
-  stage rather than this local recipe.
+- `just test-e2e-fd` — no-op (`@true`). CI exercises Firedancer's
+  `integration-test` target directly through the
+  build stage rather than this local recipe. The local recipe provides no test
+  evidence.
 
 Placeholder commands return `@true` in the `justfile`, following the repo
 tooling rule that no-op component variants live in the `justfile` and not in
@@ -160,7 +168,7 @@ reference for which commands exist and which are stubbed.
 
 | Recipe | Scope | Platforms | Status |
 |--------|-------|-----------|--------|
-| `test-unit-tk` | Tickoni harness (supervisor, topology, queue, sandbox, payment pipeline, audit, case, disp, schema, model, adapter, evidence) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
+| `test-unit-tk` | Tickoni harness (supervisor, topology, queue, sandbox, event spine, audit, case, disp, schema, model, adapter, evidence) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-unit-tk-linux-arm` | Tickoni harness — Linux ARM | Linux ARM | Active |
 | `test-unit-tk-linux-x86` | Tickoni harness — Linux x86 | Linux x86 | Active |
 | `test-unit-tk-macos-arm` | Tickoni harness — macOS ARM | macOS ARM | Active |
@@ -203,7 +211,7 @@ reference for which commands exist and which are stubbed.
 | `test-integration-tk-windows-x86` | Tickoni integration — Windows x86 | Windows x86 | Active |
 | `test-integration-tk-infra` | Infra lane: `-tile`, then `-process`, sequentially (never concurrent: both spawn tile processes that share ports and workspaces) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-tk-infra-tile` | Per-tile files: metric, tkagnt, tkgate, tkaudt, tkdedu, tkdiag, tkings, tkmodl, tknorm, tkpoly | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
-| `test-integration-tk-infra-process` | Process, topology, link-bound, minimal-setup, stem-heartbeat and workspace exclusive-create files, plus the mock-server and model-HTTP series | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
+| `test-integration-tk-infra-process` | Process, topology, link-bound, minimal-setup, stem-heartbeat, allocation-guard and workspace exclusive-create files, plus the mock-server and model-HTTP series | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-tk-domain` | Domain lane: investment policy, allowed/blocked trades, replay | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-cli` | CLI integration (spawn tickoni binary) | Linux x86, ARM; macOS x86, ARM; Windows x86, ARM | Active |
 | `test-integration-cli-linux-arm` | CLI integration — Linux ARM | Linux ARM | Active |
@@ -340,12 +348,15 @@ external tooling.
 ### What it verifies
 
 1. **`tickoni --version` contract** — asserts the output starts with `Tickoni `
-   and contains all required fields: Build ID, Git, OS, Runtime Tier, Isolation
-   Tier, Policy Schema, Replay Schema, Compiler.
+   and contains all required fields: Build (`release` or `dev`), Build ID,
+   Commit (a full 40- or 64-hex commit id), OS, Policy Schema, Replay Schema,
+   Compiler; and no tier or manifest line (`version-identity.md`).
 
 2. **`tickoni doctor` contracts** — verifies both `--plain` and `--json` output.
-   Plain output must contain `tickoni doctor — host report` and `Platform tier:`.
-   JSON output must contain `platform_tier`, `result`, and `checks` array.
+   Plain output must contain `tickoni doctor — host report` and `OS: `, and no
+   tier. JSON output must contain `os`, `arch`, `result`, and `checks` array,
+   and no `platform_tier`. The `source_build` check reports the binary's own
+   build: `pass` for a release build, `warn` for a dev or dirty one.
 
 ### Cross-platform CI
 
@@ -383,7 +394,7 @@ current test task source of truth is the repository root `justfile`; run these
 commands from the repository root unless noted otherwise.
 
 - Tickoni Zig supervisor, topology, tile lifecycle, queue wrapper, sandbox
-  wrapper, Phase 0 payment pipeline, schema, model, adapter, or evidence
+  wrapper, synthetic order event spine, schema, model, adapter, or evidence
   change: `just test-unit-tk`
 - Tickoni coverage-sensitive change: `just test-cov-tk`
 - Firedancer-derived C infrastructure, tango, disco, waltz, util, or ballet
@@ -430,7 +441,7 @@ If you do not run a relevant check, say so explicitly in the handoff.
 The test layer is determined by where replacement happens.
 
 **Unit tests** replace direct collaborators at the function, tile helper, or
-module boundary. A unit test may use a deterministic allocator, fixed payment
+module boundary. A unit test may use a deterministic allocator, fixed order
 pipeline configuration, synthetic input event, fake clock value, direct queue
 instance, or in-process supervisor state so the behavior under test stays one
 small unit of code. Unit tests should not prove Firedancer process startup,
@@ -643,6 +654,27 @@ and full-topology `integration-test` binaries.
 platform-specific recipes exist (`test-integration-tk-macos-x86`, etc.);
 Firedancer library dependencies are expected to be built separately
 (`just build-fd-{platform}`) or available via pre-built CI artifacts.
+The recipe enables debug logging and appends Firedancer and Tickoni structured
+Zig messages to `build/logs/<test-id>-<tile-id>-<kind-id>-<pid>.log` for tile
+processes, `build/logs/<test-id>-test-<pid>.log` for the test executable, and
+`build/logs/<test-id>-wksp-probe-<pid>.log` for the workspace probe. The test ID
+is a shortened test name, case index, and stable hash. Files accumulate across
+runs. Structured messages also remain on stderr; raw test output and panic
+traces remain on stderr only. The runner exits with status 1 on the first
+failed case and prints `log prefix: build/logs/<test-id>-` last. Substitute
+that ID in `ls build/logs/TEST_ID-*.log` to find every process file for the
+case.
+
+A test that opens a tile's log file must name it by the PID the supervisor
+recorded at spawn (`ChildRecord.numeric_pid` in `sup.process_state`, read before
+`stopProcess` frees it), not by `processDiagnosticPid(h.pid)` called later. On
+Windows the child id is a process handle, and reaping a tile closes it: a tile
+that exits on its own before teardown (a source tile such as `tkings` that has
+drained its feed) is reaped by the next health poll, after which the handle
+resolves to PID 0 and the derived path does not exist. POSIX ids are plain PIDs
+and stay valid after the reap, so the mistake passes on Linux and macOS and
+fails on Windows only when the reap wins the race, which slower CI runners make
+likely.
 
 The boundary for this lane is the directory: every test root under
 `src/tickoni/test/integration/` runs here, and nothing outside that directory
@@ -654,6 +686,20 @@ elsewhere in the test tree and so run under `just test-unit-tk` instead, even
 where they substitute external systems the same way integration tests do —
 the directory, not the mocking style, decides the lane.
 
+On Linux (glibc), macOS, and Windows, every tile child that a `-Dtest=true`
+`tickoni-supervisor` spawns, in this lane and in the system lane, runs under
+the SEC-20 post-initialization allocation guard
+(`src/app/tickoni/alloc_guard.zig`,
+`src/tickoni/test/alloc_guard/tk_alloc_guard.c`). From the end of tile
+initialization until the run loop returns, any libc heap call (C, Firedancer
+C, C++, libc itself), page mapping (`mmap`/`munmap`/`mremap`, which every Zig
+page-backed allocator reaches), or use of the Zig allocator handed to the tile
+aborts that tile, and the test that spawned it fails with the tile reported
+crashed by the platform's abort status. The guard writes
+`tk_alloc_guard: post-init <call>` to the tile's stderr (visible with
+`--verbose`). `test_process_alloc_guard.zig` proves each of the three layers
+fires.
+
 `just test-integration-all` composes this lane with the current Tickoni
 integration wiring so the aggregate command shape stays stable as coverage
 grows.
@@ -663,6 +709,9 @@ grows.
 `just test-system-tk` runs `python contrib/test/orchestrator.py system-test`,
 which executes the full end-to-end flow: start llama.cpp server, run
 `zig build system-test`, and clean up (server shutdown).
+
+Run `just infra-ensure-llamacpp` first to download the server into
+`build/llama.cpp` and the GGUF model into `build/models`.
 
 Test infrastructure is managed by
 `contrib/test/orchestrator.py`:
@@ -736,8 +785,12 @@ Preferred validation commands in order:
   Current placeholder components are documented in [Security](./security.md).
 - `just security-proof-check-all` runs proof-related checks for the lanes that
   currently expose them.
-- `just security-sanitize-check-all` runs sanitizer-oriented checks, including
-  Tickoni `ReleaseSafe` Zig tests and the Firedancer sanitizer path.
+- `just security-sanitize-check-all` runs sanitizer-oriented checks: Firedancer
+  unit tests built and run with Clang ASan+UBSan, Tickoni `ReleaseSafe` Zig unit
+  tests, and the Tickoni C unit tests built and run with Clang ASan+UBSan
+  (`zig build -Dtest=true -Dfd-asan-lib-dir=build/clang-asan-ubsan/lib
+  test-unit-tk-c-asan`, Linux; the C tests are listed once, in
+  `build-lib/lanes/c_unit_tests.zig`, for this step and `test-unit-tk`).
 - `just security-check-all` runs the full repository security bundle:
   engine, CodeQL, gitleaks, seccomp, proof, and sanitizer checks.
 - `just test-unit-tk` runs Tickoni Zig harness unit tests.

@@ -1,7 +1,6 @@
 /// Zig extern declarations for os.c cross-platform OS operations shim.
 /// All platform-specific code is in os.c behind #if FD_HAS_LINUX guards.
 const std = @import("std");
-const builtin = @import("builtin");
 
 // ---------------------------------------------------------------------------
 // Extern declarations (bare, module-scoped — canonical pattern)
@@ -15,14 +14,18 @@ extern fn tk_parent_pid(pid: c_int) c_int;
 extern fn tk_process_diagnostic_pid(process_token: usize) u32;
 extern fn tk_port_is_in_use(port: u16) c_int;
 extern fn tk_write(fd: c_int, buf: [*]const u8, count: usize) usize;
+extern fn tk_log_open_append(path: [*:0]const u8) c_int;
+extern fn tk_log_write_line(fd: c_int, buf: [*]const u8, count: usize) c_int;
+extern fn tk_log_close(fd: c_int) c_int;
+extern fn tk_log_process_id() u32;
 extern fn tk_isatty(fd: c_int) c_int;
 extern fn tk_fflush() void;
 extern fn tk_ignore_sigpipe() void;
 extern fn tk_setenv(name: [*]const u8, value: [*]const u8, overwrite: c_int) c_int;
 extern fn tk_getenv(name: [*]const u8) [*:0]const u8;
 extern fn tk_getenv_len(name: [*]const u8) c_long;
+extern fn tk_environ_each(visit: *const fn ([*:0]const u8, ?*anyopaque) callconv(.c) c_int, ctx: ?*anyopaque) c_int;
 extern fn tk_get_affinity(pid: c_int, mask: [*]u8) c_int;
-extern fn tk_set_affinity(pid: c_int, mask: [*]const u8) c_int;
 
 pub const ProcessReapKind = enum(u32) {
     running = 0,
@@ -73,6 +76,7 @@ pub const ProcessControlResult = extern struct {
 
 extern fn tk_process_reap_nohang(process_token: usize, out: *ProcessReapResult) void;
 extern fn tk_process_force_terminate(process_token: usize, out: *ProcessTerminateResult) void;
+extern fn tk_process_abort_reap(out: *ProcessReapResult) void;
 extern fn tk_process_suspend(process_token: usize, out: *ProcessControlResult) void;
 extern fn tk_process_resume(process_token: usize, out: *ProcessControlResult) void;
 extern fn tk_process_release(process_token: usize, thread_token: usize) void;
@@ -93,7 +97,6 @@ pub const OsError = error{
     KillFailed,
     KillProcessGroupFailed,
     GetAffinityFailed,
-    SetAffinityFailed,
     ProcessPollUnsupported,
     ProcessPollFailed,
 };
@@ -148,6 +151,29 @@ pub fn writeFd(fd: c_int, buf: []const u8) usize {
     return tk_write(fd, buf.ptr, buf.len);
 }
 
+pub fn openLogAppend(path: []const u8) !c_int {
+    if (path.len == 0 or path.len >= 256) return error.InvalidLogPath;
+    var buf: [256:0]u8 = undefined;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    const fd = tk_log_open_append(buf[0..path.len :0]);
+    if (fd < 0) return error.LogOpenFailed;
+    return fd;
+}
+
+pub fn writeLogLine(fd: c_int, line: []const u8) !void {
+    if (line.len == 0 or line.len > 4096) return error.InvalidLogLine;
+    if (tk_log_write_line(fd, line.ptr, line.len) != 0) return error.LogWriteFailed;
+}
+
+pub fn closeLog(fd: c_int) void {
+    _ = tk_log_close(fd);
+}
+
+pub fn logProcessId() u32 {
+    return tk_log_process_id();
+}
+
 pub fn isTerminal(fd: c_int) c_int {
     return tk_isatty(fd);
 }
@@ -177,14 +203,37 @@ pub fn getenvLen(name: [*]const u8) c_long {
     return tk_getenv_len(name);
 }
 
+/// Copies every variable of this process's environment whose name starts
+/// with `prefix` into `map`.
+pub fn putEnvWithPrefix(map: *std.process.Environ.Map, prefix: []const u8) error{OutOfMemory}!void {
+    const Ctx = struct {
+        map: *std.process.Environ.Map,
+        prefix: []const u8,
+        failed: bool = false,
+
+        fn visit(entry: [*:0]const u8, raw: ?*anyopaque) callconv(.c) c_int {
+            const ctx: *@This() = @ptrCast(@alignCast(raw.?));
+            const s = std.mem.span(entry);
+            const eq = std.mem.indexOfScalar(u8, s, '=') orelse return 0;
+            if (!std.mem.startsWith(u8, s[0..eq], ctx.prefix)) return 0;
+            ctx.map.put(s[0..eq], s[eq + 1 ..]) catch {
+                ctx.failed = true;
+                return 1;
+            };
+            return 0;
+        }
+    };
+    var ctx: Ctx = .{ .map = map, .prefix = prefix };
+    _ = tk_environ_each(Ctx.visit, &ctx);
+    if (ctx.failed) return error.OutOfMemory;
+}
+
+/// The CPUs process `pid` (0: this process) may run on, as a bit mask the
+/// size of util.cpu.CpuSet. Each OS answers for the same host shape (see
+/// tk_get_affinity in shim/os.c).
 pub fn getAffinity(pid: c_int, cpu_set: []u8) !void {
     const rc = tk_get_affinity(pid, cpu_set.ptr);
     if (rc < 0) return error.GetAffinityFailed;
-}
-
-pub fn setAffinity(pid: c_int, cpu_set: []const u8) !void {
-    const rc = tk_set_affinity(pid, cpu_set.ptr);
-    if (rc < 0) return error.SetAffinityFailed;
 }
 
 pub fn processReapNoHang(process_token: usize) ProcessReapResult {
@@ -196,6 +245,14 @@ pub fn processReapNoHang(process_token: usize) ProcessReapResult {
 pub fn processForceTerminate(process_token: usize) ProcessTerminateResult {
     var result: ProcessTerminateResult = undefined;
     tk_process_force_terminate(process_token, &result);
+    return result;
+}
+
+/// What processReapNoHang reports for a child that called the C runtime's
+/// abort() (see tk_process_abort_reap in shim/os.c).
+pub fn processAbortReap() ProcessReapResult {
+    var result: ProcessReapResult = undefined;
+    tk_process_abort_reap(&result);
     return result;
 }
 
@@ -299,6 +356,16 @@ test "getEnv/setEnv round-trip" {
     _ = setEnv(name, "", 1);
 }
 
+test "putEnvWithPrefix copies only the variables whose name has the prefix" {
+    _ = setEnv("TK_TEST_ENVIRON_EACH_A", "alpha", 1);
+    defer _ = setEnv("TK_TEST_ENVIRON_EACH_A", "", 1);
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    try putEnvWithPrefix(&map, "TK_TEST_ENVIRON_EACH_");
+    try std.testing.expectEqual(@as(usize, 1), map.count());
+    try std.testing.expectEqualStrings("alpha", map.get("TK_TEST_ENVIRON_EACH_A").?);
+}
+
 test "getenvLen returns -1 for missing var" {
     const name = "TK_NONEXISTENT_VAR_XYZ";
     const len = getenvLen(name.ptr);
@@ -315,12 +382,11 @@ test "process ABI layouts match C declarations" {
 }
 
 // ---------------------------------------------------------------------------
-// Tests — POSIX-specific (Linux and macOS only)
+// Tests — the contract each OS's shim keeps; they run on every OS.
 // ---------------------------------------------------------------------------
 
 test "getenvLen returns correct length for PATH" {
-    // PATH is available on all POSIX systems. It may not exist on Windows.
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+    // PATH exists on every OS (Windows environment names ignore case).
 
     const name = "PATH";
     const len = getenvLen(name.ptr);
@@ -330,23 +396,27 @@ test "getenvLen returns correct length for PATH" {
     try std.testing.expectEqual(len, @as(c_long, @intCast(std.mem.sliceTo(val.?, 0).len)));
 }
 
-test "parentPid for PID 1 returns a valid parent" {
-    // tk_parent_pid(1) should return the parent of init.
-    // In containers, PID 1's parent is often 0 (container init).
-    // This may fail in restricted environments (e.g. containers, Windows).
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+test "getAffinity reports at least one and at most the host's CPUs" {
+    // Every OS answers from the same host shape, so a topology's CPU
+    // placement is accepted or refused the same way everywhere.
+    var cpu_set: [128]u8 = undefined;
+    try getAffinity(0, &cpu_set);
+    var available: usize = 0;
+    for (cpu_set) |byte| available += @popCount(byte);
+    try std.testing.expect(available >= 1);
+    try std.testing.expect(available <= try std.Thread.getCpuCount());
+}
 
-    const ppid = parentPid(1) catch {
-        // If parent lookup fails (e.g. restricted environment), skip.
-        return error.SkipZigTest;
-    };
-    // Parent PID must be non-negative (PID 0 is used by container runtimes).
-    try std.testing.expect(ppid >= 0);
+test "parentPid finds this process's parent" {
+    // Every OS records the parent of a running process: /proc on Linux,
+    // sysctl on macOS, a Toolhelp snapshot on Windows.
+    const self_pid = @import("sandbox.zig").getpid();
+    const ppid = try parentPid(self_pid);
+    try std.testing.expect(ppid > 0);
+    try std.testing.expect(ppid != self_pid);
 }
 
 test "parentPid returns -1 for a nonexistent PID" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     const r = parentPid(-1);
     try std.testing.expect(r == error.PPidNotFound);
     const r2 = parentPid(99999999);
@@ -354,8 +424,6 @@ test "parentPid returns -1 for a nonexistent PID" {
 }
 
 test "portIsInUse returns false for a random high port" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     // High ports are very unlikely to be in use. This verifies the
     // happy path (socket -> bind succeeds -> not busy) on every run.
     const port: u16 = 59999;
@@ -363,8 +431,6 @@ test "portIsInUse returns false for a random high port" {
 }
 
 test "portIsInUse does not crash on any u16 value" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     // Test several port values to verify the C shim handles them without crashes.
     // We only assert that the function returns a bool (not a crash).
     // Port availability is system-dependent and not asserted.
@@ -375,18 +441,37 @@ test "portIsInUse does not crash on any u16 value" {
 }
 
 test "writeFd writes data and returns count" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     const n = writeFd(1, "hello"); // write to stdout fd
     try std.testing.expect(n == 5);
+}
+
+test "openLogAppend reopens an existing log and appends to it" {
+    // Log names end in a PID, and PIDs are reused (quickly on Windows), so a
+    // tile can be handed the name of a log left by an earlier process. Every
+    // OS must reopen that file and append, as POSIX open(O_APPEND) does.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
+    var path_buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/reopen.log", .{dir_buf[0..dir_len]});
+
+    const first = try openLogAppend(path);
+    try writeLogLine(first, "first\n");
+    closeLog(first);
+    const second = try openLogAppend(path);
+    try writeLogLine(second, "second\n");
+    closeLog(second);
+
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "reopen.log", std.testing.allocator, .limited(64));
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqualStrings("first\nsecond\n", bytes);
 }
 
 test "isatty returns non-negative for stdout" {
     // Test that isTerminal works on stdout. When run in a terminal,
     // stdout is a TTY and returns non-zero. In piped/redirected contexts
     // it returns 0. Either way, the shim should not crash.
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     const result = isTerminal(1);
     try std.testing.expect(result >= 0);
 }
@@ -395,8 +480,6 @@ test "getenv truncation: long value returns truncated copy" {
     // Set a 5000-byte value — the C shim truncates to 4095 bytes.
     // getenvLen() returns the real length (5000), while getenv()
     // returns the truncated 4095-byte copy.
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
     const name = "TK_SHIM_LONG_VALUE_TEST";
     var long_buf: [5001]u8 = undefined;
     for (0..5000) |i| long_buf[i] = 'A';

@@ -22,7 +22,7 @@
      slots 1 (replay_match) and then 0 (replay_checked), which tkdiag and the
      supervisor read.  Then the tile stops: one case per run.
 
-   A topology without tkcase (the payment pipeline) gives tkrepl no link at
+   A topology without tkcase (the event spine) gives tkrepl no link at
    all: it observes nothing and stops on CNC HALT.
 
    Follows the fd_stem callback contract in stem_helpers.h: DURING_FRAG stages a
@@ -45,7 +45,7 @@
 #include <stddef.h>
 
 /* What DURING_FRAG staged. */
-enum { TKREPL_STAGE_NONE = 0, TKREPL_STAGE_EVENT = 1, TKREPL_STAGE_SUMMARY = 2, TKREPL_STAGE_REJECT = 3 };
+enum { TKREPL_STAGE_NONE = 0, TKREPL_STAGE_EVENT = 1, TKREPL_STAGE_SUMMARY = 2, TKREPL_STAGE_REJECT = 3, TKREPL_STAGE_END = 4 };
 
 typedef struct {
     TkReplHooks    hooks;
@@ -63,6 +63,7 @@ typedef struct {
 
     /* The verdict, once the summary is in. */
     int            replay_checked;
+    int            end_seen;
     int            replay_match;
     TkCaseCapsuleMsg      summary;
     TkReplVerifyDirective verdict;
@@ -92,7 +93,7 @@ static void tkrepl_run_entry( fd_topo_t * topo, fd_topo_tile_t * tile );
 /* Stop after the one verdict, or on the supervisor's HALT. */
 static inline int
 tkrepl_should_shutdown( tkrepl_ctx_t const * ctx ) {
-    return ctx->replay_checked ||
+    return ctx->replay_checked || ctx->end_seen ||
            ( ctx->cnc && fd_cnc_signal_query( (fd_cnc_t const *)ctx->cnc )==FD_CNC_SIGNAL_HALT );
 }
 
@@ -232,7 +233,7 @@ tkrepl_during_frag( tkrepl_ctx_t * ctx,
     if( sig==TK_LINK_SIG_EVENT ) {
         if( !stk_validate_frag( sz, (ulong)TK_EVENT_SIZE, ctx->in.wksp ) ) return;
         memcpy( &ctx->stage.ev, stk_link_in_laddr( &ctx->in, chunk ), sizeof(TkEvent) );
-        ctx->stage_kind = TKREPL_STAGE_EVENT;
+        ctx->stage_kind = ctx->stage.ev.kind==TK_EVENT_KIND_RUN_END ? TKREPL_STAGE_END : TKREPL_STAGE_EVENT;
     } else if( sig==TK_LINK_SIG_CASE_CAPSULE ) {
         if( !stk_validate_frag( sz, sizeof(TkCaseCapsuleMsg), ctx->in.wksp ) ) return;
         memcpy( &ctx->stage.summary, stk_link_in_laddr( &ctx->in, chunk ), sizeof(TkCaseCapsuleMsg) );
@@ -287,9 +288,9 @@ tkrepl_replay( tkrepl_ctx_t * ctx, fd_stem_context_t * stem ) {
 
     /* The result before the flag: a reader that sees replay_checked sees the
        final replay_match. */
-    stk_publish_counter( ctx->cnc, 1UL, (ulong)ctx->replay_match );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKREPL_REPLAY_MATCH, (ulong)ctx->replay_match );
     __atomic_thread_fence( __ATOMIC_RELEASE );
-    stk_publish_counter( ctx->cnc, 0UL, 1UL );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKREPL_REPLAY_CHECKED, 1UL );
     ctx->replay_checked = 1;
 }
 
@@ -312,8 +313,12 @@ tkrepl_after_frag( tkrepl_ctx_t *      ctx,
     /* One case per run: nothing is folded after the verdict. */
     if( kind==TKREPL_STAGE_REJECT || ctx->replay_checked ) { ctx->rejected += 1UL; return; }
 
-    if( kind==TKREPL_STAGE_EVENT ) tkrepl_fold( ctx, &ctx->stage.ev );
-    else                           tkrepl_replay( ctx, stem );
+    if( kind==TKREPL_STAGE_END ) {
+        if( FD_UNLIKELY( !tk_event_run_end_ok( &ctx->stage.ev ) || ctx->observed_count ) )
+            FD_LOG_ERR(( "tkrepl: run ended without the case capsule verdict" ));
+        ctx->end_seen = 1;
+    } else if( kind==TKREPL_STAGE_EVENT ) tkrepl_fold( ctx, &ctx->stage.ev );
+    else                                  tkrepl_replay( ctx, stem );
 }
 
 /* ─── Run entry ─── */

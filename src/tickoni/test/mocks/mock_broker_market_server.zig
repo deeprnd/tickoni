@@ -10,7 +10,12 @@ fn forceCloseListener(self: *Server) void {
         if (std.Io.net.IpAddress.connect(&self.listener.socket.address, self.io, .{ .mode = .stream })) |stream| {
             stream.socket.close(self.io);
             return;
-        } else |_| {}
+        } else |_| {
+            // A refused connect means the listener is not accepting yet, or is
+            // already closed; either way the next attempt (or giving up after
+            // the bound) is the right response, and stop() has no caller to
+            // report the cause to.
+        }
         util.process.sleepNanos(50 * std.time.ns_per_ms);
     }
 }

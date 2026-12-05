@@ -47,7 +47,7 @@ book workflows are not part of the CI surface.
 
 ### Qt Flow
 
-In addition to the Firedancer/Zig CI surface, Tickoni runs a parallel Qt quality and security lane for the Qt terminal scaffold (`src/tickoni/terminal/`). Qt quality is a matrix job inside `_ci-quality.yml` (currently off by default — `skip: true` — until Qt6 is available on CI runners). Qt security runs as a `sanitize-qt` sub-check in the deep security stage (`_ci-security-deep.yml`), which installs Qt6 via apt and runs Clang ASan/UBSan on the CMake build. The Qt sanitize-qt check runs in parallel with the four deep security sub-checks (sanitize, seccomp, proof, engine) and is included in the `ci-required` aggregation gate.
+In addition to the Firedancer/Zig CI surface, Tickoni runs a parallel Qt quality and security lane for the Qt terminal scaffold (`src/tickoni/terminal/`). Qt quality is a matrix job inside `_ci-quality.yml` (currently off by default — `skip: true` — until Qt6 is available on CI runners). Qt security runs as a `sanitize-qt` sub-check in the deep security stage (`_ci-security-deep.yml`), which installs Qt6 via apt and runs Clang ASan/UBSan on the CMake build. The Qt sanitize-qt check runs in parallel with the five deep security sub-checks (sanitize-fd, sanitize-tk, seccomp, proof, engine) and is included in the `ci-required` aggregation gate.
 
 ### Dispatch Tree
 
@@ -72,7 +72,8 @@ flowchart TD
     Sys --> FT
     FC --> FT
     FT --> SD["security-deep (5 parallel)"]
-    SD --> SD1["_ci-security-deep.yml check=sanitize"]
+    SD --> SD1["_ci-security-deep.yml check=sanitize-fd"]
+    SD --> SD1b["_ci-security-deep.yml check=sanitize-tk"]
     SD --> SD2["_ci-security-deep.yml check=seccomp"]
     SD --> SD3["_ci-security-deep.yml check=proof"]
     SD --> SD4["_ci-security-deep.yml check=engine"]
@@ -273,7 +274,7 @@ The Qt quality job runs on `ubuntu-24.04` and is currently **off by default** (`
 
 **File:** `_ci-security-deep.yml` (called by `ci.yml`)
 
-Qt security runs as a separate deep security sub-check alongside the four Firedancer/Zig deep checks (sanitize, seccomp, proof, engine). The `sanitize-qt` check installs Qt6 via apt and runs Clang ASan/UBSan on the CMake build.
+Qt security runs as a separate deep security sub-check alongside the five Firedancer/Zig deep checks (sanitize-fd, sanitize-tk, seccomp, proof, engine). The `sanitize-qt` check installs Qt6 via apt and runs Clang ASan/UBSan on the CMake build.
 
 | Job | Compiler | Command | What it checks |
 | --- | --- | --- | --- |
@@ -303,10 +304,11 @@ Security checks are split across two sub-workflows for independent timeout and i
 
 | Job        | Compiler | Command                           | What it checks                          |
 | ---------- | -------- | --------------------------------- | --------------------------------------- |
-| Sanitizers | Clang 18 | `just security-sanitize-check-all`| ASan/UBSan on Firedancer and Tickoni C/Zig code |
+| sanitize-fd | Clang 18 | `just security-sanitize-check-fd` | Firedancer unit tests built and run with ASan/UBSan |
+| sanitize-tk | GCC + Zig, Clang 18 | `just security-sanitize-check-tk` | Tickoni Zig unit tests in ReleaseSafe; Tickoni C unit tests built and run with ASan/UBSan |
 | SecComp    | GCC      | `just security-seccomp-check-fd`  | Seccomp policy generation + drift check |
 
-The Sanitizers job installs Clang 18, builds shared libs, then runs `just security-sanitize-check-all`.
+`ci.yml` calls `_ci-security-deep.yml` once per check (`check: sanitize-fd`, `sanitize-tk`, `sanitize-qt`, `seccomp`, `proof`, `engine`), and `project-security` requires every one of them. The workflow rejects any other `check` value, so a renamed or mistyped check fails instead of matching no step and passing. The sanitize jobs install Clang 18 with its sanitizer runtime (`libclang-rt-18-dev`) through `just setup-build-linux-x86-gcc`.
 
 ---
 
@@ -400,7 +402,7 @@ Contains long-running system tests that require additional infrastructure or mod
 **LLM System Tests** — runs the explicit system live-model lane against a real local `llama.cpp` server. Steps in order:
 
 1. Install `cmake`, `libopenblas-dev`, `libopenblas64-dev` via apt.
-2. `just infra-ensure-llamacpp` — resolves `llama.cpp` from `TK_LLAMA_CPP_DIR` when set, otherwise defaults to `~/work/models/llama.cpp`. Downloads the pre-built binary archive from `https://github.com/ggml-org/llama.cpp/releases` for the current platform, verifies SHA256 checksum, extracts to the install directory, and verifies the server binary is present. OpenBLAS must be installed on the system as a separate dependency.
+2. `just infra-ensure-llamacpp` — downloads `llama.cpp` into `build/llama.cpp` and the GGUF model into `build/models` by default. It downloads the pre-built binary archive from `https://github.com/ggml-org/llama.cpp/releases` for the current platform, verifies its SHA256 checksum, extracts to the install directory, and verifies the server binary is present. OpenBLAS must be installed on the system as a separate dependency.
 3. `just test-system-tk` — runs the full end-to-end flow: start server, run `zig build system-test`, stop server (`just infra-ensure-llamacpp` calls `contrib/setup/orchestrator.py llm-server` for setup, and `contrib/test/orchestrator.py` for server lifecycle).
 
 The llama.cpp path and model path can be overridden with `TK_LLAMA_CPP_DIR`,

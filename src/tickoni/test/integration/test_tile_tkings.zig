@@ -20,9 +20,9 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+        sup.stopProcess() catch |err| @panic(@errorName(err));
         sup.deinit();
     }
     var workspace_buf: [16]u8 = undefined;
@@ -30,8 +30,9 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     // on the CNC HALT sent by stopProcess.
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = 0,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
@@ -44,7 +45,7 @@ test "tkings_integration: idle child stays running and halts cleanly" {
     try std.testing.expectEqual(rt.tile.TileState.running, sup.monitor()[ingest_idx].state);
     try std.testing.expectEqual(@as(u64, 0), sup.snapshotProcessMetrics().produced);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
     try std.testing.expectEqual(rt.tile.TileState.stopped, sup.monitor()[ingest_idx].state);
 }
 
@@ -65,9 +66,9 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
 
-    const cfg = @import("tiles").PaymentPipelineConfig{ .event_count = 8 };
+    const cfg = @import("tiles").OrderStreamConfig{ .event_count = 8 };
     var events: [7]ingest.TkEvent = undefined;
-    for (&events, 0..) |*e, i| e.* = ingest.paymentEvent(cfg, i);
+    for (&events, 0..) |*e, i| e.* = ingest.orderEvent(cfg, i);
     events[0].trace_id = c_abi.trace_id.fromInt(11);
     events[1].version += 1; // unknown wire version
     events[2].trace_id = c_abi.trace_id.fromInt(12);
@@ -76,6 +77,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     events[2].case_id = 5;
     events[2].decision = 1;
     events[2].event_hash = 0xdead;
+    events[2].capability_envelope_id = 0xbeef; // tkpoly's to stamp
     events[3].trace_id = c_abi.trace_id.fromInt(0); // no trace
     events[4].flags = 1; // the replay bit, from tkgate
     events[5].kind = 9; // unknown kind
@@ -85,8 +87,9 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     var sup = try supervisor_mod.Supervisor.initForTest(std.testing.allocator, topologies.minimalProcess());
     defer sup.deinit();
     var workspace_buf: [16]u8 = undefined;
-    try sup.startPaymentPipelineProcess(std.testing.io, .{
+    try sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = events.len,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&workspace_buf),
@@ -96,7 +99,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
     try feed.start(std.testing.allocator, &sup, .{ .events = &events }, 0);
     defer {
         feed.finish();
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     }
 
     const audit = try tileScratch(&sup, "tkaudt");
@@ -119,5 +122,7 @@ test "tkings_integration: malformed envelopes are dropped and counted, canonical
         try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCaseId(audit, i));
         try std.testing.expectEqual(@as(u8, 0), c_abi.tkaudit.recordOutcome(audit, i));
         try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordSourceEventHash(audit, i));
+        // No tkpoly in this fixture: no capability decision, so no envelope.
+        try std.testing.expectEqual(@as(u64, 0), c_abi.tkaudit.recordCapabilityEnvelope(audit, i));
     }
 }

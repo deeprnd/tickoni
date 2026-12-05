@@ -13,7 +13,7 @@ const fixture_paths = @import("fixture_paths");
 /// Wire schema version of the replay capsule JSON format itself, distinct
 /// from thesis/basket/catalog schema versions since the capsule is its own
 /// artifact. Bump when the capsule's required-field shape changes.
-pub const replay_capsule_schema_version: u16 = 1;
+pub const replay_capsule_schema_version: u16 = 2;
 
 pub const ReplayCapsuleWire = struct {
     ticket_id: []const u8,
@@ -34,7 +34,6 @@ pub const ReplayCapsuleWire = struct {
     expected_basket_id: ?u64 = null,
     expected_proposal_hash: ?u64 = null,
     expected_rebalance_hash: ?u64 = null,
-    expected_payment_update_hash: ?u64 = null,
     model_substitutions: []const struct {
         request_hash: u64,
         response_hash: u64,
@@ -54,7 +53,6 @@ pub const ReplayCapsuleWire = struct {
         affordability_outcome_matches: []const u8,
         policy_outcome_matches: []const u8,
         rebalance_requires_user_action: ?bool = null,
-        payment_update_requires_user_action: ?bool = null,
         max_affordable_cents: ?i64 = null,
         effective_max_paper_trade_cents: ?i64 = null,
         blocked_reason_code_matches: ?[]const u8 = null,

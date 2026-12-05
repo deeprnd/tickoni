@@ -1,5 +1,6 @@
 const std = @import("std");
 const audit = @import("audit");
+const capenv = @import("capability").envelope;
 const runtime = @import("runtime");
 const tile_ids = runtime.tile_ids;
 const fixtures_shared = @import("shared");
@@ -11,7 +12,7 @@ const replay = @import("replay");
 const thesis = @import("thesis");
 const trade_ticket = @import("trade_ticket");
 
-pub const allowed_trade_event_count: usize = 15;
+pub const allowed_trade_event_count: usize = 12;
 pub const oversized_trade_blocked_event_count: usize = 12;
 pub const restricted_instrument_blocked_event_count: usize = 7;
 
@@ -44,9 +45,9 @@ const source_system = tile_ids.tkgate.slice();
 const source_event_type = "investment_intent";
 const canonical_event_type = "investment.intent";
 const model_backend_id = "fixture.ai_infra";
+const model_budget_id = "budget.fixture_paper.live";
 const proposal_type = "trading_order.propose";
 const rebalance_proposal_type = "trading_rebalance.propose";
-const payment_update_proposal_type = "payment_retry.propose";
 const replay_capsule_id = "replay_capsule_ai_infra";
 
 // Quote/affordability/ticket/paper-result hashing reuses replay's canonical
@@ -59,9 +60,19 @@ const hashAffordability = replay.hashAffordability;
 const hashTicket = replay.hashTicket;
 const hashPaperResult = replay.hashPaperResult;
 
-fn capabilityEnvelopeId(thesis_input: *const thesis.ThesisInput, proposed_basket: *const basket.Basket) u64 {
-    const thesis_hash = thesis.computeThesisInputHash(thesis_input.*);
-    return @as(u64, @truncate(thesis_hash)) ^ @as(u64, proposed_basket.basket_id);
+fn modelEnvelopeId(run_id: u64, actor_role: []const u8, workflow: []const u8, account_id: u64) u64 {
+    return capenv.id(.{
+        .capability = proposal_type,
+        .actor_id = account_id,
+        .actor_role = actor_role,
+        .workflow = workflow,
+        .case_id = 0,
+        .run_id = run_id,
+        .environment = runtime.manifest.testing.environment,
+        .policy_version = "tickoni.v1",
+        .budget_id = model_budget_id,
+        .scope = .{ .model = .{ .account_id = account_id, .model_id = model_backend_id } },
+    });
 }
 
 pub fn buildAllowedTradeChain(
@@ -81,12 +92,12 @@ pub fn buildAllowedTradeChain(
     const raw_hash = thesis.computeThesisInputHash(thesis_input.*);
     const normalized_hash = proposed_basket.basket_id;
     const model_response_hash = hashBytes(model_response.content);
-    const capability_id = capabilityEnvelopeId(thesis_input, proposed_basket);
+    const capability_id: u64 = 0; // the trading scope is not modeled by this fixture
+    const model_capability_id = modelEnvelopeId(run_id, actor_role, workflow, thesis_input.account_id);
     const quote_response_hash = hashQuoteSnapshot(quote_snapshot);
     const proposal_hash = hashTicket(ticket);
     const paper_response_hash = hashPaperResult(paper_result);
     const rebalance_hash = drift.hashRebalanceSuggestion(&drift_contract.rebalance_suggestion);
-    const payment_update_hash = drift.hashPaymentProposalUpdate(&drift_contract.payment_proposal_update);
 
     var events: [allowed_trade_event_count]audit.AuditEvent = undefined;
     var prev_hash: u64 = 0;
@@ -141,7 +152,7 @@ pub fn buildAllowedTradeChain(
     });
     prev_hash = events[4].header.record_hash;
 
-    events[5] = audit.buildEvent(fixtures_shared.header(5, tile_ids.tkmodl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[5] = audit.buildEvent(fixtures_shared.header(5, tile_ids.tkmodl.slice(), thesis_input.account_id, model_capability_id, run_id, prev_hash), .{
         .model_call = .{
             .model_id = fixtures_shared.parseFixedAsciiBytes(32, model_backend_id),
             .prompt_hash = raw_hash,
@@ -176,7 +187,7 @@ pub fn buildAllowedTradeChain(
     });
     prev_hash = events[7].header.record_hash;
 
-    events[8] = audit.buildEvent(fixtures_shared.header(8, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[8] = audit.buildEvent(fixtures_shared.header(8, tile_ids.tkagnt.slice(), thesis_input.account_id, model_capability_id, run_id, prev_hash), .{
         .proposal = .{
             .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, proposal_type),
             .proposal_hash = proposal_hash,
@@ -195,48 +206,16 @@ pub fn buildAllowedTradeChain(
     });
     prev_hash = events[9].header.record_hash;
 
-    events[10] = audit.buildEvent(fixtures_shared.header(10, tile_ids.tkpoly.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .policy_decision = .{
-            .outcome = if (drift_contract.payment_proposal_update.requires_user_action) @backingInt(audit.PolicyOutcome.require_approval) else @backingInt(audit.PolicyOutcome.allow),
-            .rule_id = 1303,
-            .failed_scope_dim = fixtures_shared.parseFixedAsciiBytes(32, firstPaymentScopeDim(&drift_contract.payment_drift)),
-            .source_event_hash = payment_update_hash,
-            .catalog_schema_version = 0,
-            .taxonomy_id = std.mem.zeroes([32]u8),
-            .taxonomy_version = 0,
-            .classification_code = std.mem.zeroes([32]u8),
-        },
-    });
-    prev_hash = events[10].header.record_hash;
-
-    events[11] = audit.buildEvent(fixtures_shared.header(11, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[10] = audit.buildEvent(fixtures_shared.header(10, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
         .proposal = .{
             .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, rebalance_proposal_type),
             .proposal_hash = rebalance_hash,
             .approval_state = 0,
         },
     });
-    prev_hash = events[11].header.record_hash;
+    prev_hash = events[10].header.record_hash;
 
-    events[12] = audit.buildEvent(fixtures_shared.header(12, tile_ids.tkpoly.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .approval_required = .{
-            .action_class = fixtures_shared.parseFixedAsciiBytes(32, drift_contract.payment_proposal_update.actionClassSlice()),
-            .approval_path = fixtures_shared.parseFixedAsciiBytes(32, drift_contract.payment_proposal_update.approvalPathSlice()),
-            .proposal_hash = payment_update_hash,
-        },
-    });
-    prev_hash = events[12].header.record_hash;
-
-    events[13] = audit.buildEvent(fixtures_shared.header(13, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
-        .proposal = .{
-            .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, payment_update_proposal_type),
-            .proposal_hash = payment_update_hash,
-            .approval_state = @backingInt(drift_contract.payment_proposal_update.approval_state),
-        },
-    });
-    prev_hash = events[13].header.record_hash;
-
-    events[14] = audit.buildEvent(fixtures_shared.header(14, tile_ids.tkrepl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[11] = audit.buildEvent(fixtures_shared.header(11, tile_ids.tkrepl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
         .replay_result = .{
             .capsule_id = hashBytes(replay_capsule_id),
             .divergences = replay_result.divergence_count,
@@ -245,11 +224,6 @@ pub fn buildAllowedTradeChain(
     });
 
     return .{ .events = events };
-}
-
-fn firstPaymentScopeDim(result: *const drift.PaymentDriftResult) []const u8 {
-    if (result.condition_count == 0) return "";
-    return result.active_conditions[0].label();
 }
 
 pub fn buildOversizedTradeBlockedChain(
@@ -267,7 +241,8 @@ pub fn buildOversizedTradeBlockedChain(
     const raw_hash = thesis.computeThesisInputHash(thesis_input.*);
     const normalized_hash = proposed_basket.basket_id;
     const model_response_hash = hashBytes(model_response.content);
-    const capability_id = capabilityEnvelopeId(thesis_input, proposed_basket);
+    const capability_id: u64 = 0;
+    const model_capability_id = modelEnvelopeId(run_id, actor_role, workflow, thesis_input.account_id);
     const quote_response_hash = hashQuoteSnapshot(quote_snapshot);
     const proposal_hash = hashTicket(ticket);
     const blocked_reason = ticket.blocked_reasons[0];
@@ -325,7 +300,7 @@ pub fn buildOversizedTradeBlockedChain(
     });
     prev_hash = events[4].header.record_hash;
 
-    events[5] = audit.buildEvent(fixtures_shared.header(5, tile_ids.tkmodl.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[5] = audit.buildEvent(fixtures_shared.header(5, tile_ids.tkmodl.slice(), thesis_input.account_id, model_capability_id, run_id, prev_hash), .{
         .model_call = .{
             .model_id = fixtures_shared.parseFixedAsciiBytes(32, model_backend_id),
             .prompt_hash = raw_hash,
@@ -360,7 +335,7 @@ pub fn buildOversizedTradeBlockedChain(
     });
     prev_hash = events[7].header.record_hash;
 
-    events[8] = audit.buildEvent(fixtures_shared.header(8, tile_ids.tkagnt.slice(), thesis_input.account_id, capability_id, run_id, prev_hash), .{
+    events[8] = audit.buildEvent(fixtures_shared.header(8, tile_ids.tkagnt.slice(), thesis_input.account_id, model_capability_id, run_id, prev_hash), .{
         .proposal = .{
             .proposal_type = fixtures_shared.parseFixedAsciiBytes(32, proposal_type),
             .proposal_hash = proposal_hash,
@@ -413,7 +388,7 @@ pub fn buildRestrictedInstrumentBlockedChain(
 ) RestrictedInstrumentBlockedAuditChain {
     const raw_hash = thesis.computeThesisInputHash(thesis_input.*);
     const normalized_hash = proposed_basket.basket_id;
-    const capability_id = capabilityEnvelopeId(thesis_input, proposed_basket);
+    const capability_id: u64 = 0;
 
     var events: [restricted_instrument_blocked_event_count]audit.AuditEvent = undefined;
     var prev_hash: u64 = 0;

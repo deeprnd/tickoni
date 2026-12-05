@@ -18,7 +18,7 @@ test-system-all:
     {{ python }} contrib/tool/readme/run-badged-command.py system bash -c "just test-system-tk"
 
 infra-ensure-llamacpp:
-    {{ python }} contrib/setup/orchestrator.py llm-server
+    {{ python }} contrib/setup/orchestrator.py llm-server --platform {{ os }}-{{ arch }}
 
 infra-ensure-llamacpp-linux-x86:
     {{ python }} contrib/setup/orchestrator.py llm-server --platform linux-x86

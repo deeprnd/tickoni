@@ -15,6 +15,11 @@ const tile_ids = rt.tile_ids;
 const supervisor_mod = @import("supervisor");
 const util = @import("util");
 const topologies = @import("topologies");
+const ingest = @import("ingest_harness");
+
+/// The harness creates the trading policy ahead of the orders: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
 
@@ -28,41 +33,48 @@ const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric, .cpu_placement = .{ .shared = 0 } },
     .{ .id = 7, .name = tile_ids.tkdiag, .cpu_placement = .{ .shared = 0 } },
     .{ .id = 8, .name = tile_ids.tkgate, .cpu_placement = .{ .shared = 0 } },
+    .{ .id = 9, .name = tile_ids.tkport, .cpu_placement = .{ .shared = 0 } },
 };
 
 const event_count: u64 = 64;
 const samples: usize = 5;
 
-fn runDurationNs(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8) !u64 {
+fn runDurationNs(topo: rt.topology.Topology, run_dir: []const u8) !u64 {
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
     const start_ns = util.process.monotonicNanos();
     const port = util.nextMetricPort();
-    try sup.startPaymentPipelineProcess(io, topo, .{
+    var ws_buf: [16]u8 = undefined;
+    var feed: ingest.Harness = .{};
+    defer feed.finish();
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .metric_port = port,
-    });
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+    }, .{ .policy_limit_cents = ingest.default_policy_limit_cents });
 
     const max_polls: u32 = 1200;
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
     const metrics = sup.snapshotProcessMetrics();
     const elapsed_ns = std.math.cast(u64, util.process.monotonicNanos() - start_ns) orelse return error.DurationOverflow;
-    sup.stopProcess(io) catch @panic("unresolved child");
+    feed.finish();
+    sup.stopProcess() catch @panic("unresolved child");
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);
     }
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     return elapsed_ns;
 }
@@ -100,7 +112,7 @@ test "process_cpu_placement_linux: shared-core and floating are within a 2x enve
     // hosts where shared-core pins all tiles to one core).
     const shared_topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     var floating_runs: [samples]u64 = undefined;
@@ -109,12 +121,12 @@ test "process_cpu_placement_linux: shared-core and floating are within a 2x enve
         var floating_tmp = util.tmpDir();
         var floating_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         const floating_len = try floating_tmp.dir.realPath(std.testing.io, &floating_path_buf);
-        floating_runs[i] = try runDurationNs(std.testing.io, topologies.paymentPipelineProcess(), floating_path_buf[0..floating_len]);
+        floating_runs[i] = try runDurationNs(topologies.eventSpineProcess(), floating_path_buf[0..floating_len]);
 
         var shared_tmp = util.tmpDir();
         var shared_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         const shared_len = try shared_tmp.dir.realPath(std.testing.io, &shared_path_buf);
-        shared_runs[i] = try runDurationNs(std.testing.io, shared_topo, shared_path_buf[0..shared_len]);
+        shared_runs[i] = try runDurationNs(shared_topo, shared_path_buf[0..shared_len]);
     }
 
     const floating_median = median(floating_runs);

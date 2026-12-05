@@ -24,25 +24,17 @@ pub const WorkspaceName = struct {
     }
 };
 
-/// Which substrate backs a channel's payload transport.
-pub const LinkBacking = enum {
-    /// Heap-backed in-process ring (dev/test thread-mode lane only).
-    heap_dev,
-    /// Firedancer Tango mcache/dcache/fseq shared memory (process mode).
-    tango_shm,
-};
-
 pub const LinkReliability = enum { reliable, lossy };
 
 /// `Channel.src_idx` of a link with no producer tile in the topology. Mirrors
 /// Firedancer's `fd_topo_link_t.permit_no_producers`: the consumer tile is
 /// fed from outside the tile graph, through the same shared-memory link a
-/// tile would publish on (a test harness today, tkrepl replay later). Only a
-/// tango_shm channel can have one, since the external producer must join the
-/// link's workspace.
+/// tile would publish on (a test harness today, tkrepl replay later); the
+/// external producer joins the link's workspace.
 pub const external_src: u32 = std.math.maxInt(u32);
 
-/// Directed channel between two tiles: exactly one producer, one consumer.
+/// Directed channel between two tiles: exactly one producer, one consumer,
+/// over Firedancer Tango mcache/dcache/fseq shared memory in `workspace_name`.
 /// The producer is a tile unless `src_idx` is `external_src`.
 pub const Channel = struct {
     src_idx: u32,
@@ -51,12 +43,10 @@ pub const Channel = struct {
     depth: u32,
     /// Max fragment size in bytes; 0 means no dcache.
     mtu: u32,
-    /// Defaults to heap_dev: existing topologies use the in-process ring.
-    backing: LinkBacking = .heap_dev,
     /// Defaults to reliable: correctness-bearing links backpressure instead
     /// of dropping. Only telemetry links should be lossy.
     reliability: LinkReliability = .reliable,
-    /// Required (non-empty) when backing == .tango_shm.
+    /// The workspace holding the link's objects; required (non-empty).
     workspace_name: WorkspaceName = .{},
 
     /// False for a link fed from outside the tile graph (`external_src`).
@@ -66,8 +56,8 @@ pub const Channel = struct {
 };
 
 test "WorkspaceName parse and slice round-trip" {
-    const w = try WorkspaceName.parse("tkpay0");
-    try std.testing.expectEqualStrings("tkpay0", w.slice());
+    const w = try WorkspaceName.parse("wkinvest");
+    try std.testing.expectEqualStrings("wkinvest", w.slice());
     try std.testing.expect(!w.isEmpty());
 }
 

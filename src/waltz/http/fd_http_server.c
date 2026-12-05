@@ -62,15 +62,15 @@
 #define FD_HTTP_SERVER_DEBUG 0
 
 static int
-transport_is_peer_error( tk_http_socket_result_t result ) {
-  return result.status==TK_HTTP_SOCKET_STATUS_PEER_CLOSED ||
-         result.status==TK_HTTP_SOCKET_STATUS_PEER_RESET;
+transport_is_peer_error( fd_http_socket_result_t result ) {
+  return result.status==FD_HTTP_SOCKET_STATUS_PEER_CLOSED ||
+         result.status==FD_HTTP_SOCKET_STATUS_PEER_RESET;
 }
 
 static int
-transport_is_retry( tk_http_socket_result_t result ) {
-  return result.status==TK_HTTP_SOCKET_STATUS_WOULD_BLOCK ||
-         result.status==TK_HTTP_SOCKET_STATUS_INTERRUPTED;
+transport_is_retry( fd_http_socket_result_t result ) {
+  return result.status==FD_HTTP_SOCKET_STATUS_WOULD_BLOCK ||
+         result.status==FD_HTTP_SOCKET_STATUS_INTERRUPTED;
 }
 
 FD_FN_CONST char const *
@@ -125,7 +125,7 @@ fd_http_server_align( void ) {
 
 FD_FN_CONST ulong
 fd_http_server_footprint( fd_http_server_params_t params ) {
-  tk_http_socket_transport_t const * transport = tk_http_socket_transport();
+  fd_http_socket_transport_t const * transport = fd_http_socket_transport();
   ulong poll_entry_cnt = params.max_connection_cnt+params.max_ws_connection_cnt+1UL;
   ulong poll_scratch_align = transport->poll_scratch_align();
   ulong poll_scratch_footprint = transport->poll_scratch_footprint( poll_entry_cnt );
@@ -137,7 +137,7 @@ fd_http_server_footprint( fd_http_server_params_t params ) {
   l = FD_LAYOUT_APPEND( l, ws_conn_pool_align(),                      ws_conn_pool_footprint( params.max_ws_connection_cnt )                                             );
   l = FD_LAYOUT_APPEND( l, conn_treap_align(),                        conn_treap_footprint( params.max_connection_cnt )                                                  );
   l = FD_LAYOUT_APPEND( l, ws_conn_treap_align(),                     ws_conn_treap_footprint( params.max_ws_connection_cnt )                                            );
-  l = FD_LAYOUT_APPEND( l, alignof( tk_http_socket_poll_entry_t ),    poll_entry_cnt*sizeof( tk_http_socket_poll_entry_t )                                                  );
+  l = FD_LAYOUT_APPEND( l, alignof( fd_http_socket_poll_entry_t ),    poll_entry_cnt*sizeof( fd_http_socket_poll_entry_t )                                                  );
   l = FD_LAYOUT_APPEND( l, poll_scratch_align,                         poll_scratch_footprint                                                                            );
   l = FD_LAYOUT_APPEND( l, 1UL,                                       params.max_request_len*params.max_connection_cnt                                                   );
   l = FD_LAYOUT_APPEND( l, 1UL,                                       params.max_ws_recv_frame_len*params.max_ws_connection_cnt                                          );
@@ -169,7 +169,7 @@ fd_http_server_new( void *                     shmem,
     return NULL;
   }
 
-  tk_http_socket_transport_t const * transport = tk_http_socket_transport();
+  fd_http_socket_transport_t const * transport = fd_http_socket_transport();
   ulong poll_entry_cnt = params.max_connection_cnt+params.max_ws_connection_cnt+1UL;
   ulong poll_scratch_align = transport->poll_scratch_align();
   ulong poll_scratch_footprint = transport->poll_scratch_footprint( poll_entry_cnt );
@@ -181,7 +181,7 @@ fd_http_server_new( void *                     shmem,
   void * ws_conn_pool     = FD_SCRATCH_ALLOC_APPEND( l,  ws_conn_pool_align(),                         ws_conn_pool_footprint( params.max_ws_connection_cnt )                               );
   http->conn_treap        = FD_SCRATCH_ALLOC_APPEND( l,  conn_treap_align(),                           conn_treap_footprint( params.max_connection_cnt )                                    );
   http->ws_conn_treap     = FD_SCRATCH_ALLOC_APPEND( l,  ws_conn_treap_align(),                        ws_conn_treap_footprint( params.max_ws_connection_cnt )                              );
-  http->poll_entries      = FD_SCRATCH_ALLOC_APPEND( l,  alignof(tk_http_socket_poll_entry_t),          poll_entry_cnt*sizeof(tk_http_socket_poll_entry_t)                                  );
+  http->poll_entries      = FD_SCRATCH_ALLOC_APPEND( l,  alignof(fd_http_socket_poll_entry_t),          poll_entry_cnt*sizeof(fd_http_socket_poll_entry_t)                                  );
   http->poll_scratch      = FD_SCRATCH_ALLOC_APPEND( l,  poll_scratch_align,                            poll_scratch_footprint                                                               );
   char * _request_bytes   = FD_SCRATCH_ALLOC_APPEND( l,  1UL,                                          params.max_request_len*params.max_connection_cnt                                     );
   uchar * _ws_recv_bytes  = FD_SCRATCH_ALLOC_APPEND( l,  1UL,                                          params.max_ws_recv_frame_len*params.max_ws_connection_cnt                            );
@@ -207,7 +207,7 @@ fd_http_server_new( void *                     shmem,
   http->max_ws_recv_frame_len = params.max_ws_recv_frame_len;
   http->max_ws_send_frame_cnt = params.max_ws_send_frame_cnt;
   http->compress_websocket    = params.compress_websocket;
-  http->socket                = TK_HTTP_SOCKET_INVALID;
+  http->socket                = FD_HTTP_SOCKET_INVALID;
   http->transport             = transport;
 
 #if FD_HAS_ZSTD
@@ -227,9 +227,9 @@ fd_http_server_new( void *                     shmem,
   ws_conn_treap_seed( http->ws_conns, params.max_ws_connection_cnt, 42UL );
 
   for( ulong i=0UL; i<params.max_connection_cnt; i++ ) {
-    http->poll_entries[ i ] = (tk_http_socket_poll_entry_t){
-      .socket = TK_HTTP_SOCKET_INVALID,
-      .requested_events = TK_HTTP_SOCKET_EVENT_READ | TK_HTTP_SOCKET_EVENT_WRITE,
+    http->poll_entries[ i ] = (fd_http_socket_poll_entry_t){
+      .socket = FD_HTTP_SOCKET_INVALID,
+      .requested_events = FD_HTTP_SOCKET_EVENT_READ | FD_HTTP_SOCKET_EVENT_WRITE,
     };
     http->conns[ i ] = (struct fd_http_server_connection){
       .request_bytes = _request_bytes+i*params.max_request_len,
@@ -238,9 +238,9 @@ fd_http_server_new( void *                     shmem,
   }
 
   for( ulong i=0UL; i<params.max_ws_connection_cnt; i++ ) {
-    http->poll_entries[ params.max_connection_cnt+i ] = (tk_http_socket_poll_entry_t){
-      .socket = TK_HTTP_SOCKET_INVALID,
-      .requested_events = TK_HTTP_SOCKET_EVENT_READ | TK_HTTP_SOCKET_EVENT_WRITE,
+    http->poll_entries[ params.max_connection_cnt+i ] = (fd_http_socket_poll_entry_t){
+      .socket = FD_HTTP_SOCKET_INVALID,
+      .requested_events = FD_HTTP_SOCKET_EVENT_READ | FD_HTTP_SOCKET_EVENT_WRITE,
     };
     http->ws_conns[ i ] = (struct fd_http_server_ws_connection){
       .recv_bytes = _ws_recv_bytes+i*params.max_ws_recv_frame_len,
@@ -250,9 +250,9 @@ fd_http_server_new( void *                     shmem,
   }
 
   http->poll_entries[ params.max_connection_cnt+params.max_ws_connection_cnt ] =
-    (tk_http_socket_poll_entry_t){
-      .socket = TK_HTTP_SOCKET_INVALID,
-      .requested_events = TK_HTTP_SOCKET_EVENT_READ | TK_HTTP_SOCKET_EVENT_WRITE,
+    (fd_http_socket_poll_entry_t){
+      .socket = FD_HTTP_SOCKET_INVALID,
+      .requested_events = FD_HTTP_SOCKET_EVENT_READ | FD_HTTP_SOCKET_EVENT_WRITE,
     };
 
   memset( &http->metrics, 0, sizeof( http->metrics ) );
@@ -289,9 +289,9 @@ fd_http_server_join( void * shhttp ) {
 
 fd_http_server_t *
 fd_http_server_set_transport( fd_http_server_t *                     http,
-                              tk_http_socket_transport_t const * transport ) {
+                              fd_http_socket_transport_t const * transport ) {
   if( FD_UNLIKELY( !http || !transport ||
-                   http->socket!=TK_HTTP_SOCKET_INVALID ) ) return NULL;
+                   http->socket!=FD_HTTP_SOCKET_INVALID ) ) return NULL;
   ulong entry_cnt = http->max_conns+http->max_ws_conns+1UL;
   if( FD_UNLIKELY( transport->poll_scratch_align()!=http->transport->poll_scratch_align() ||
                    transport->poll_scratch_footprint( entry_cnt )>
@@ -332,10 +332,10 @@ fd_http_server_delete( void * shhttp ) {
   }
 
   for( ulong i=0UL; i<http->max_conns+http->max_ws_conns; i++ ) {
-    if( http->poll_entries[ i ].socket!=TK_HTTP_SOCKET_INVALID )
+    if( http->poll_entries[ i ].socket!=FD_HTTP_SOCKET_INVALID )
       (void)http->transport->close( http->poll_entries[ i ].socket );
   }
-  if( http->socket!=TK_HTTP_SOCKET_INVALID )
+  if( http->socket!=FD_HTTP_SOCKET_INVALID )
     (void)http->transport->close( http->socket );
   (void)http->transport->runtime_fini();
   FD_COMPILER_MFENCE();
@@ -345,7 +345,7 @@ fd_http_server_delete( void * shhttp ) {
   return (void *)http;
 }
 
-tk_http_socket_t
+fd_http_socket_t
 fd_http_server_socket( fd_http_server_t * http ) {
   return http->socket;
 }
@@ -363,15 +363,15 @@ fd_http_server_listen( fd_http_server_t * http,
                        ushort             port ) {
   FD_LOG_NOTICE(( "fd_http_server_listen: listening on " FD_IP4_ADDR_FMT ":%u max_conns=%lu",
                    FD_IP4_ADDR_FMT_ARGS( address ), (uint)port, http->max_conns ));
-  tk_http_socket_t socket = TK_HTTP_SOCKET_INVALID;
-  tk_http_socket_result_t result = http->transport->runtime_init();
-  if( FD_UNLIKELY( result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) {
+  fd_http_socket_t socket = FD_HTTP_SOCKET_INVALID;
+  fd_http_socket_result_t result = http->transport->runtime_init();
+  if( FD_UNLIKELY( result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) {
     FD_LOG_WARNING(( "fd_http_server_listen: runtime_init failed status=%u",
                      (uint)result.status ));
     return NULL;
   }
   result = http->transport->listen( address, port, http->max_conns, &socket );
-  if( FD_UNLIKELY( result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) {
+  if( FD_UNLIKELY( result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) {
     FD_LOG_WARNING(( "fd_http_server_listen: listen failed status=%u native_error=%u address=%u port=%u",
                      (uint)result.status, result.native_error, address, (uint)port ));
     (void)http->transport->runtime_fini();
@@ -388,13 +388,13 @@ static void
 close_conn( fd_http_server_t * http,
             ulong              conn_idx,
             int                reason ) {
-  FD_TEST( http->poll_entries[ conn_idx ].socket!=TK_HTTP_SOCKET_INVALID );
+  FD_TEST( http->poll_entries[ conn_idx ].socket!=FD_HTTP_SOCKET_INVALID );
 #if FD_HTTP_SERVER_DEBUG
   FD_LOG_NOTICE(( "Closing connection %lu (%d-%s)", conn_idx, reason, fd_http_server_connection_close_reason_str( reason ) ));
 #endif
 
   (void)http->transport->close( http->poll_entries[ conn_idx ].socket );
-  http->poll_entries[ conn_idx ].socket = TK_HTTP_SOCKET_INVALID;
+  http->poll_entries[ conn_idx ].socket = FD_HTTP_SOCKET_INVALID;
   if( FD_LIKELY( conn_idx<http->max_conns ) ) {
     if( FD_LIKELY( http->callbacks.close    ) ) http->callbacks.close( conn_idx, reason, http->callback_ctx );
   } else {
@@ -435,13 +435,13 @@ fd_http_server_ws_close( fd_http_server_t * http,
 static void
 accept_conns( fd_http_server_t * http ) {
   for( ulong accepted=0UL; accepted<http->max_conns; accepted++ ) {
-    tk_http_socket_t socket = TK_HTTP_SOCKET_INVALID;
-    tk_http_socket_result_t result =
+    fd_http_socket_t socket = FD_HTTP_SOCKET_INVALID;
+    fd_http_socket_result_t result =
       http->transport->accept( http->socket, &socket );
-    if( result.status==TK_HTTP_SOCKET_STATUS_WOULD_BLOCK ||
-        result.status==TK_HTTP_SOCKET_STATUS_INTERRUPTED ) break;
-    if( result.status==TK_HTTP_SOCKET_STATUS_RESOURCE_EXHAUSTED ) break;
-    if( result.status!=TK_HTTP_SOCKET_STATUS_OK ) return;
+    if( result.status==FD_HTTP_SOCKET_STATUS_WOULD_BLOCK ||
+        result.status==FD_HTTP_SOCKET_STATUS_INTERRUPTED ) break;
+    if( result.status==FD_HTTP_SOCKET_STATUS_RESOURCE_EXHAUSTED ) break;
+    if( result.status!=FD_HTTP_SOCKET_STATUS_OK ) return;
 
     if( FD_UNLIKELY( !conn_pool_free( http->conns ) ) ) {
       conn_treap_fwd_iter_t it = conn_treap_fwd_iter_init( http->conn_treap, http->conns );
@@ -484,7 +484,7 @@ read_conn_http( fd_http_server_t * http,
   }
 
   ulong sz = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->receive(
+  fd_http_socket_result_t transport_result = http->transport->receive(
       http->poll_entries[ conn_idx ].socket,
       conn->request_bytes+conn->request_bytes_read,
       http->max_request_len-conn->request_bytes_read, &sz );
@@ -493,7 +493,7 @@ read_conn_http( fd_http_server_t * http,
     close_conn( http, conn_idx, FD_HTTP_SERVER_CONNECTION_CLOSE_PEER_RESET );
     return;
   }
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return;
 
   /* New data was read... process it */
   http->metrics.bytes_read += (ulong)sz;
@@ -713,7 +713,7 @@ read_conn_http( fd_http_server_t * http,
   }
 
   fd_http_server_response_t response = http->callbacks.request( &request );
-  if( FD_LIKELY( http->poll_entries[ conn_idx ].socket==TK_HTTP_SOCKET_INVALID ) ) return; /* Connection was closed by callback */
+  if( FD_LIKELY( http->poll_entries[ conn_idx ].socket==FD_HTTP_SOCKET_INVALID ) ) return; /* Connection was closed by callback */
   conn->response = response;
 
 #if FD_HTTP_SERVER_DEBUG
@@ -729,7 +729,7 @@ read_conn_ws( fd_http_server_t * http,
   struct fd_http_server_ws_connection * conn = &http->ws_conns[ conn_idx-http->max_conns ];
 
   ulong sz = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->receive(
+  fd_http_socket_result_t transport_result = http->transport->receive(
       http->poll_entries[ conn_idx ].socket,
       conn->recv_bytes+conn->recv_bytes_parsed+conn->recv_bytes_read,
       http->max_ws_recv_frame_len-conn->recv_bytes_parsed-conn->recv_bytes_read,
@@ -739,7 +739,7 @@ read_conn_ws( fd_http_server_t * http,
     close_conn( http, conn_idx, FD_HTTP_SERVER_CONNECTION_CLOSE_PEER_RESET );
     return;
   }
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return;
 
   /* New data was read... process it */
   conn->recv_bytes_read += (ulong)sz;
@@ -872,7 +872,7 @@ again:
   uchar tmp = conn->recv_bytes[ conn->recv_bytes_parsed ];
   conn->recv_bytes[ conn->recv_bytes_parsed ] = 0; /* NUL terminate */
   http->callbacks.ws_message( conn_idx-http->max_conns, conn->recv_bytes, conn->recv_bytes_parsed, http->callback_ctx );
-  if( FD_UNLIKELY( http->poll_entries[ conn_idx ].socket==TK_HTTP_SOCKET_INVALID ) ) return; /* Connection was closed by callback */
+  if( FD_UNLIKELY( http->poll_entries[ conn_idx ].socket==FD_HTTP_SOCKET_INVALID ) ) return; /* Connection was closed by callback */
   conn->recv_bytes[ conn->recv_bytes_parsed ] = tmp;
 
   conn->recv_started_msg  = 0;
@@ -1008,7 +1008,7 @@ write_conn_http( fd_http_server_t * http,
   }
 
   ulong sz = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->send(
+  fd_http_socket_result_t transport_result = http->transport->send(
       http->poll_entries[ conn_idx ].socket,
       response+conn->response_bytes_written,
       response_len-conn->response_bytes_written, &sz );
@@ -1017,7 +1017,7 @@ write_conn_http( fd_http_server_t * http,
     close_conn( http, conn_idx, FD_HTTP_SERVER_CONNECTION_CLOSE_PEER_RESET );
     return;
   }
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return;
 
   http->metrics.bytes_written += (ulong)sz;
   conn->response_bytes_written += (ulong)sz;
@@ -1030,8 +1030,8 @@ write_conn_http( fd_http_server_t * http,
             return;
           }
 
-          tk_http_socket_t socket = http->poll_entries[ conn_idx ].socket;
-          http->poll_entries[ conn_idx ].socket = TK_HTTP_SOCKET_INVALID;
+          fd_http_socket_t socket = http->poll_entries[ conn_idx ].socket;
+          http->poll_entries[ conn_idx ].socket = FD_HTTP_SOCKET_INVALID;
 
           struct fd_http_server_connection * conn = &http->conns[ conn_idx ];
 
@@ -1114,7 +1114,7 @@ maybe_write_pong( fd_http_server_t * http,
   fd_memcpy( frame+2UL, conn->pong_data, conn->pong_data_len );
 
   ulong sz = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->send(
+  fd_http_socket_result_t transport_result = http->transport->send(
       http->poll_entries[ conn_idx ].socket, frame+conn->pong_bytes_written,
       2UL+conn->pong_data_len-conn->pong_bytes_written, &sz );
   if( FD_UNLIKELY( transport_is_retry( transport_result ) ) ) return 1;
@@ -1122,7 +1122,7 @@ maybe_write_pong( fd_http_server_t * http,
     close_conn( http, conn_idx, FD_HTTP_SERVER_CONNECTION_CLOSE_PEER_RESET );
     return 1;
   }
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return 1;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return 1;
 
   http->metrics.bytes_written += (ulong)sz;
   conn->pong_bytes_written += (ulong)sz;
@@ -1142,7 +1142,7 @@ write_conn_ws( fd_http_server_t * http,
   if( FD_UNLIKELY( maybe_write_pong( http, conn_idx ) ) ) return;
   if( FD_UNLIKELY( !conn->send_frame_cnt ) ) return;
 
-  tk_http_socket_iovec_t iovecs[ 512UL*2UL ];
+  fd_http_socket_iovec_t iovecs[ 512UL*2UL ];
   uchar        headers[ 512UL ][ 10UL ];
 
   ulong batch_cnt = fd_ulong_min( conn->send_frame_cnt, 512UL );
@@ -1187,14 +1187,14 @@ write_conn_ws( fd_http_server_t * http,
   }
 
   ulong sz = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->sendv(
+  fd_http_socket_result_t transport_result = http->transport->sendv(
       http->poll_entries[ conn_idx ].socket, iovecs, out_idx, &sz );
   if( FD_UNLIKELY( transport_is_retry( transport_result ) ) ) return;
   if( FD_UNLIKELY( transport_is_peer_error( transport_result ) ) ) {
     close_conn( http, conn_idx, FD_HTTP_SERVER_CONNECTION_CLOSE_PEER_RESET );
     return;
   }
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return;
 
   ulong sent = (ulong)sz;
   http->metrics.bytes_written += sent;
@@ -1236,16 +1236,16 @@ int
 fd_http_server_poll( fd_http_server_t * http,
                      int                poll_timeout ) {
   ulong ready_cnt = 0UL;
-  tk_http_socket_result_t transport_result = http->transport->poll(
+  fd_http_socket_result_t transport_result = http->transport->poll(
       http->poll_entries, http->max_conns+http->max_ws_conns+1UL,
       poll_timeout, http->poll_scratch, &ready_cnt );
   if( FD_UNLIKELY( transport_is_retry( transport_result ) || !ready_cnt ) ) return 0;
-  if( FD_UNLIKELY( transport_result.status!=TK_HTTP_SOCKET_STATUS_OK ) ) return 0;
+  if( FD_UNLIKELY( transport_result.status!=FD_HTTP_SOCKET_STATUS_OK ) ) return 0;
 
   /* Always check the listener socket for new connections. */
   ulong listener_idx = http->max_conns+http->max_ws_conns;
-  if( FD_UNLIKELY( http->poll_entries[ listener_idx ].socket!=TK_HTTP_SOCKET_INVALID &&
-                   (http->poll_entries[ listener_idx ].returned_events & TK_HTTP_SOCKET_EVENT_READ) ) ) {
+  if( FD_UNLIKELY( http->poll_entries[ listener_idx ].socket!=FD_HTTP_SOCKET_INVALID &&
+                   (http->poll_entries[ listener_idx ].returned_events & FD_HTTP_SOCKET_EVENT_READ) ) ) {
     accept_conns( http );
   }
 
@@ -1259,10 +1259,10 @@ fd_http_server_poll( fd_http_server_t * http,
   if( FD_UNLIKELY( end>conn_cnt ) ) end = conn_cnt;
 
   for( ulong i=start; i<end; i++ ) {
-    if( FD_UNLIKELY( http->poll_entries[ i ].socket==TK_HTTP_SOCKET_INVALID ) ) continue;
-    if( FD_LIKELY( http->poll_entries[ i ].returned_events & TK_HTTP_SOCKET_EVENT_READ  ) ) read_conn(  http, i );
-    if( FD_UNLIKELY( http->poll_entries[ i ].socket==TK_HTTP_SOCKET_INVALID ) ) continue;
-    if( FD_LIKELY( http->poll_entries[ i ].returned_events & TK_HTTP_SOCKET_EVENT_WRITE ) ) write_conn( http, i );
+    if( FD_UNLIKELY( http->poll_entries[ i ].socket==FD_HTTP_SOCKET_INVALID ) ) continue;
+    if( FD_LIKELY( http->poll_entries[ i ].returned_events & FD_HTTP_SOCKET_EVENT_READ  ) ) read_conn(  http, i );
+    if( FD_UNLIKELY( http->poll_entries[ i ].socket==FD_HTTP_SOCKET_INVALID ) ) continue;
+    if( FD_LIKELY( http->poll_entries[ i ].returned_events & FD_HTTP_SOCKET_EVENT_WRITE ) ) write_conn( http, i );
   }
 
   http->poll_conn_idx = fd_ulong_if( end>=conn_cnt, 0UL, end );
@@ -1404,7 +1404,7 @@ fd_http_server_ws_send( fd_http_server_t * http,
      and any connections that were previously using that allotted space
      are closed.  There is a small chance that ws_conn_id is one of
      those connections, and has therefore already been closed. */
-  if( FD_LIKELY( http->poll_entries[ http->max_conns+ws_conn_id ].socket==TK_HTTP_SOCKET_INVALID ) ) {
+  if( FD_LIKELY( http->poll_entries[ http->max_conns+ws_conn_id ].socket==FD_HTTP_SOCKET_INVALID ) ) {
     http->stage_len = 0;
     http->stage_comp_len = 0;
     return 0;
@@ -1451,7 +1451,7 @@ fd_http_server_ws_broadcast( fd_http_server_t * http ) {
   }
 
   for( ulong i=0UL; i<http->max_ws_conns; i++ ) {
-    if( FD_LIKELY( http->poll_entries[ http->max_conns+i ].socket==TK_HTTP_SOCKET_INVALID ) ) continue;
+    if( FD_LIKELY( http->poll_entries[ http->max_conns+i ].socket==FD_HTTP_SOCKET_INVALID ) ) continue;
 
     struct fd_http_server_ws_connection * conn = &http->ws_conns[ i ];
     if( FD_UNLIKELY( conn->send_frame_cnt==http->max_ws_send_frame_cnt ) ) {

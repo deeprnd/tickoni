@@ -3,6 +3,7 @@
 /// Each check takes `io: Io` and `gpa: Allocator` since Zig 0.16 I/O needs them.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_identity = @import("version");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -294,23 +295,17 @@ pub const ModeChecks = struct {
         return Result.initOwnedMessage("live_execution", .pass, "disabled");
     }
 
-    /// Check if built from unsupported direct source (non-tagged commit).
-    pub fn checkSourceBuild(io: Io) Result {
-        const opts = std.process.SpawnOptions{
-            .argv = &[_][]const u8{ "git", "describe", "--tags", "--exact-match", "HEAD" },
-            .stdout = .pipe,
-            .stderr = .pipe,
-        };
-        var child = std.process.spawn(io, opts) catch return Result.initOwnedMessage("source_build", .warn, "git not available");
-        const result = child.wait(io) catch return Result.initOwnedMessage("source_build", .warn, "git error");
-        if (!isExitedZero(result)) return Result.initOwnedMessage("source_build", .warn, "unreleased commit (not on a release tag)");
-        if (child.stdout) |stdout| {
-            var buf: [256]u8 = undefined;
-            const len = std.Io.File.readPositionalAll(stdout, io, &buf, 0) catch return Result.initOwnedMessage("source_build", .warn, "git error");
-            const tag = std.mem.trim(u8, buf[0..len], " \n \r");
-            return Result.initOwnedMessage("source_build", .pass, tag);
-        }
-        return Result.initOwnedMessage("source_build", .warn, "unreleased commit (not on a release tag)");
+    /// The binary's own build (version-identity.md, section 4): a release
+    /// build passes; a dev build warns, and says so when its tree was dirty.
+    /// It reads the compiled identity, never the working directory's git.
+    pub fn checkSourceBuild() Result {
+        return sourceBuild(build_identity.is_release, build_identity.dirty, build_identity.release_version);
+    }
+
+    pub fn sourceBuild(release: bool, dirty: bool, release_version: []const u8) Result {
+        if (release) return Result.initOwnedMessage("source_build", .pass, release_version);
+        if (dirty) return Result.initOwnedMessage("source_build", .warn, "dev build from a dirty tree (not a release)");
+        return Result.initOwnedMessage("source_build", .warn, "dev build (not a release)");
     }
 };
 
@@ -459,7 +454,7 @@ pub fn runAll(results: []Result, io: Io, gpa: Allocator) usize {
         idx += 1;
     }
     {
-        const r = ModeChecks.checkSourceBuild(io);
+        const r = ModeChecks.checkSourceBuild();
         if (idx < results.len) results[idx] = r;
         idx += 1;
     }
@@ -541,4 +536,16 @@ test "checkOS returns pass on supported OS" {
 test "checkArchitecture returns pass" {
     const result = OsChecks.checkArchitecture();
     try std.testing.expectEqual(.pass, result.status);
+}
+
+test "source_build passes a release build and warns on a dev or dirty build" {
+    const rel = ModeChecks.sourceBuild(true, false, "0.1.3");
+    try std.testing.expectEqual(Status.pass, rel.status);
+    try std.testing.expectEqualStrings("0.1.3", rel.message());
+    const dev = ModeChecks.sourceBuild(false, false, "0.1.4-dev.1+g09775eaf6");
+    try std.testing.expectEqual(Status.warn, dev.status);
+    try std.testing.expectEqualStrings("dev build (not a release)", dev.message());
+    const dirty = ModeChecks.sourceBuild(false, true, "0.1.4-dev.1+g09775eaf6.dirty");
+    try std.testing.expectEqual(Status.warn, dirty.status);
+    try std.testing.expect(std.mem.indexOf(u8, dirty.message(), "dirty") != null);
 }

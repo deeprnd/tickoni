@@ -16,7 +16,7 @@
       "version": "4.14.1"
     },
     "zig": {
-      "version": "0.18.0-dev.1156+0aab22eb3",
+      "version": "0.18.0-dev.1385+f20d3fbca",
       "options": {
         "minisign_key": "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
       }
@@ -572,12 +572,13 @@
       "parameters": {
         "packages": [
           "clang-18",
-          "llvm-18"
+          "llvm-18",
+          "libclang-rt-18-dev"
         ],
         "version_key": "clang"
       },
-      "idempotent_check": "command -v clang",
-      "_note": "Linux apt: clang-18 + llvm-18 are same toolchain version"
+      "idempotent_check": "command -v clang && command -v llvm-symbolizer-18 && test -f \"$(clang -print-resource-dir)/lib/linux/libclang_rt.asan-$(uname -m).a\"",
+      "_note": "Linux apt: clang-18 + llvm-18 are same toolchain version; libclang-rt-18-dev is clang's compiler-rt (ASan/UBSan runtimes) for the sanitizer checks, and llvm-18 provides llvm-symbolizer-18 for their stack traces"
     },
     "llvm": {
       "category": "toolchain",
@@ -913,9 +914,8 @@
       "platform": "all",
       "install_method": "llama_cpp_download",
       "parameters": {
-        "install_dir": "~/work/models/llama.cpp"
-      },
-      "idempotent_check": "test -x ~/work/models/llama.cpp/llama-server"
+        "install_dir": "build/llama.cpp"
+      }
     },
     "huggingface-cli": {
       "category": "llm-server",
@@ -930,9 +930,8 @@
       "parameters": {
         "repo_id": "unsloth/gemma-4-E2B-it-qat-GGUF",
         "model_file": "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        "model_dir": "$HOME/work/models/gemma/gemma-4-E2B-it-qat-GGUF"
-      },
-      "idempotent_check": "test -s ~/work/models/gemma/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+        "model_dir": "build/models"
+      }
     },
     "openblas-linux": {
       "category": "math-libs",

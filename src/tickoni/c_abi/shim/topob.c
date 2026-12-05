@@ -13,9 +13,10 @@
    identically to that file's versions (they only touch generic
    tango/metrics primitives); "tile" and "cnc" are Tickoni-owned:
    - "tile" has no .new, and takes its footprint and alignment from the
-     "tickoni.scratch_align"/"tickoni.scratch_footprint" properties that
-     topo_build.zig publishes from each tile's own fd_topo_run_tile_t.
-     Extend this (not fdctl_tile_run) when a tile needs scratch space.
+     owning tile's own fd_topo_run_tile_t, found in Tickoni's tile table
+     (tk_tiles.c) where fd_obj_callbacks.c uses fdctl_tile_run(). The
+     footprint callback gets the real tile, so a tile sizes its scratch
+     from the configuration tk_tile_configure set on it.
    - "cnc" is a new object type: fd_topob has no built-in concept of cnc,
      so this makes Tickoni's cnc-per-tile a real, offset-accounted
      fd_topob object instead of an ad hoc post-hoc wksp_alloc.
@@ -36,6 +37,8 @@
 #include "../../../tango/mcache/fd_mcache.h"
 #include "../../../tango/dcache/fd_dcache.h"
 #include "../../../tango/fseq/fd_fseq.h"
+#include "tk_cnc_app.h"
+#include "../topo_run/tk_tiles.h"
 
 /* ---------------------------------------------------------------------
    tk_topob_auto_layout — Tickoni CPU placement.
@@ -161,47 +164,37 @@ static fd_topo_obj_callbacks_t tk_obj_cb_metrics = {
   .new       = metrics_new,
 };
 
-/* Tickoni-owned "tile" object footprint.
-
-   Every tile that owns tile-local scratch — tknorm, tkdedu and tkaudt for
-   their context plus staging/dedupe/audit blocks, metric for fd_scratch smem
-   behind its fd_http_server — has its footprint published as the
-   "tickoni.scratch_footprint" property by topo_build.zig, from the tile's own
-   fd_topo_run_tile_t, and queried here.
-
-   A tile with no scratch gets 1UL, not zero: fd_topob_finish's
+/* Tickoni-owned "tile" object footprint and alignment, as
+   src/app/shared/fd_obj_callbacks.c's tile_footprint/tile_align: find the
+   tile that owns the object and ask its run descriptor, with the tile
+   itself, so the object fd_topob_finish reserves is the one the tile's init
+   carves up.  A tile with no scratch gets 1UL, not zero: fd_topob_finish's
    NUMA-assignment step requires every object to have a non-zero footprint. */
-static ulong
-tile_footprint( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
-  /* Find the tile that owns this "tile" object. */
-  for ( ulong i = 0UL; i < topo->tile_cnt; i++ ) {
-    if ( topo->tiles[ i ].tile_obj_id == obj->id ) {
-      /* Query the custom scratch footprint property set by topo_build.zig.
-         Returns 0UL (def) if not set — falls through to 1UL below. */
-      ulong scratch = fd_pod_queryf_ulong(
-        topo->props, 0UL, "obj.%lu.%s", obj->id, "tickoni.scratch_footprint" );
-      if ( scratch != 0UL ) return scratch;
-      break;
-    }
-  }
-  return 1UL;
+static fd_topo_tile_t const *
+tile_of_obj( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
+  for( ulong i=0UL; i<topo->tile_cnt; i++ )
+    if( topo->tiles[ i ].tile_obj_id==obj->id ) return &topo->tiles[ i ];
+  return NULL;
 }
 
-/* Tickoni-owned "tile" object alignment.
+static ulong
+tile_footprint( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
+  fd_topo_tile_t const * tile = tile_of_obj( topo, obj );
+  FD_TEST( tile );
+  ulong align, footprint;
+  if( FD_UNLIKELY( !tk_tile_scratch( tile, &align, &footprint ) ) )
+    FD_LOG_ERR(( "topob: tile %s has no run descriptor", tile->name ));
+  return footprint;
+}
 
-   Mirrors tile_footprint(): topo_build.zig publishes the owning tile's
-   scratch alignment as the "tickoni.scratch_align" property, and
-   fd_topob_finish needs it here to place the object's workspace offset on
-   that boundary.  Returning a flat 1UL left every tile's context, scratch
-   arrays and fd_scratch smem (which hard-requires 128) aligned only by
-   accident of whatever objects happened to precede them.
-
-   Tiles that own no scratch carry no property and keep align 1. */
 static ulong
 tile_align( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
-  ulong align = fd_pod_queryf_ulong(
-    topo->props, 0UL, "obj.%lu.%s", obj->id, "tickoni.scratch_align" );
-  return align ? align : 1UL;
+  fd_topo_tile_t const * tile = tile_of_obj( topo, obj );
+  FD_TEST( tile );
+  ulong align, footprint;
+  if( FD_UNLIKELY( !tk_tile_scratch( tile, &align, &footprint ) ) )
+    FD_LOG_ERR(( "topob: tile %s has no run descriptor", tile->name ));
+  return align;
 }
 
 static fd_topo_obj_callbacks_t tk_obj_cb_tile = {
@@ -216,11 +209,11 @@ static fd_topo_obj_callbacks_t tk_obj_cb_tile = {
    Firedancer's own tile_footprint() uses to find a tile from an obj id,
    just over uses_obj_id[] instead of tile_obj_id) and uses that tile's
    id as fd_cnc_new's cnc_type, matching what supervisor.zig passes
-   today. app_sz is fixed at 64 bytes, matching cnc_counters.zig's
-   existing app-region layout. */
+   today. app_sz is TK_CNC_APP_SZ (tk_cnc_app.h), the same region
+   cnc_counters.zig bounds its slot indices by. */
 static ulong
 cnc_footprint( fd_topo_t const * topo FD_FN_UNUSED, fd_topo_obj_t const * obj FD_FN_UNUSED ) {
-  return fd_cnc_footprint( 64UL );
+  return fd_cnc_footprint( (ulong)TK_CNC_APP_SZ );
 }
 
 static ulong
@@ -239,7 +232,7 @@ cnc_new( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
     if( FD_UNLIKELY( cnc_type!=ULONG_MAX ) ) break;
   }
   FD_TEST( cnc_type!=ULONG_MAX );
-  FD_TEST( fd_cnc_new( fd_topo_obj_laddr( topo, obj->id ), 64UL, cnc_type, fd_log_wallclock() ) );
+  FD_TEST( fd_cnc_new( fd_topo_obj_laddr( topo, obj->id ), (ulong)TK_CNC_APP_SZ, cnc_type, fd_log_wallclock() ) );
 }
 
 static fd_topo_obj_callbacks_t tk_obj_cb_cnc = {
@@ -250,7 +243,7 @@ static fd_topo_obj_callbacks_t tk_obj_cb_cnc = {
 };
 
 /* Parent-side callbacks (supervisor): includes cnc so the supervisor
-   initializes all CNC objects during startPaymentPipelineProcess. */
+   initializes all CNC objects during Supervisor.startProcess. */
 static fd_topo_obj_callbacks_t * TK_CALLBACKS[] = {
   &tk_obj_cb_mcache,
   &tk_obj_cb_dcache,
@@ -298,9 +291,7 @@ tk_topob_new( void * mem, char const * app_name ) {
 
 ulong
 tk_topob_wksp( void * topo, char const * name ) {
-  fprintf(stderr, "[c-shim] tk_topob_wksp: topo=%p name=%s\n", topo, name ? name : "(NULL)");
   fd_topo_wksp_t * wksp = fd_topob_wksp( (fd_topo_t *)topo, name );
-  fprintf(stderr, "[c-shim] tk_topob_wksp: ok wksp=%p id=%lu\n", wksp, wksp->id);
   return wksp->id;
 }
 
@@ -382,30 +373,6 @@ tk_topob_finish( void * topo ) {
   fd_topob_finish( (fd_topo_t *)topo, TK_CALLBACKS );
 }
 
-/* Set a ulong property on the props POD for a given object.
-
-   Used by topo_build.zig to inject the metric tile's custom scratch
-   footprint before fd_topob_finish computes the layout. */
-void
-tk_topob_set_obj_property_ulong( void * topo, ulong obj_id, char const * key, ulong val ) {
-  fd_pod_insertf_ulong( ((fd_topo_t *)topo)->props, val,
-                        "obj.%lu.%s", obj_id, key );
-}
-
-/* Convenience: look up a tile by name/kind_id, then set a ulong property on
-   its "tile" object.  Used by topo_build.zig to inject the metric tile's
-   custom scratch footprint before fd_topob_finish. */
-void
-tk_topob_set_tile_obj_property_ulong( void * topo, char const * tile_name,
-                                       ulong tile_kind_id,
-                                       char const * key, ulong val ) {
-  fd_topo_t * t = (fd_topo_t *)topo;
-  ulong tile_id = fd_topo_find_tile( t, tile_name, tile_kind_id );
-  if( tile_id == ULONG_MAX ) return;
-  fd_pod_insertf_ulong( t->props, val,
-                        "obj.%lu.%s", t->tiles[ tile_id ].tile_obj_id, key );
-}
-
 /* The committed-audit watermark: one fseq object, written only by tkaudt and
    read by the tiles that must not publish before an audit record is committed
    (tkagnt).  It is a topology-level object, not one of a tile's link fseqs, so
@@ -440,122 +407,35 @@ tk_topo_find_tile_obj( fd_topo_t const * topo, ulong tile_id, char const * obj_t
   return ULONG_MAX;
 }
 
-/* Include the metric tile header for TK_METRIC_RUN and footprint helper.
-   The header provides a wrapper (tk_metric_scratch_footprint()) so that
-   topob.c never needs the full fd_topo_run_tile_t definition — it only
-   sees the extern declaration and the thin accessor.  See v2.23-m task 4.
-   Linux or macOS: tk_metric_tile.c references symbols from fd_metric_tile.c. */
-#if FD_HAS_LINUX || FD_HAS_MACOS || FD_HAS_WINDOWS
-#include "../topo_run/tk_metric_tile.h"
-#include "../topo_run/tk_audit_stem.h"
-#include "../topo_run/tk_norm_stem.h"
-#include "../topo_run/tk_ingest_stem.h"
-#include "../topo_run/tk_gate_stem.h"
-#include "../topo_run/tk_dedu_stem.h"
-#include "../topo_run/tk_policy_stem.h"
-#include "../topo_run/tk_model_stem.h"
-#include "../topo_run/tk_agent_stem.h"
-#include "../topo_run/tk_disp_stem.h"
-#include "../topo_run/tk_case_stem.h"
-#include "../topo_run/tk_repl_stem.h"
-#include "../topo_run/tk_pass_stem.h"
-#include "../topo_run/tk_diag_stem.h"
-#include "audit_schema.h"
-#endif
-
-void
+/* Scratch requirements of the tile named `tile_name` in a run of
+   `event_count` events, read from its run descriptor exactly as the "tile"
+   object callbacks read them during fd_topob_finish: the tile is configured
+   through its tk_tiles.c entry first, so its footprint sees the same
+   parameters it sees in a built topology.  For callers (tests, the tkpoly
+   bounded-run harness) that size a tile without building a topology.
+   Returns 0, and leaves the outputs untouched, for a tile with no entry. */
+int
 tk_topob_tickoni_tile_scratch_requirements( char const * tile_name,
-                                            ulong * alignment_out,
-                                            ulong * footprint_out ) {
-#if FD_HAS_LINUX || FD_HAS_MACOS || FD_HAS_WINDOWS
-  if( strcmp( tile_name, TILE_ID_TKGATE ) == 0 ) {
-    *alignment_out = tkgate_tile_scratch_align();
-    *footprint_out = tkgate_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKINGS ) == 0 ) {
-    *alignment_out = tkings_tile_scratch_align();
-    *footprint_out = tkings_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_METRIC ) == 0 ) {
-    ulong footprint = tk_metric_scratch_footprint();
-    *alignment_out  = fd_scratch_smem_align();
-    *footprint_out  = fd_scratch_smem_footprint( footprint );
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKAUDT ) == 0 ) {
-    *alignment_out  = tk_audit_scratch_align();
-    *footprint_out  = tk_audit_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKNORM ) == 0 ) {
-    *alignment_out  = tknorm_tile_scratch_align();
-    *footprint_out  = tknorm_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKDEDU ) == 0 ) {
-    *alignment_out  = tkdedu_tile_scratch_align();
-    *footprint_out  = tkdedu_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKPOLY ) == 0 ) {
-    *alignment_out  = tkpoly_tile_scratch_align();
-    *footprint_out  = tkpoly_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKMODL ) == 0 ) {
-    *alignment_out  = tkmodl_tile_scratch_align();
-    *footprint_out  = tkmodl_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKAGNT ) == 0 ) {
-    *alignment_out  = tkagnt_tile_scratch_align();
-    *footprint_out  = tkagnt_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKDISP ) == 0 ) {
-    *alignment_out  = tkdisp_tile_scratch_align();
-    *footprint_out  = tkdisp_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKCASE ) == 0 ) {
-    *alignment_out  = tkcase_tile_scratch_align();
-    *footprint_out  = tkcase_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKREPL ) == 0 ) {
-    *alignment_out  = tkrepl_tile_scratch_align();
-    *footprint_out  = tkrepl_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKTOOL ) == 0 ||
-      strcmp( tile_name, TILE_ID_TKADPT ) == 0 ) {
-    *alignment_out  = tkpass_tile_scratch_align();
-    *footprint_out  = tkpass_tile_scratch_footprint();
-    return;
-  }
-  if( strcmp( tile_name, TILE_ID_TKDIAG ) == 0 ) {
-    *alignment_out  = tkdiag_tile_scratch_align();
-    *footprint_out  = tkdiag_tile_scratch_footprint();
-    return;
-  }
-#endif
-  *alignment_out = 1UL;
-  *footprint_out = 1UL;
+                                            ulong        event_count,
+                                            ulong *      alignment_out,
+                                            ulong *      footprint_out ) {
+  tk_tile_t const * entry = tk_tile_find( tile_name );
+  if( FD_UNLIKELY( !entry ) ) return 0;
+  static fd_topo_tile_t tile; /* large (per-kind union): not on the stack */
+  memset( &tile, 0, sizeof(tile) );
+  fd_cstr_ncpy( tile.name, tile_name, sizeof(tile.name) );
+  tk_tile_config_t config = { .event_count = event_count, .case_seed = 0UL, .metric_port = 0 };
+  entry->configure( &tile, &config );
+  return tk_tile_scratch( &tile, alignment_out, footprint_out );
 }
 
-/* Footprint-only view of tk_topob_tickoni_tile_scratch_requirements(), for
-   callers that do not need the alignment.  It delegates rather than
-   re-deriving the value, so what a caller reads here is byte-identical to
-   what topo_build.zig publishes as the tickoni.scratch_footprint property.
-   Computing it separately gave two different answers for the metric tile,
-   whose reservation is wrapped in fd_scratch_smem_footprint(). */
+/* Footprint-only view of tk_topob_tickoni_tile_scratch_requirements(); 0 for
+   a tile with no entry. */
 ulong
-tk_topob_tickoni_tile_scratch_footprint( char const * tile_name ) {
-  ulong alignment;
-  ulong footprint;
-  tk_topob_tickoni_tile_scratch_requirements( tile_name, &alignment, &footprint );
+tk_topob_tickoni_tile_scratch_footprint( char const * tile_name, ulong event_count ) {
+  ulong alignment = 0UL;
+  ulong footprint = 0UL;
+  if( !tk_topob_tickoni_tile_scratch_requirements( tile_name, event_count, &alignment, &footprint ) ) return 0UL;
   return footprint;
 }
 
@@ -672,6 +552,15 @@ tk_topo_wksp_cnt( void * topo ) {
   return ((fd_topo_t *)topo)->wksp_cnt;
 }
 
+/* Name of workspace `wksp_idx` (NULL for an out-of-range index).  The
+   supervisor creates every workspace of the topology by iterating these, so it
+   names none of them itself. */
+char const *
+tk_topo_wksp_name( void const * topo_, ulong wksp_idx ) {
+  fd_topo_t const * topo = (fd_topo_t const *)topo_;
+  return wksp_idx<topo->wksp_cnt ? topo->workspaces[ wksp_idx ].name : NULL;
+}
+
 /* V1.14.S8.T4: fd_topob_tile() never sets allow_shutdown (defaults to 0
    via fd_topob_new's zero-init). fd_topo_run_tile treats a clean run()
    return as a fatal error unless it's 1 — Tickoni tiles do exit
@@ -725,57 +614,43 @@ tk_topo_validate_tile_object_offsets( void const * topo_ ) {
   return 1;
 }
 
-/* Return the scratch alignment for a tile's scratch object.
-   Takes a tile index (as returned by topoFindTile), looks up the
-   tile's tile_obj_id, then queries the property set by
-   topobSetTileObjPropertyUlong. */
+/* Scratch alignment and footprint of tile `tile_id`'s object in a built
+   topology, from its run descriptor (the values fd_topob_finish used); 0 for
+   an index out of range or a tile with no entry. */
 ulong
 tk_topo_obj_scratch_align( void const * topo_, ulong tile_id ) {
   fd_topo_t const * topo = (fd_topo_t const *)topo_;
   if( tile_id >= topo->tile_cnt ) return 0UL;
-  fd_topo_tile_t const * tile = &topo->tiles[ tile_id ];
-  ulong obj_id = tile->tile_obj_id;
-  if( obj_id >= topo->obj_cnt ) return 0UL;
-  return fd_pod_queryf_ulong( topo->props, 0UL, "obj.%lu.%s", obj_id, "tickoni.scratch_align" );
+  ulong align, footprint;
+  if( !tk_tile_scratch( &topo->tiles[ tile_id ], &align, &footprint ) ) return 0UL;
+  return align;
 }
 
-/* Return the scratch footprint for a tile's scratch object.
-   Takes a tile index (as returned by topoFindTile), looks up the
-   tile's tile_obj_id, then queries the property set by
-   topobSetTileObjPropertyUlong. */
 ulong
 tk_topo_obj_footprint( void const * topo_, ulong tile_id ) {
   fd_topo_t const * topo = (fd_topo_t const *)topo_;
   if( tile_id >= topo->tile_cnt ) return 0UL;
-  fd_topo_tile_t const * tile = &topo->tiles[ tile_id ];
-  ulong obj_id = tile->tile_obj_id;
-  if( obj_id >= topo->obj_cnt ) return 0UL;
-  return fd_pod_queryf_ulong( topo->props, 0UL, "obj.%lu.%s", obj_id, "tickoni.scratch_footprint" );
+  ulong align, footprint;
+  if( !tk_tile_scratch( &topo->tiles[ tile_id ], &align, &footprint ) ) return 0UL;
+  return footprint;
 }
 
 /* Validate the finalized scratch layout of every tile that owns tile-local
-   scratch — tknorm, tkdedu, tkaudt and metric today, not the metric tile
-   alone.  For each tile whose tickoni.scratch_footprint property is set above
-   the 1UL default, checks that (1) tickoni.scratch_align is also set above
-   1UL and (2) fd_topob_finish placed the object on that alignment.
+   scratch (a footprint above the 1UL default): fd_topob_finish must have
+   placed its object on the alignment its run descriptor asks for.
 
-   Returns 0 if any such tile fails, and also if no tile owns scratch at all,
-   which would mean the properties never reached the finalized topology. */
+   Returns 0 if any such tile fails or has no run descriptor, and also if no
+   tile owns scratch at all. */
 int
 tk_topo_validate_tile_scratch( void const * topo_ ) {
   fd_topo_t const * topo = (fd_topo_t const *)topo_;
   int found = 0;
   for( ulong i = 0UL; i < topo->tile_cnt; i++ ) {
     fd_topo_tile_t const * tile = &topo->tiles[ i ];
-    ulong footprint = fd_pod_queryf_ulong(
-      topo->props, 0UL, "obj.%lu.%s", tile->tile_obj_id, "tickoni.scratch_footprint" );
-    /* Skip tiles without a custom footprint (generic tiles). */
+    ulong align, footprint;
+    if( !tk_tile_scratch( tile, &align, &footprint ) ) return 0;
     if( footprint <= 1UL ) continue;
-    ulong align = fd_pod_queryf_ulong(
-      topo->props, 0UL, "obj.%lu.%s", tile->tile_obj_id, "tickoni.scratch_align" );
-    if( align <= 1UL ) return 0;
-    ulong offset = topo->objs[ tile->tile_obj_id ].offset;
-    if( offset % align != 0UL ) return 0;
+    if( topo->objs[ tile->tile_obj_id ].offset % align != 0UL ) return 0;
     found = 1;
   }
   return found;
@@ -786,34 +661,27 @@ tk_topo_tile_obj_id( void const * topo, ulong tile_id ) {
   return ((fd_topo_t const *)topo)->tiles[ tile_id ].tile_obj_id;
 }
 
-/* Set prometheus_listen_port for the metric tile.  Used by topo_build.zig
-   so the metric tile's HTTP server binds to the expected port. */
-void
-tk_topo_tile_set_metric_port( void * topo, ulong tile_id, ushort port ) {
-  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_port = port;
-  /* Hardcode 0.0.0.0 to bind all interfaces (avoids byte-order issues). */
-  ((fd_topo_t *)topo)->tiles[ tile_id ].metric.prometheus_listen_addr = 0U;
-}
 
-/* Debug: print workspace-to-object mapping.
-   Called from topo_build.zig before topob_finish to diagnose
-   "no object found for workspace" errors. */
+/* Logs the workspace-to-object mapping, to diagnose "no object found for
+   workspace" errors; an empty workspace, which topob_finish will refuse, is a
+   WARNING.  topo_build.zig calls this only when its logger is at debug level:
+   a tile child builds its topology before fd_boot, when fd_log would print
+   even FD_LOG_DEBUG, so the gate is the caller's and the lines are NOTICE. */
 void
 tk_topob_debug_wksp_objs_internal( void * topo ) {
   fd_topo_t * t = (fd_topo_t *)topo;
-  fprintf(stderr, "\n[topo_build debug] wksp_cnt=%lu obj_cnt=%lu tile_cnt=%lu link_cnt=%lu\n",
-          t->wksp_cnt, t->obj_cnt, t->tile_cnt, t->link_cnt);
+  FD_LOG_NOTICE(( "topo: wksp_cnt=%lu obj_cnt=%lu tile_cnt=%lu link_cnt=%lu",
+                 t->wksp_cnt, t->obj_cnt, t->tile_cnt, t->link_cnt ));
   for( ulong w=0UL; w<t->wksp_cnt; w++ ) {
     ulong obj_cnt = 0UL;
     for( ulong o=0UL; o<t->obj_cnt; o++ )
       if( t->objs[ o ].wksp_id==w ) obj_cnt++;
-    fprintf(stderr, "  wksp[%lu] '%s' => %lu objects", w, t->workspaces[ w ].name, obj_cnt);
-    if( obj_cnt==0UL )
-      fprintf(stderr, " *** EMPTY! ***");
-    fprintf(stderr, "\n");
+    if( FD_UNLIKELY( obj_cnt==0UL ) )
+      FD_LOG_WARNING(( "topo: wksp[%lu] '%s' has no objects", w, t->workspaces[ w ].name ));
+    FD_LOG_NOTICE(( "topo: wksp[%lu] '%s' => %lu objects", w, t->workspaces[ w ].name, obj_cnt ));
     for( ulong o=0UL; o<t->obj_cnt; o++ ) {
       if( t->objs[ o ].wksp_id==w )
-        fprintf(stderr, "    obj[%lu] '%s' (wksp_id=%lu)\n", o, t->objs[ o ].name, t->objs[ o ].wksp_id);
+        FD_LOG_NOTICE(( "topo:   obj[%lu] '%s' (wksp_id=%lu)", o, t->objs[ o ].name, t->objs[ o ].wksp_id ));
     }
   }
 }

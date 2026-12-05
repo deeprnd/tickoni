@@ -132,10 +132,60 @@ Tickoni's Linux topology is process-per-tile:
 ```text
 supervisor
   -> bootLite(): version + logging + shared memory; supervisor is not a tile
+  -> fd_tempo_tick_per_ns(): measure the tick rate once, for the whole run
   -> std.process.spawn(): one child process per topology tile
+       -> fd_tempo_set_tick_per_ns(): adopt the supervisor's tick rate
        -> full fd_boot(): initialize child tile-local Firedancer state
        -> fd_topo_run_tile(): run lifecycle in that already-spawned child
 ```
+
+**One tick rate per run.** The supervisor measures the tick rate
+(`fd_tempo_tick_per_ns`, about half a second on an idle host) once, before it
+spawns any tile, and writes it into every tile's launch spec
+(`LaunchSpec.tick_per_ns`). Each tile adopts it with
+`fd_tempo_set_tick_per_ns` before anything reads the rate, so no tile measures
+it. This is the native Firedancer mechanism (`fd_main_init` in
+`src/app/shared/boot/fd_boot.c` applies the parent's `config_t` value), carried
+over Tickoni's launch spec instead of the validator `config_t`; Firedancer
+itself only runs it on Linux x86_64, so its validity on the other targets is
+argued below. It gives two guarantees:
+
+- every tile of a run uses the identical rate, which `fd_metrics.h` requires
+  of a sampling tile and the tile reporting its histogram;
+- a tile reaches its loop without paying the measurement. Measured in every
+  tile, ten concurrent half-second sleep loops on a 4-vCPU host took 1.4 to
+  3.1 s per tile.
+
+The launch spec fails closed on the value: a rate that is not finite and
+positive, or a spread that is not finite and non-negative, is rejected when the
+spec is read and the tile exits before it boots. There is no local-measurement
+fallback, because the supervisor always writes the rate.
+
+**Why one shared rate is valid on every platform.** Native Firedancer shares
+the rate only on Linux x86_64; Tickoni runs on six targets, so the reason must
+hold on each. Only the rate (ticks per ns) crosses processes, never a raw tick
+reading, so the one requirement is that the tick counter advances at one
+constant rate wherever a tile reads it. Retail tiles are not pinned and move
+between cores, so a tile that measured its own rate relied on exactly the same
+property; sharing adds no new assumption.
+
+| Target | Tick counter (`FD_TICKCOUNT_STYLE`) | Why the rate is uniform |
+|---|---|---|
+| Linux x86_64 | `rdtsc` (1) | invariant TSC: one constant rate on every core (a CPU property, independent of the OS) |
+| macOS x86_64 | `rdtsc` (1) | same |
+| Windows x86_64 | `rdtsc` (1) | same |
+| Linux, macOS, Windows ARM64 | wallclock ns (0); `FD_HAS_ARM` is deliberately unset (`config/machine/native.mk`) | 1 tick per ns by definition, in every process |
+
+**The shims must count with the library's counter.** The rate is measured
+inside the Firedancer library (`fd_tempo.c`, built with
+`config/machine/*.mk` flags), but the tile loop counts with `fd_tickcount_wide`
+from `fd_stem.c`, which is compiled into the Tickoni shims with
+`build-lib/lib/shims.zig` flags. Both must select the same
+`FD_TICKCOUNT_STYLE` for a target, or the loop applies a TSC rate to
+nanosecond ticks (or the reverse) and its housekeeping runs at the wrong
+interval. So every x86_64 shim target sets `FD_HAS_X86` like its library
+profile, and the `c_abi/tempo.zig` unit test "the shim tick counter runs at the
+library's measured rate" checks the pairing on every CI target.
 
 Full `fd_boot()` in a child does not mean that Tickoni launches tiles as
 threads. The child command line does not provide `--tile-cpus`; Firedancer
@@ -229,7 +279,8 @@ The stem loop (`fd_stem.c` `stem_run1`) interleaves the following every iteratio
 6. **Output publication** — publish to downstream via `fd_stem_publish`.
 7. **Idle sleep (Tickoni deviation)** — after `STEM_IDLE_SPIN_MAX`
    consecutive idle iterations, an idle iteration ends with a bounded
-   `fd_log_sleep( STEM_IDLE_SLEEP_NS )` instead of spinning on. See
+   `fd_log_sleep` instead of spinning on, starting at `STEM_IDLE_SLEEP_NS`
+   and doubling per idle sleep up to `STEM_IDLE_SLEEP_MAX_NS`. See
    "Deviation: Bounded Sleep Instead of Pure Spin" below.
 
 Every iteration boundary is an interleaving point for shutdown, health, and
@@ -238,7 +289,7 @@ between iterations.
 
 ### Tickoni Application
 
-Tickoni Phase 0 tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`, `tkaudt`,
+Tickoni payment-topology tiles (`tkings`, `tknorm`, `tkdedu`, `tkpoly`, `tkaudt`,
 `metric`, `tkdiag`) run in distinct child processes. Each child enters
 `fd_topo_run_tile`; ordinary pipeline tiles use Tickoni-owned callbacks, while
 `tkaudt` and `metric` enter their own tile-specific stem specializations. All
@@ -309,7 +360,7 @@ conscious architectural relaxation, not an oversight: it is documented in
 **The same deviation in `fd_stem`.** Every stem tile (all `tk_*_stem.c`
 tiles and `metric`) runs `src/disco/stem/fd_stem.c`, and upstream `fd_stem`
 never sleeps: an idle stem loop spins on `FD_SPIN_PAUSE` and burns a full
-core. A payment pipeline is nine stem-loop processes, so on a 4-core retail
+core. The event spine (`eventSpineProcess()`) is nine stem-loop processes, so on a 4-core retail
 host the idle tiles alone oversubscribe the CPU, a runnable tile can wait
 more than 100 ms for a time slice, and the supervisor correctly classifies
 it stale (the integration lane saw this on a 4-vCPU Windows ARM host). Tickoni's
@@ -322,12 +373,28 @@ itself, so every stem tile gets it without per-tile code:
   callback resets the idle count. Backpressure and `poll_in = 0` are not
   idle: there is work waiting, so they never sleep.
 - After `STEM_IDLE_SPIN_MAX` (4096) consecutive idle iterations, each
-  further idle iteration ends with `fd_log_sleep( STEM_IDLE_SLEEP_NS )`
-  (100 μs, the same value as `wait.idle_sleep_ns`). The tile keeps sleeping on
-  every idle iteration until work arrives, so a genuinely idle tile costs a
-  few percent of a core, not a whole one. A burst of work is still picked up
-  by spinning, with no sleep latency, until the loop has been idle for the
-  spin budget again.
+  further idle iteration ends with an `fd_log_sleep`. The first sleep is
+  `STEM_IDLE_SLEEP_NS` (100 μs, the same value as `wait.idle_sleep_ns`), and
+  each further consecutive idle sleep doubles it, up to
+  `STEM_IDLE_SLEEP_MAX_NS` (800 μs, reached after 700 μs of sleeping). Any
+  progress resets both the spin count and the sleep. A burst of work is still
+  picked up by spinning, with no sleep latency, until the loop has been idle
+  for the spin budget again; a frag that arrives at a tile idle for longer
+  waits at most one 800 μs sleep at that hop.
+- **Why the sleep backs off.** An idle tile's CPU is its wake rate times the
+  cost of one wake, and the cost of a wake depends on the host, not on
+  Tickoni. A fixed 100 μs sleep wakes about 7,700 times a second (about 130 μs
+  measured per sleep on Apple silicon macOS), and the measured idle cost per
+  tile was then about 1 % of a core on the Apple silicon macOS runners, 3 to
+  5 % on the Linux runners and 16 % on the Intel macOS runners (25 % for
+  `metric`, which also polls its HTTP server once per wake): at that wake
+  rate, a timer wake of the Intel macOS virtual machine costs an estimated
+  20 μs, against about 2 μs measured on Apple silicon. Ten idle tiles on a 4-vCPU
+  Intel macOS runner then burnt 1.6 cores doing nothing. Backing off to
+  800 μs cuts the wake rate of a tile that stays idle by about eight times on
+  every host, so the idle cost no longer depends on how expensive the host's
+  timer wakes are. The cap stays below 1 ms so that every platform's
+  `fd_log_sleep` serves it at sub-millisecond resolution (see below).
 - The shutdown check and the housekeeping/credit events still run at the top
   of every iteration, so HALT is observed within one sleep and the heartbeat
   keeps advancing (see the staleness budget below).
@@ -391,8 +458,10 @@ facts rather than as part of the list above: `tkmodl` (`shim/tk_model_stem.c`),
 **fixture/replay only** — it has no provider I/O and rejects a live-provider
 configuration, so the non-blocking-provider rule for `tkmodl` below is not yet
 exercised; `tkagnt` (`shim/tk_agent_stem.c`), the active agent worker that
-admits requests, routes them through Zig-owned hooks, dispatches to the `tkmodl`
-instance that serves the requested tier, correlates results and delivers one
+admits requests, routes them through Zig-owned hooks, dispatches each chat
+request to the `tkmodl` instance that serves tkagnt's current tier (the agent
+picks the tier, not the request: the run configuration sets it and an allowed
+agent tier update event changes it), correlates results and delivers one
 terminal result per accepted request after its audit record is committed; and
 `tkdisp` (`shim/tk_disp_stem.c`), the bounded sink for those terminal results,
 which in the full workflow is also the scheduler that sends one agent request
@@ -434,15 +503,12 @@ choice when all of the following hold:
 - the tile needs Firedancer's flow control, credit accounting, overrun
   detection, and link metrics rather than a hand-written loop.
 
-Keep a tile on the generic Tickoni callback path
-(`runtime/tile_process.zig` + a `tile_registry.zig` `process_fn`) when it is
-a source with no `in` links and an external driver (`tkings` today), when it
-must do blocking or syscall-heavy work behind the proxy pattern described
-under [Enforcement](#enforcement), or when it is an observer tile with no
-fragment flow. `tkdiag` was the one such observer on this list; the owner
-directed it onto `fd_stem` as a minimal observer (0-in, 0-out, `BEFORE_CREDIT`
-only, no fragment I/O) so that every Tickoni-authored tile shares one launch
-path and lifecycle. See
+All registered tiles now use stem descriptors. `tkings` is a stem source;
+`tkdiag` is a stem observer. Blocking or syscall-heavy work remains behind the
+proxy pattern described under [Enforcement](#enforcement). The owner directed
+`tkdiag` onto `fd_stem` as a minimal observer (0-in, 0-out, `BEFORE_CREDIT`
+only, no fragment I/O), so every Tickoni-authored tile shares one launch path
+and lifecycle. See
 [`plans/v2.NN-sXX-tkdiag-fd-stem-migration.md`](../execution/plans/v2.NN-sXX-tkdiag-fd-stem-migration.md).
 The owner has since had the whole of that migration's future work done, in
 [`plans/v2.10-s14-tkdiag-fan-in.md`](../execution/plans/v2.10-s14-tkdiag-fan-in.md),
@@ -453,11 +519,9 @@ OS-level metrics into that tile's metrics region; it reads tkrepl's replay
 result; and it publishes nothing and opens no socket. Its metrics are served by
 the metric tile, as Firedancer serves its diag tile's.
 
-Mixing the two paths in one tile is not allowed. A tile is either an fd_stem
-tile — `process_fn = null` in the registry, booted through
-`tile_main.zig`'s `stemRun`, lifecycle owned by its `fd_topo_run_tile_t` —
-or a generic tile. There is no tile that has both a stem specialization and a
-process-mode callback.
+The supervisor boots registered tiles through `tile_main.zig`'s `stemRun`;
+their `fd_topo_run_tile_t` descriptors own the lifecycle. The registry no
+longer has a process callback or launch-mode field.
 
 ### Mandatory Shape
 
@@ -676,12 +740,9 @@ backpressure) come from `fd_stem` itself and need no tile code.
 
 ### Health And Lifecycle
 
-The generic tile path (`tile_process.zig`) joins its CNC in
-`privileged_init`, transitions `BOOT -> RUN`, heartbeats during the
-halt-wait loop, and signals `BOOT` again on clean exit. A stem tile reaches
-the same supervisor-visible state through one helper in
-`shim/stem_helpers.h`, so `supervisor.zig`'s `refreshProcessHealth` covers it
-with the existing staleness model:
+Stem tiles reach the supervisor-visible CNC state through one helper in
+`shim/stem_helpers.h`, so `supervisor.zig`'s `refreshProcessHealth` covers
+them with the existing staleness model:
 
 - `stk_cnc_liveness( cnc )` — called from the tile's
   `STEM_CALLBACK_DURING_HOUSEKEEPING`, which `fd_stem` runs once per
@@ -690,16 +751,17 @@ with the existing staleness model:
   loop iteration), moves the CNC `BOOT -> RUN` with a compare-and-swap, so a
   `HALT` that arrived while the tile was booting is never overwritten. A tile
   whose loop is wedged, not scheduled or stopped stops advancing the heartbeat
-  and is classified stale like a generic-path tile.
+  and is classified stale.
 
 **Why `RUN` is signalled from the loop, not the run entry.** The stem's own
-setup runs between the run entry and the loop, and its first call to
-`fd_tempo_tick_per_ns` calibrates the tick rate for about half a second in
-every tile process. `RUN` signalled from the run entry would make the tile
-eligible for staleness during that setup and it would be classified stale
-against the 100 ms default before it had looped once; this is what the first
-implementation did, and the integration lane showed every stem tile with a
-heartbeat about 500 ms old. The supervisor already classifies staleness only
+setup runs between the run entry and the loop. When every tile still measured
+the tick rate itself, that setup included about half a second of calibration
+in `fd_tempo_tick_per_ns`; `RUN` signalled from the run entry made the tile
+eligible for staleness during it, and it was classified stale against the
+100 ms default before it had looped once (the integration lane showed every
+stem tile with a heartbeat about 500 ms old). The tile now adopts the
+supervisor's rate (see "One tick rate per run"), but the setup is still
+unbounded on a time-sliced host, so `RUN` stays signalled from the loop. The supervisor already classifies staleness only
 for a tile that has reached `RUN`, so the boot interval is correctly outside
 the model.
 
@@ -710,15 +772,12 @@ each topology, selected from `tile_registry.zig`, rather than a hand-kept list.
 
 **The metric tile.** `metric` runs an `fd_stem` loop too, from
 `fd_metric_tile.c`, which is shared with the native Firedancer binaries and so
-cannot call Tickoni symbols. It is launched under `__tile-run` (launch mode
-`tile` in the registry) but is dispatched to its own run tile, so it never took
-the generic path's `RUN` and heartbeat either, and its CNC stayed at `BOOT`
-for the whole run. Liveness reaches it through a hook:
+cannot call Tickoni symbols. It is launched under `__stem-run` and dispatched
+to its own run descriptor. Liveness reaches it through a hook:
 `fd_metric_ctx_t.liveness`, NULL in native Firedancer, which its
 `STEM_CALLBACK_DURING_HOUSEKEEPING` calls with `ctx->cnc` when set.
 `shim/tk_metric_tile.c` sets it to `stk_cnc_liveness` in `tk_metric_run`. The
-integration lane includes metric explicitly, since the registry's launch mode
-does not identify it as a stem-loop tile.
+integration lane includes metric alongside the other registered tiles.
 
 **Which CNC belongs to which tile.** `ProcessState`'s per-tile CNC joins,
 launch-spec addresses and suppression mask, and `built_topo.tile_infos`, are
@@ -753,8 +812,9 @@ Every Tickoni stem tile sets
 `STEM_LAZY` to 10 ms, so the worst gap is about 40 ms. The idle sleep (see
 "The same deviation in `fd_stem`") runs at most one async event per sleep, so
 for an idle tile the cycle is also bounded by `event_cnt` sleeps. With the
-measured sleep of about 1 ms on Windows (about 0.15 ms on Linux) and
-`event_cnt` of 20 or fewer, two cycles stay below about 40 ms as well. A
+idle sleep capped at 800 μs (about 1 ms with the host's timer slack, as the
+Windows high-resolution timer already measured) and `event_cnt` of 20 or
+fewer, two cycles stay below about 40 ms as well. A
 millisecond-granularity `Sleep(1)` of 9 to 15.6 ms would not stay below that:
 two cycles of a 7-event tkdiag would be 126 ms or more, which is why
 `fd_log_sleep` must not round sub-millisecond sleeps up to a timer tick. The supervisor's default
@@ -802,8 +862,8 @@ a separate dispatch or list; none is derived from another.
    or its identity tests never run.
 9. `build-lib/lanes/integration.zig` — register the tile's integration test
    file in the infra lane.
-10. `src/app/tickoni/tile_registry.zig` — `process_fn = null`, the counter
-    schema, and `in_cnt`/`out_cnt`.
+10. `src/app/tickoni/tile_registry.zig` — the counter schema and
+    `in_cnt`/`out_cnt`.
 11. `src/tickoni/runtime/topo_build.zig` — the `setEventCount` call, if the
     tile takes a runtime layout or gating parameter.
 
@@ -864,7 +924,7 @@ if the callback split is ever undone:
 - **hash-chain shape** for a tile that chains: `prev_hash[0] == 0`,
   `prev_hash[k] == record_hash[k-1]`, `seq[i] == i`, every `record_hash`
   non-zero.
-- **CNC liveness** (`test_stem_heartbeat.zig` for the payment pipeline and
+- **CNC liveness** (`test_stem_heartbeat.zig` for the event spine and
   `test_tile_tkagnt.zig` for the 14-tile investment workflow, which contains
   every stem tile kind; both use `stem_liveness.zig`): every stem tile of
   the topology, chosen from `tile_registry.zig` by launch mode, reaches CNC
@@ -940,9 +1000,8 @@ needs a deliberate pass.
   with only `tkdedu`'s affecting layout. This is the shared-value-with-one-
   source-of-truth rule in `AGENTS.md` pointing at a single parameter-passing
   mechanism.
-- **The `allow_shutdown` guard is pre-satisfied, so it never fires.** Both
-  boot paths set the flag before the harness call — `tile_main.zig`'s
-  `stemRun` for stem tiles, `tile_process.zig` for generic ones — and nothing
+- **The `allow_shutdown` guard is pre-satisfied, so it never fires.**
+  `tile_main.zig`'s `stemRun` sets the flag before the harness call, and nothing
   clears it, so `fd_topo_run_tile`'s "run loop returned" `FD_LOG_ERR` cannot
   distinguish an intentional exit from an unexpected return out of the stem
   loop. Each stem tile's trailing `tile->allow_shutdown = 1` is therefore
@@ -1088,8 +1147,9 @@ object with a state machine: `SWITCH_PENDING` → tile reads new bytes →
 `COMPLETED` or `FAILED`. While Solana uses these for validator identity/authority
 key rotation, the mechanism is generic and can be repurposed for Tickoni:
 GCP/GCS OAuth tokens, AWS credential rotation, LLM provider API keys, or
-adapter secrets stored in `bytes[64]`. For Phase 0 tiles that need no runtime
-auth rotation, pass `0` and no keyswitch object is allocated.
+adapter secrets stored in `bytes[64]`. The current topology passes `0` for
+validator keyswitch flags; credential rotation for model and adapter tiles
+requires its own approved design.
 
 ### Interface Symmetry Between Harnesses
 
@@ -1165,8 +1225,8 @@ rules, adapter authority, or audit/replay semantics.
 #### Harness Architecture (from audit 8.md)
 
 The Firedancer harness `src/disco/topo/fd_topo_run.c` exposes a single entry
-(`fd_topo_run_tile`) that implements a 3-layer tile lifecycle. Tickoni mirrors
-this with `tile_process.zig` through the c_abi bridge:
+(`fd_topo_run_tile`) that implements a 3-layer tile lifecycle. Tickoni calls
+it through the c_abi bridge:
 
 ```text
 ┌─────────────────────────────────────────────────┐
@@ -1176,7 +1236,7 @@ this with `tile_process.zig` through the c_abi bridge:
 └─────────────────────────────────────────────────┘
                           │ self-exec launch spec
 ┌─────────────────────────────────────────────────┐
-│  Tickoni tile_process.zig / tile_main.zig       │
+│  Tickoni tile_main.zig                          │
 │  - rebuild matching topology                    │
 │  - full fd_boot: caller becomes tile 0          │
 │  - call fd_topo_run_tile through c_abi          │
@@ -1245,9 +1305,9 @@ Firedancer infrastructure decomposes into 11 reuse categories. The first 4
 require only `tk_*` shims (already covered or trivial). The remaining 7
 require deliberate Tickoni implementation or are explicitly not reused:
 
-1. **`fd_topo_run_tile` harness** — directly reused. `tile_process.zig` and
-   the dedicated stem-tile path rebuild the topology, select one tile, and call
-   the harness inside the supervisor-spawned child process.
+1. **`fd_topo_run_tile` harness** — directly reused. `tile_main.zig` rebuilds
+   the topology, selects one tile, and calls the harness inside the
+   supervisor-spawned child process.
 
 2. **Topology arrays** — `fd_topo_tile_t[32]`, `fd_topo_link_t[256]`,
    `fd_topo_wksp_t[4]` — the array-based topology is a direct match for Tickoni's
@@ -1263,22 +1323,18 @@ require deliberate Tickoni implementation or are explicitly not reused:
    Firedancer types. It can be used as-is and is not part of the Firedancer API
    surface.
 
-5. **Tile registry** — `fd_topo_run_tile_t` serves as a per-tile registry. Tickoni
-   implements this in `src/app/tickoni/tile_registry.zig` (not `topology.zig`).
-   The registry is keyed by tile ID and owns: child launch mode, process-mode run callback
-   (`ProcessFn`), counter schema
-   (`CounterSchemaEntry`), expected link cardinality (`in_cnt`/`out_cnt`),
-   and diagnostics naming. Beyond lookup and cardinality, the registry also
-   owns **process-mode dispatch wiring** (link-joining shape per tile — each
-   process-mode entry function joins the correct consumer/producer links and
-   calls into the pipeline stage) and **configured-topology validation**
+5. **Tile registry** — `fd_topo_run_tile_t` serves as a per-tile run
+   descriptor. Tickoni's `src/app/tickoni/tile_registry.zig` is keyed by tile
+   ID and owns the counter schema (`CounterSchemaEntry`), expected link
+   cardinality (`in_cnt`/`out_cnt`), and diagnostics naming. It also owns
+   **configured-topology validation**
    (`validate()` checks that every configured tile is registered, identities
    are unique, and per-tile channel counts match the registry). Registered
-   tiles may be absent from a topology. No supervisor, process dispatcher, metrics reader, or test
+   tiles may be absent from a topology. No supervisor, metrics reader, or test
    harness should recreate these mappings.
 
-6. **Heartbeat semantics** — `cnc_update` / `FD_CNC_HEARTBEAT` — the pattern is
-   proven; Tickoni's `tile_process.zig` already implements heartbeat during work.
+6. **Heartbeat semantics** — `cnc_update` / `FD_CNC_HEARTBEAT` — the stem
+   housekeeping callback advances each tile's CNC heartbeat during work.
 
 7. **Shutdown semantics** — `cnc` shutdown flag checked inside tile work loop,
    not only outside — preserved in Tickoni.
@@ -1359,12 +1415,10 @@ been resolved:
    investigation, and engine drift guard. Resolved by splitting: S8 handles the
    core tasks, T11 handles tempo/fctl shims.
 
-2. **tile_process.zig stays as product code:** The original resolution kept
-   `tile_process.zig` as the product-level self-exec boot/heartbeat/halt entry.
-   The current implementation preserves that ownership while delegating the
-   lifecycle sequence to `fd_topo_run_tile` through the adapter. Generic tiles
-   supply Tickoni callbacks; dedicated stem tiles enter their own specialization.
-   `tile_process.zig` is therefore not a second parallel harness.
+2. **One stem child path:** The original resolution kept `tile_process.zig`
+   as a product-level self-exec entry. After all tiles migrated to stem,
+   `tile_main.zig` became the sole child entry and the unused generic path was
+   removed.
 
 3. **tempo/fctl shims explicitly scoped:** Audit 8's plan requires them for
    proper stuck-tile defense. Resolved as V2.14.S8.T11.

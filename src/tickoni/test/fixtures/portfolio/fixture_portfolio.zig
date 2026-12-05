@@ -84,9 +84,8 @@ pub const fixtures = struct {
     /// for USD 1,000 committed).  Five technology/AI positions totalling USD 50,000.
     /// USD 20,000/day (USD 5,000 used) and USD 80,000/month (USD 15,000 used) limits.
     pub const technology_heavy: BrokerageAccount = blk: {
-        var a = std.mem.zeroes(BrokerageAccount);
+        var a = std.mem.zeroInit(BrokerageAccount, .{ .currency = .usd });
         a.account_id = 2003;
-        a.currency = .usd;
         a.cash_cents = 1_000_000;
         a.buying_power_cents = 900_000;
         a.holdings[0] = mkHolding("NVDA", 1_500_000);
@@ -109,9 +108,8 @@ pub const fixtures = struct {
     /// market, dividends, cyber security, semiconductors, and cash-like sectors.
     /// USD 15,000/day and USD 60,000/month limits with no prior notional used.
     pub const diversified: BrokerageAccount = blk: {
-        var a = std.mem.zeroes(BrokerageAccount);
+        var a = std.mem.zeroInit(BrokerageAccount, .{ .currency = .usd });
         a.account_id = 2004;
-        a.currency = .usd;
         a.cash_cents = 800_000;
         a.buying_power_cents = 800_000;
         a.holdings[0] = mkHolding("SPY", 500_000);
@@ -130,9 +128,8 @@ pub const fixtures = struct {
     /// open-order slot at capacity (4 of 4 used).  Forces both day-limit and
     /// open-order-limit deny paths.
     pub const restricted_account: BrokerageAccount = blk: {
-        var a = std.mem.zeroes(BrokerageAccount);
+        var a = std.mem.zeroInit(BrokerageAccount, .{ .currency = .usd });
         a.account_id = 2005;
-        a.currency = .usd;
         a.cash_cents = 500_000;
         a.buying_power_cents = 500_000;
         a.open_orders[0] = mkOpenOrder("SPY", .buy, 50_000);

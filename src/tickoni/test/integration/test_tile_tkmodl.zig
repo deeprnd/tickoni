@@ -123,7 +123,8 @@ const Fixtures = struct {
     }
 };
 
-/// Every slot names the instance's tier, so the requester routes it to tkmodl.
+/// Every slot names the instance's tier. tkagnt ignores it and serves the
+/// request at its own tier, which `pipelineConfig` sets to the same one.
 fn sourceOf(pattern: []const mrs.RequestKind) mrs.ModelRequestSource {
     var source = mrs.ModelRequestSource{ .shape = shape, .pattern_len = @intCast(pattern.len) };
     for (pattern, 0..) |kind, i| {
@@ -139,17 +140,21 @@ fn pipelineConfig(
     event_count: u64,
     configs: []const model_instances.InstanceConfig,
     prompts: []const []const u8,
-) supervisor_mod.ProcessPipelineConfig {
+) supervisor_mod.ProcessConfig {
     return .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(ws_buf),
         .metric_port = util.nextMetricPort(),
         .model_configs = configs,
-        // tkdisp's payment template; every event here is an agent request.
+        // tkdisp's dispatch template; every event here is an agent request.
         .dispatch_template = sourceOf(&.{.valid_replay}),
         .agent_prompts = prompts,
+        // tkagnt serves every chat request at its own tier, not the one the
+        // request names: the one instance's.
+        .agent_tier = instance_tier,
     };
 }
 
@@ -163,7 +168,7 @@ const Run = struct {
     fn deinit(self: *Run) void {
         // The harness writes into the shared workspace: stop it first.
         self.harness.finish();
-        self.sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        self.sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         self.sup.deinit();
         self.fx.deinit();
         self.tmp.cleanup();
@@ -183,7 +188,7 @@ fn startRun(run: *Run, fx: Fixtures, event_count: u64, source: mrs.ModelRequestS
     run.sup = try Supervisor.initForTest(std.testing.allocator, topologies.agentProcess(1));
     errdefer run.sup.deinit();
     var ws_buf: [16]u8 = undefined;
-    try run.sup.startPaymentPipelineProcess(
+    try run.sup.startProcess(
         std.testing.io,
         pipelineConfig(run_dir, &ws_buf, event_count, (&run.fx.config)[0..1], run.fx.prompts),
     );
@@ -277,7 +282,12 @@ fn expectRun(run: *Run, source: mrs.ModelRequestSource, event_count: u64) !Tally
         const rec = try nextTkmodlRecord(audit, cursor);
         cursor = rec + 1;
         try std.testing.expectEqual(seq, c_abi.tkaudit.recordSourceOffset(audit, rec));
-        try std.testing.expect(c_abi.tkaudit.recordCapabilityEnvelope(audit, rec) != 0);
+        // The content hash of the request's scope (capability envelope), under
+        // its case and run, allowed or denied alike: not a name in the request.
+        try std.testing.expectEqual(
+            try @import("ingest_harness").agentEnvelopeId(source, offset, c_abi.tkaudit.recordCaseId(audit, rec)),
+            c_abi.tkaudit.recordCapabilityEnvelope(audit, rec),
+        );
 
         // The terminal result the requester received, in admission order.
         const r = c_abi.tkdisp.result(disp, @intCast(offset));
@@ -432,7 +442,7 @@ test "tkmodl_tile: an administrative HALT with zero event count stops every tile
     try std.testing.expectEqual(@as(u64, 0), c_abi.tkmodl.ctxProcessed(model));
 
     run.harness.finish();
-    run.sup.stopProcess(std.testing.io) catch |err| @panic(@errorName(err));
+    run.sup.stopProcess() catch |err| @panic(@errorName(err));
     // stopProcess detaches the workspace, so scratch is not read past this
     // point; the committed count was asserted above, before the HALT.
     for (run.sup.monitor()) |h| try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -452,7 +462,7 @@ test "tkmodl_tile: an instance with no configuration refuses the run before any 
     var ws_buf: [16]u8 = undefined;
     try std.testing.expectError(
         error.ModelConfigMissing,
-        sup.startPaymentPipelineProcess(
+        sup.startProcess(
             std.testing.io,
             pipelineConfig(run_dir, &ws_buf, 4, &.{}, &.{}),
         ),

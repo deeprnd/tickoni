@@ -44,7 +44,9 @@ fd_siphash1N_core( ulong         v[ static 4 ],
                    ulong         n ) {
   ulong m;
   for( ulong i=0UL; i<n; i++ ) {
-    m = ((ulong const *)buf)[ i ];
+    /* buf has no alignment guarantee (fd_siphash13_append takes any
+       pointer), so load through fd_ulong_load_8, not a ulong cast. */
+    m = fd_ulong_load_8( buf + 8UL*i );
     v[ 3 ] ^= m;
     FD_SIPHASH_ROUND( v );
     v[ 0 ] ^= m;
@@ -162,10 +164,10 @@ fd_siphash13_hash( void const * data,
   /* Hash blocks */
 
   ulong m;
-  ulong const * in    = (ulong const *)data;
-  ulong const * end   = in + data_sz/8UL;
-  for( ; in!=end; in++ ) {
-    m = *in;
+  uchar const * in    = (uchar const *)data;
+  uchar const * end   = in + (data_sz & ~7UL);
+  for( ; in!=end; in+=8 ) {
+    m = fd_ulong_load_8( in ); /* data may be unaligned */
     v[ 3 ] ^= m;
     FD_SIPHASH_ROUND( v );
     v[ 0 ] ^= m;

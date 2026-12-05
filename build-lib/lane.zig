@@ -6,7 +6,7 @@
 /// artifacts; registerSystemTest wires system-test lanes.
 const std = @import("std");
 const shims = @import("lib/shims.zig");
-const codec = @import("lib/codec.zig");
+const link_libs = @import("lib/link_libs.zig");
 const firedancer = @import("lib/firedancer.zig");
 const topo_run = @import("lib/topo_run.zig");
 
@@ -66,7 +66,7 @@ pub const TestBuilder = struct {
         });
         const t = self.b.addTest(.{ .name = spec.name, .root_module = t_mod });
 
-        if (spec.linkage.needs_codec) codec.linkTickoniCodec(self.b, t, self.fd_lib_dir);
+        if (spec.linkage.needs_codec) link_libs.linkTickoniCodec(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_firedancer) firedancer.linkTickoniFiredancer(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_topo_run) topo_run.linkTickoniTopoRun(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_libc) t.root_module.link_libc = true;
@@ -92,7 +92,7 @@ pub const TestBuilder = struct {
         });
         const t = self.b.addTest(.{ .name = spec.name, .root_module = t_mod });
 
-        if (spec.linkage.needs_codec) codec.linkTickoniCodec(self.b, t, self.fd_lib_dir);
+        if (spec.linkage.needs_codec) link_libs.linkTickoniCodec(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_firedancer) firedancer.linkTickoniFiredancer(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_topo_run) topo_run.linkTickoniTopoRun(self.b, t, self.fd_lib_dir);
         if (spec.linkage.needs_libc) t.root_module.link_libc = true;
@@ -114,7 +114,7 @@ pub const TestBuilder = struct {
         });
         const t = self.b.addTest(.{ .name = spec.name, .root_module = t_mod });
 
-        if (spec.linkage.needs_codec) codec.linkTickoniCodec(self.b, t, self.fd_lib_dir);
+        if (spec.linkage.needs_codec) link_libs.linkTickoniCodec(self.b, t, self.fd_lib_dir);
 
         const run_sys = shims.addPlainTestRun(self.b, t);
         system_step.dependOn(&run_sys.step);

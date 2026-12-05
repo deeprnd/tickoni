@@ -8,7 +8,6 @@ pub const TileDescriptor = tile.TileDescriptor;
 pub const TileIdentity = tile.TileIdentity;
 pub const CpuPlacement = cpu_placement.CpuPlacement;
 pub const WorkspaceName = link.WorkspaceName;
-pub const LinkBacking = link.LinkBacking;
 pub const LinkReliability = link.LinkReliability;
 pub const Channel = link.Channel;
 
@@ -27,16 +26,11 @@ pub const Topology = struct {
         }
         try self.validateIdentities();
         for (self.channels) |ch| {
-            if (!ch.hasProducerTile()) {
-                if (ch.backing != .tango_shm) return error.ChannelExternalSrcNotShm;
-            } else if (ch.src_idx >= self.tiles.len) return error.ChannelSrcOutOfRange;
+            if (ch.hasProducerTile() and ch.src_idx >= self.tiles.len) return error.ChannelSrcOutOfRange;
             if (ch.dst_idx >= self.tiles.len) return error.ChannelDstOutOfRange;
             if (ch.src_idx == ch.dst_idx) return error.ChannelSelfLoop;
             if (ch.depth == 0 or !std.math.isPowerOfTwo(ch.depth)) return error.ChannelDepthNotPowerOfTwo;
-            if (ch.backing == .tango_shm) {
-                var name = ch.workspace_name;
-                if (name.isEmpty()) return error.ChannelWorkspaceNameMissing;
-            }
+            if (ch.workspace_name.isEmpty()) return error.ChannelWorkspaceNameMissing;
         }
         try cpu_placement.validateStatic(self.tiles);
     }
@@ -155,40 +149,19 @@ test "validate rejects out-of-range channel src" {
     try std.testing.expectError(error.ChannelSrcOutOfRange, topo.validate());
 }
 
-test "validate accepts an externally produced tango_shm channel" {
-    const wksp = try WorkspaceName.parse("tkpay0");
+test "validate accepts an externally produced channel" {
+    const wksp = try WorkspaceName.parse("wkinvest");
     const topo = Topology{
         .tiles = &.{
             .{ .id = 0, .name = test_name_foo },
         },
-        .channels = &.{.{ .src_idx = link.external_src, .dst_idx = 0, .depth = 64, .mtu = 128, .backing = .tango_shm, .workspace_name = wksp }},
+        .channels = &.{.{ .src_idx = link.external_src, .dst_idx = 0, .depth = 64, .mtu = 128, .workspace_name = wksp }},
     };
     try topo.validate();
     try std.testing.expect(!topo.channels[0].hasProducerTile());
 }
 
-test "validate rejects an externally produced channel that is not shared memory" {
-    const topo = Topology{
-        .tiles = &.{
-            .{ .id = 0, .name = test_name_foo },
-        },
-        .channels = &.{.{ .src_idx = link.external_src, .dst_idx = 0, .depth = 64, .mtu = 128 }},
-    };
-    try std.testing.expectError(error.ChannelExternalSrcNotShm, topo.validate());
-}
-
-test "validate rejects tango_shm channel with missing workspace name" {
-    const topo = Topology{
-        .tiles = &.{
-            .{ .id = 0, .name = test_name_foo },
-            .{ .id = 1, .name = test_name_bar },
-        },
-        .channels = &.{.{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .backing = .tango_shm }},
-    };
-    try std.testing.expectError(error.ChannelWorkspaceNameMissing, topo.validate());
-}
-
-test "validate accepts heap_dev channel with no workspace name" {
+test "validate rejects a channel with a missing workspace name" {
     const topo = Topology{
         .tiles = &.{
             .{ .id = 0, .name = test_name_foo },
@@ -196,7 +169,7 @@ test "validate accepts heap_dev channel with no workspace name" {
         },
         .channels = &.{.{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128 }},
     };
-    try topo.validate();
+    try std.testing.expectError(error.ChannelWorkspaceNameMissing, topo.validate());
 }
 
 test "validate rejects two tiles pinned exclusive on the same cpu" {
