@@ -139,6 +139,15 @@ test "process_topology_integration: every tile adopts the supervisor's tick rate
     // Every tile has looped, so each logged its adopted rate before booting.
     try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
+    // The PID each tile names its log with, as the supervisor recorded it at
+    // spawn. On Windows the child id is a handle released once the tile is
+    // reaped (a source tile can exit before teardown), so it names no PID.
+    var tile_pids: [rt.topology_spec.max_tiles]u32 = undefined;
+    for (sup.process_state.?.children[0..topo.tiles.len], 0..) |record, i| tile_pids[i] = @intCast(record.numeric_pid);
+    // Reap every tile so each log is complete and no child handle is live.
+    feed.finish();
+    try sup.stopProcess();
+
     var supervisor_rate: rt.launch_spec.TickRate = undefined;
     supervisor_rate.mu = c_abi.tempo.tickPerNs(&supervisor_rate.sigma);
     try std.testing.expect(supervisor_rate.isValid());
@@ -149,12 +158,12 @@ test "process_topology_integration: every tile adopts the supervisor's tick rate
     const test_id = (try rt.integration_log.inheritedId(&test_id_buf)) orelse return error.MissingTestId;
     var spec_path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
-    for (topo.tiles, sup.monitor(), 0..) |tile, h, i| {
+    for (topo.tiles, tile_pids[0..topo.tiles.len], 0..) |tile, pid, i| {
         const spec_path = try std.fmt.bufPrint(&spec_path_buf, "{s}/tile_{d}.spec", .{ run_dir, i });
         const spec = try rt.launch_spec.LaunchSpec.readFromFile(std.testing.io, std.Io.Dir.cwd(), spec_path);
         try std.testing.expectEqual(supervisor_rate, spec.tick_per_ns);
 
-        const pid = c_abi.os.processDiagnosticPid(h.pid orelse return error.MissingPid);
+        try std.testing.expect(pid != 0);
         const log_path = try rt.integration_log.path(&log_path_buf, test_id, .{ .tile = .{ .id = tile.name.slice(), .kind_id = tile.kind_id } }, pid);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, log_path, std.testing.allocator, .limited(4 * 1024 * 1024));
         defer std.testing.allocator.free(bytes);
