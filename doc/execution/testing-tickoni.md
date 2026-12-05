@@ -786,11 +786,13 @@ Preferred validation commands in order:
 - `just security-proof-check-all` runs proof-related checks for the lanes that
   currently expose them.
 - `just security-sanitize-check-all` runs sanitizer-oriented checks: Firedancer
-  unit tests built and run with Clang ASan+UBSan, Tickoni `ReleaseSafe` Zig unit
-  tests, and the Tickoni C unit tests built and run with Clang ASan+UBSan
-  (`zig build -Dtest=true -Dfd-asan-lib-dir=build/clang-asan-ubsan/lib
-  test-unit-tk-c-asan`, Linux; the C tests are listed once, in
-  `build-lib/lanes/c_unit_tests.zig`, for this step and `test-unit-tk`).
+  unit tests built and run with Clang ASan+UBSan, and the Tickoni C unit tests
+  built and run with Clang ASan+UBSan (`zig build -Dtest=true
+  -Dfd-asan-lib-dir=build/clang-asan-ubsan/lib test-unit-tk-c-asan`, Linux;
+  the C tests are listed once, in `build-lib/lanes/c_unit_tests.zig`, for this
+  step and `test-unit-tk`). The Tickoni Zig unit lane is not rerun here: Zig's
+  runtime safety checks are already on in the Debug build `test-unit-tk` runs,
+  and CI runs the sanitizer stage only after the test stages pass.
 - `just security-check-all` runs the full repository security bundle:
   engine, CodeQL, gitleaks, seccomp, proof, and sanitizer checks.
 - `just test-unit-tk` runs Tickoni Zig harness unit tests.

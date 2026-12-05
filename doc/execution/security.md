@@ -278,8 +278,8 @@ Best practices:
   explicitly depth-bounded; unbounded recursion on attacker-controlled nesting
   is a stack-exhaustion vector, not just a style issue.
 - Run and keep passing `security-sanitize-check-fd` (Clang ASan+UBSan) and
-  `security-sanitize-check-tk` (`zig build -Dtest=true -Doptimize=ReleaseSafe test-unit-tk`,
-  then the Tickoni C unit tests under Clang ASan+UBSan) for
+  `security-sanitize-check-tk` (the Tickoni C unit tests under Clang
+  ASan+UBSan), together with `test-unit-tk` (Zig safety checks), for
   any change that touches parsing, codecs, the C ABI membrane, or pointer
   arithmetic; treat a sanitizer or safety-check crash as a real bug to fix,
   never noise to route around.
@@ -421,15 +421,16 @@ Sanitizers:
 - `security-sanitize-check-fd` builds the Firedancer C libraries that Tickoni's
   Zig code depends on, then builds and tests the Firedancer-derived code with
   Clang ASan + UBSan (invoked via `contrib/build/orchestrator.py`)
-- `security-sanitize-check-tk` builds the Firedancer C libraries, then runs
-  `zig build -Dtest=true -Doptimize=ReleaseSafe test-unit-tk` to exercise Zig
-  built-in safety checks (bounds, overflow, alignment) on Tickoni-owned Zig code.
-  It then builds the Firedancer libraries with Clang ASan + UBSan and runs
+- `security-sanitize-check-tk` builds the Firedancer libraries with Clang
+  ASan + UBSan and runs
   `zig build -Dtest=true test-unit-tk-c-asan`, which compiles every Tickoni C
   unit test (`build-lib/lanes/c_unit_tests.zig`, the same table `test-unit-tk`
   builds) with system clang and those sanitizers, and runs them with leak
   detection on. Zig ships no ASan runtime, so this needs clang's compiler-rt
   (`libclang-rt-18-dev`, installed by `just setup-build-linux-x86-gcc`).
+  It does not rerun the Zig unit lane: Zig's built-in safety checks (bounds,
+  overflow, alignment) are already on in the Debug build `test-unit-tk` runs
+  in the Unit stage, and CI starts this stage only after the test stages pass.
   Linux only.
 - `security-sanitize-check-qt` builds the Qt terminal with Clang ASan + UBSan
   via CMake

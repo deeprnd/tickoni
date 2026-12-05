@@ -305,7 +305,7 @@ Security checks are split across two sub-workflows for independent timeout and i
 | Job        | Compiler | Command                           | What it checks                          |
 | ---------- | -------- | --------------------------------- | --------------------------------------- |
 | sanitize-fd | Clang 18 | `just security-sanitize-check-fd` | Firedancer unit tests built and run with ASan/UBSan |
-| sanitize-tk | GCC + Zig, Clang 18 | `just security-sanitize-check-tk` | Tickoni Zig unit tests in ReleaseSafe; Tickoni C unit tests built and run with ASan/UBSan |
+| sanitize-tk | Clang 18 + Zig | `just security-sanitize-check-tk` | Tickoni C unit tests built and run with ASan/UBSan |
 | SecComp    | GCC      | `just security-seccomp-check-fd`  | Seccomp policy generation + drift check |
 
 `ci.yml` calls `_ci-security-deep.yml` once per check (`check: sanitize-fd`, `sanitize-tk`, `sanitize-qt`, `seccomp`, `proof`, `engine`), and `project-security` requires every one of them. The workflow rejects any other `check` value, so a renamed or mistyped check fails instead of matching no step and passing. The sanitize jobs install Clang 18 with its sanitizer runtime (`libclang-rt-18-dev`) through `just setup-build-linux-x86-gcc`.

@@ -36,8 +36,8 @@ Commands:
   # Firedancer (clang + ASan/UBSan)
   sanitize-check-fd   Build and run fd unit tests with Clang ASan + UBSan
 
-  # Tickoni (gcc + Zig ReleaseSafe)
-  sanitize-check-tk   tk unit tests in ReleaseSafe; tk C unit tests with Clang ASan + UBSan
+  # Tickoni (clang + ASan/UBSan)
+  sanitize-check-tk   Build and run tk C unit tests with Clang ASan + UBSan
 
   # Qt terminal (cmake + clang + Qt6)
   sanitize-check-qt   Build Qt terminal with Clang ASan + UBSan via CMake
@@ -51,7 +51,7 @@ Commands:
   seccomp-check-fd    Verify seccomp policies for fd tiles
   proof-check-fd      CBMC proof checks on C source
   sanitize-check-fd   Build and run fd unit tests with Clang ASan + UBSan
-  sanitize-check-tk   tk unit tests in ReleaseSafe; tk C unit tests with Clang ASan + UBSan
+  sanitize-check-tk   Build and run tk C unit tests with Clang ASan + UBSan
 
   # Qt checks
   gitleaks-check-qt   Secret scanning on Qt terminal source tree
@@ -148,28 +148,19 @@ cmd_sanitize_check_fd() {
 }
 
 cmd_sanitize_check_tk() {
-  # Build the Firedancer C libs that Tickoni's Zig code depends on.
-  # fd-build-lib.sh compiles the 5 libs (fd_tango, fd_util, fd_ballet,
-  # fd_disco, fd_waltz) plus their third-party deps, then writes the
-  # Windows Zig link-manifest files into the same lib dir.
-  run_step "build fd-tickoni-fd libs" \
-    python3 contrib/build/orchestrator.py --jobs "$make_jobs" build-fd fd-tickoni-fd test gcc "lz4 blst zstd"
-  # Route zig local cache to build/.zig-cache (defined in just/common.just)
-  local _cache_dir
-  _cache_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/build/.zig-cache"
-  run_step "zig sanitize" \
-    export ZIG_VERSION=$(zig version)
-    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib -Doptimize=ReleaseSafe test-unit-tk
-
   # Tickoni's C unit tests under clang ASan+UBSan (Zig ships no ASan
-  # runtime), against the Firedancer libraries built the same way.
+  # runtime), against the Firedancer libraries built the same way. The Zig
+  # unit lane is not rerun here: Zig's runtime safety checks are already on in
+  # the Debug build the Unit stage runs, and this stage runs only after it.
   require_clang_sanitizers sanitize-check-tk
   export_symbolizer
+  local _cache_dir
+  _cache_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/build/.zig-cache"
   run_step "build fd clang-asan-ubsan libs" \
     python3 contrib/build/orchestrator.py --jobs "$make_jobs" \
     build-fd "$fd_asan_builddir" test clang "$fd_asan_extras"
   run_step "tk c asan+ubsan unit-test" \
-    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$ZIG_VERSION" -Dfd-lib-dir=build/fd-tickoni-fd/lib -Dfd-asan-lib-dir="build/$fd_asan_builddir/lib" test-unit-tk-c-asan
+    env ZIG_LOCAL_CACHE_DIR="$_cache_dir" zig build -Dtest=true -Dzig-version="$(zig version)" -Dfd-asan-lib-dir="build/$fd_asan_builddir/lib" test-unit-tk-c-asan
 }
 
 # ── Qt Security Checks ────────────────────────────────────────────────────────

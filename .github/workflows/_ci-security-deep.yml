@@ -62,7 +62,7 @@ jobs:
         if: inputs.check == 'sanitize-fd'
         run: just security-sanitize-check-fd
 
-      # ── Sanitize: Tickoni (gcc + Zig ReleaseSafe) ─────────────────────
+      # ── Sanitize: Tickoni C (clang + ASan/UBSan) ──────────────────────
       - name: Setup build toolchain (sanitize-tk)
         if: inputs.check == 'sanitize-tk'
         run: just setup-build-linux-x86-gcc
