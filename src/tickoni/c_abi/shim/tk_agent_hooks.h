@@ -39,9 +39,25 @@
    runtime/model_tier.zig's TkAgntModelTier.count. */
 enum { TK_AGENT_TIER_COUNT = 11 };
 
+/* The ordinal of the embedding tier, the one tier that is not a chat tier.
+   Zig asserts it equals TkAgntModelTier.embedding. */
+enum { TK_AGENT_TIER_EMBEDDING = 5 };
+
+/* A tier a chat request can be served at: a known tier other than embedding.
+   tkagnt serves every chat request at its current tier, which is always one
+   of these (plan v2.NN-investment-full-workflow-stubs, Task 15). */
+static inline int
+tk_agent_tier_is_chat( uint8_t tier ) {
+    return tier<(uint8_t)TK_AGENT_TIER_COUNT && tier!=(uint8_t)TK_AGENT_TIER_EMBEDDING;
+}
+
+/* TkAgentRequestMsg.request_type.  A tier update is not a model request: tkdisp
+   sends one for an allowed agent tier update event, carrying the new tier in
+   requested_tier, and tkagnt applies it without a model call. */
 enum {
-    TK_AGENT_REQ_CHAT      = 1,
-    TK_AGENT_REQ_EMBEDDING = 2
+    TK_AGENT_REQ_CHAT        = 1,
+    TK_AGENT_REQ_EMBEDDING   = 2,
+    TK_AGENT_REQ_TIER_UPDATE = 3
 };
 
 /* ─── route_request ─── */

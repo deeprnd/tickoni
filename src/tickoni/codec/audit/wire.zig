@@ -36,6 +36,7 @@ pub const TelemetryCheckpointPayload = c_schema.WireTelemetryCheckpointPayload;
 pub const ReplayResultPayload = c_schema.WireReplayResultPayload;
 pub const DeduplicationPayload = c_schema.WireDeduplicationPayload;
 pub const CaseCreationPayload = c_schema.WireCaseCreationPayload;
+pub const AgentTierChangePayload = c_schema.WireAgentTierChangePayload;
 
 // Wire-format payload union — field names match C struct names
 pub const Payload = union(enum) {
@@ -54,6 +55,7 @@ pub const Payload = union(enum) {
     deduplication: DeduplicationPayload,
     case_creation: CaseCreationPayload,
     case_completion: CaseCreationPayload,
+    agent_tier_change: AgentTierChangePayload,
 };
 
 pub const Event = struct {
@@ -110,6 +112,9 @@ fn toWirePayload(payload: audit_schema.AuditEvent.Payload) Payload {
             .taxonomy_id = p.taxonomy_id,
             .taxonomy_version = p.taxonomy_version,
             .classification_code = p.classification_code,
+            .account_value_cents = p.account_value_cents,
+            .ticker_exposure_cents = p.ticker_exposure_cents,
+            .sector_exposure_cents = p.sector_exposure_cents,
         } },
         .model_call => |p| .{ .model_call = .{
             .model_id = p.model_id,
@@ -183,6 +188,10 @@ fn toWirePayload(payload: audit_schema.AuditEvent.Payload) Payload {
             .rejected_count = p.rejected_count,
             .total_allocated_cents = p.total_allocated_cents,
         } },
+        .agent_tier_change => |p| .{ .agent_tier_change = .{
+            .previous_tier = p.previous_tier,
+            .tier = p.tier,
+        } },
     };
 }
 
@@ -212,6 +221,9 @@ fn fromWirePayload(
             .taxonomy_id = payload.policy_decision.taxonomy_id,
             .taxonomy_version = payload.policy_decision.taxonomy_version,
             .classification_code = payload.policy_decision.classification_code,
+            .account_value_cents = payload.policy_decision.account_value_cents,
+            .ticker_exposure_cents = payload.policy_decision.ticker_exposure_cents,
+            .sector_exposure_cents = payload.policy_decision.sector_exposure_cents,
         } },
         .model_call => .{ .model_call = .{
             .model_id = payload.model_call.model_id,
@@ -289,6 +301,10 @@ fn fromWirePayload(
             .rejected_count = payload.case_completion.rejected_count,
             .total_allocated_cents = payload.case_completion.total_allocated_cents,
         } },
+        .agent_tier_change => .{ .agent_tier_change = .{
+            .previous_tier = payload.agent_tier_change.previous_tier,
+            .tier = payload.agent_tier_change.tier,
+        } },
     };
 }
 
@@ -324,6 +340,7 @@ test "wire Payload union field names match canonical schema" {
             "deduplication",
             "case_creation",
             "case_completion",
+            "agent_tier_change",
         };
         if (wire_names.len != expected_names.len) {
             @compileError("wire Payload union has " ++ std.fmt.bufPrint(

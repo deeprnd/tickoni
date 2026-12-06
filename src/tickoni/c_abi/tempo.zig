@@ -6,6 +6,7 @@
 const std = @import("std");
 
 extern fn tk_tempo_tick_per_ns(opt_sigma: ?*f64) f64;
+extern fn tk_tempo_set_tick_per_ns(mu: f64, sigma: f64) void;
 extern fn tk_tempo_async_reload(async_min: usize) usize;
 extern fn tk_tickcount_wide() i64;
 extern fn tk_tickcount_is_wallclock() c_int;
@@ -29,6 +30,13 @@ pub fn wallclockNanos() i64 {
 
 pub fn tickPerNs(opt_sigma: ?*f64) f64 {
     return tk_tempo_tick_per_ns(opt_sigma);
+}
+
+/// Adopts a tick rate measured elsewhere (fd_tempo_set_tick_per_ns): every
+/// later `tickPerNs` in this process returns `mu` and `sigma` without
+/// measuring. A tile calls it with its supervisor's rate before it boots.
+pub fn setTickPerNs(mu: f64, sigma: f64) void {
+    tk_tempo_set_tick_per_ns(mu, sigma);
 }
 
 pub fn lazyDefault(cr_max: usize) i64 {
@@ -73,6 +81,18 @@ test "tickPerNs returns a positive calibration" {
     try std.testing.expect(tickPerNs(null) > 0.0);
 }
 
+test "setTickPerNs makes tickPerNs return the adopted rate and spread" {
+    var measured_sigma: f64 = undefined;
+    const measured = tickPerNs(&measured_sigma);
+    // Process-global: restore the measurement for the tests that follow.
+    defer setTickPerNs(measured, measured_sigma);
+
+    setTickPerNs(2.5, 0.125);
+    var sigma: f64 = undefined;
+    try std.testing.expectEqual(@as(f64, 2.5), tickPerNs(&sigma));
+    try std.testing.expectEqual(@as(f64, 0.125), sigma);
+}
+
 // Regression: on LLP64 Windows, fd_log_wallclock() returns a 32-bit long,
 // so a wallclock-fallback fd_tickcount_wide() built on it wrapped every
 // ~4.29 s. A housekeeping deadline set just before the wrap was then never
@@ -86,6 +106,37 @@ test "wallclock-fallback tickcountWide is full-width wallclock ns" {
     // is within +/-2^31 and so is ~1.8e18 below this window.
     try std.testing.expect(before <= tick);
     try std.testing.expect(tick <= after);
+}
+
+// The rate is measured inside the Firedancer library (its own build flags);
+// the tile loop counts with the shims' fd_tickcount_wide (shims.zig flags).
+// Both must select the same counter, or the loop applies a TSC rate to
+// nanosecond ticks (tile-orchestration.md, "The shims must count with the
+// library's counter"). Measured over a busy-waited interval; the best of a few
+// trials absorbs a preemption between the paired reads. A mismatch is off by
+// the TSC frequency (2x or more), far outside the bound.
+test "the shim tick counter runs at the library's measured rate" {
+    const library_rate = tickPerNs(null);
+    const interval_ns: i64 = 20 * std.time.ns_per_ms;
+    var best_error: f64 = std.math.inf(f64);
+    var best_rate: f64 = 0;
+    for (0..5) |_| {
+        const wall_start = wallclockNanos();
+        const tick_start = tickcountWide();
+        while (wallclockNanos() - wall_start < interval_ns) {}
+        const tick_end = tickcountWide();
+        const wall_end = wallclockNanos();
+        const shim_rate = @as(f64, @floatFromInt(tick_end - tick_start)) / @as(f64, @floatFromInt(wall_end - wall_start));
+        const relative_error = @abs(shim_rate / library_rate - 1.0);
+        if (relative_error < best_error) {
+            best_error = relative_error;
+            best_rate = shim_rate;
+        }
+    }
+    if (best_error >= 0.1) {
+        std.debug.print("shim counts {d} ticks/ns, library measured {d}\n", .{ best_rate, library_rate });
+        return error.ShimTickCounterMismatch;
+    }
 }
 
 test "asyncReload stays within the expected range" {

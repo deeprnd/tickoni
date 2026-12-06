@@ -23,11 +23,15 @@
    the producer overran the reader.  DURING_FRAG therefore runs on data that
    may be torn, and anything it commits cannot be taken back.
 
-   1. DURING_FRAG stages, and nothing else.  Clear the staging-valid flag
+   1. DURING_FRAG stages, and nothing else.  Reset the staging state
       first, validate via stk_validate_frag, copy out of the input dcache
       into tile-local scratch, and compute only pure functions of that copy
       (hashes, framing verdicts).  No counters, no table/ring writes, no
       stk_publish_counter, no STK_EVENT_EXHAUSTED, no fd_stem_publish.
+      Every fragment leaves with a verdict: a staged copy, or a drop verdict
+      for one it refuses (sig, size, chunk range, wire shape), which
+      AFTER_FRAG counts and reports on the diagnostic link.  Never return
+      with nothing staged: that makes the refusal a silent drop.
 
    2. AFTER_FRAG commits.  It is the first callback reached after the overrun
       re-check, so it is the only point at which the frag is known intact.
@@ -60,6 +64,43 @@
 
 #include "disco/topo/fd_topo.h"
 #include "util/wksp/fd_wksp.h"
+#include <string.h>
+
+/* Output index bound by the receiving tile's identity.  A missing or
+   ambiguous destination is a topology error for correctness-bearing links. */
+static inline ulong
+stk_out_find_consumer( fd_topo_t const * topo, fd_topo_tile_t const * tile, char const * name ) {
+    ulong found = ULONG_MAX;
+    for( ulong o=0UL; o<tile->out_cnt; o++ )
+        for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+            fd_topo_tile_t const * other = &topo->tiles[t];
+            if( strcmp( other->name, name ) ) continue;
+            for( ulong i=0UL; i<other->in_cnt; i++ )
+                if( other->in_link_id[i]==tile->out_link_id[o] ) {
+                    if( FD_UNLIKELY( found!=ULONG_MAX ) ) FD_LOG_ERR(( "%s: more than one output to %s", tile->name, name ));
+                    found = o;
+                }
+        }
+    return found;
+}
+
+/* The input of `tile` that tile `name` produces, or ULONG_MAX when there is
+   none.  Fails the tile when `name` feeds it twice. */
+static inline ulong
+stk_in_find_producer( fd_topo_t const * topo, fd_topo_tile_t const * tile, char const * name ) {
+    ulong found = ULONG_MAX;
+    for( ulong i=0UL; i<tile->in_cnt; i++ )
+        for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+            fd_topo_tile_t const * other = &topo->tiles[t];
+            if( strcmp( other->name, name ) ) continue;
+            for( ulong o=0UL; o<other->out_cnt; o++ )
+                if( other->out_link_id[o]==tile->in_link_id[i] ) {
+                    if( FD_UNLIKELY( found!=ULONG_MAX ) ) FD_LOG_ERR(( "%s: more than one input from %s", tile->name, name ));
+                    found = i;
+                }
+        }
+    return found;
+}
 
 // ── Context, Workspace, and CNC ──
 
@@ -205,10 +246,13 @@ stk_publish_counter(void * cnc, ulong slot, ulong value) {
    call, which is the first loop iteration, also moves the CNC BOOT -> RUN.
 
    Why RUN is signalled from the loop and not from the run entry: the stem's
-   own setup runs before its loop, and its first call to fd_tempo_tick_per_ns
-   calibrates the tick rate for about half a second.  RUN signalled earlier
-   would make the tile eligible for staleness during that setup, and it would
-   be classified stale against the 100 ms default before it ever looped.  From
+   own setup runs before its loop, and on a time-sliced host it can take
+   longer than the stale threshold (the tick rate is the supervisor's,
+   adopted from the launch spec, so it is no longer measured here; see
+   doc/knowledge/tile-orchestration.md, "One tick rate per run").  RUN
+   signalled earlier would make the tile eligible for staleness during that
+   setup, and it would be classified stale against the 100 ms default before
+   it ever looped.  From
    the loop on, the gap between housekeeping events is below 4 * STEM_LAZY
    (see doc/knowledge/tile-orchestration.md, "Health And Lifecycle").
 
@@ -441,8 +485,11 @@ stk_link_out_publish( stk_link_out_t *     out,
     }                                                                                             \
                                                                                                   \
     ulong                                                                                         \
-    scratch_footprint_fn( void ) {                                                                \
-        return (run_descriptor).scratch_footprint( NULL );                                         \
+    scratch_footprint_fn( ulong event_count ) {                                                   \
+        static fd_topo_tile_t tile; /* large (per-kind union): not on the stack */                \
+        memset( &tile, 0, sizeof(tile) );                                                         \
+        tile.tickoni.event_count = event_count;                                                   \
+        return (run_descriptor).scratch_footprint( &tile );                                       \
     }                                                                                             \
                                                                                                   \
     char const *                                                                                  \

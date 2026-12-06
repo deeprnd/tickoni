@@ -59,3 +59,26 @@ pub const jsonl = jsonl_mod;
 test {
     _ = @import("jsonl.zig");
 }
+
+test "an agent tier change record hashes both tiers, compares by them, and JSONL names it" {
+    var header = std.mem.zeroes(schema.Header);
+    header.schema_version = schema.audit_schema_version;
+    header.source_offset = 3;
+    header.case_id = 0xca5e;
+    const event = buildEvent(header, .{ .agent_tier_change = .{ .previous_tier = 6, .tier = 7 } });
+    try std.testing.expect(event.header.record_hash != 0);
+    try std.testing.expect(auditEventsEql(event, event));
+
+    const other = buildEvent(header, .{ .agent_tier_change = .{ .previous_tier = 6, .tier = 8 } });
+    try std.testing.expect(other.header.record_hash != event.header.record_hash);
+    const other_previous = buildEvent(header, .{ .agent_tier_change = .{ .previous_tier = 5, .tier = 7 } });
+    try std.testing.expect(other_previous.header.record_hash != event.header.record_hash);
+    try std.testing.expect(!auditEventsEql(event, other));
+
+    var line: [4096]u8 = undefined;
+    var w = std.Io.Writer.fixed(&line);
+    try formatJsonLine(event, &w);
+    const json = w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"record_type\":\"agent_tier_change\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"payload\":{\"previous_tier\":6,\"tier\":7}") != null);
+}

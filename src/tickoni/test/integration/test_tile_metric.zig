@@ -13,144 +13,43 @@
 /// HTTP client: spawns a Python subprocess that calls urllib.request.
 /// Cross-platform, no POSIX socket code.
 const std = @import("std");
-const builtin = @import("builtin");
 const c_abi = @import("c_abi");
 const runtime = @import("runtime");
 const tile_ids = runtime.tile_ids;
+
+/// The identity the directly built topologies here carry: a fixed release
+/// under the test manifest.
+fn testIdentity() runtime.run_identity.RunIdentity {
+    return runtime.run_identity.RunIdentity.init("0.0.0-test", "0123456789abcdef0123456789abcdef01234567", runtime.manifest.testing) catch unreachable;
+}
 const supervisor_mod = @import("supervisor");
 const ingest = @import("ingest_harness");
 const Harness = ingest.Harness;
 const topologies = @import("topologies");
 const util = @import("util");
+const metrics_scrape = @import("metrics_scrape");
+const stem_liveness = @import("stem_liveness");
+
+/// The harness creates the trading order policy ahead of the orders, so the spine
+/// carries one more event than a test's `event_count`.
+const policy_events: u64 = 1;
 
 const Supervisor = supervisor_mod.Supervisor;
 
-const METRICS_HOST = "127.0.0.1";
-const PYTHON = if (builtin.os.tag == .windows) "py" else "python3";
+const METRICS_HOST = metrics_scrape.metrics_host;
 /// Minimum wait after pipeline completion to let the metric tile's HTTP
 /// server finish bootstrap before firing the first HTTP retry.
 const HTTP_READY_MINIMUM_WAIT_MS: u32 = 500;
-const HTTP_READY_MAX_ATTEMPTS: u8 = 20;
-const HTTP_REQUEST_TIMEOUT_MS: u32 = 500;
+const HTTP_READY_MAX_ATTEMPTS = metrics_scrape.http_ready_max_attempts;
+const HTTP_REQUEST_TIMEOUT_MS = metrics_scrape.http_request_timeout_ms;
 
 // ---------------------------------------------------------------------------
-// HTTP client: subprocess + Python script.
+// HTTP client: subprocess + Python script (metrics_scrape.zig).
 // ---------------------------------------------------------------------------
 
-const HttpResponse = struct {
-    status_code: u16,
-    body: []u8,
-};
-
-/// Find the metric_http_get.py script relative to the working directory.
-fn httpScriptPath(allocator: std.mem.Allocator) ![]const u8 {
-    return try std.fs.path.join(allocator, &.{
-        "src", "tickoni", "test", "integration", "metric_http_get.py",
-    });
-}
-
-/// Spawn the Python HTTP client script and return the response.
-fn httpGetProcess(host: []const u8, port: u16, path: []const u8, timeout_ms: u32) anyerror!HttpResponse {
-    const script_path = httpScriptPath(std.testing.allocator) catch unreachable;
-    defer std.testing.allocator.free(script_path);
-
-    const port_str = try std.fmt.allocPrint(std.testing.allocator, "{d}", .{port});
-    const timeout_str = try std.fmt.allocPrint(std.testing.allocator, "{d}", .{timeout_ms});
-    defer std.testing.allocator.free(port_str);
-    defer std.testing.allocator.free(timeout_str);
-
-    const result = std.process.run(std.testing.allocator, std.testing.io, .{
-        .argv = &.{
-            PYTHON,
-            script_path,
-            host,
-            port_str,
-            path,
-            timeout_str,
-        },
-        .stdout_limit = .limited(65536),
-        .timeout = .{ .duration = .{ .raw = .{ .nanoseconds = @as(i96, 10) * std.time.ns_per_s }, .clock = .awake } },
-    }) catch |err| {
-        std.debug.print("\n[metric-http-debug] process error={s} host={s} port={d} path={s}\n", .{ @errorName(err), host, port, path });
-        return err;
-    };
-    defer {
-        std.testing.allocator.free(result.stdout);
-        std.testing.allocator.free(result.stderr);
-    }
-
-    if (result.stdout.len == 0) {
-        std.debug.print("\n[metric-http-debug] empty stdout stderr={s}\n", .{result.stderr});
-        return error.NoOutput;
-    }
-
-    // Parse JSON response
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result.stdout, .{});
-    defer parsed.deinit();
-
-    const obj = switch (parsed.value) {
-        .object => |o| o,
-        else => return error.InvalidJsonFormat,
-    };
-
-    var status_code: u16 = 0;
-    var body_str: ?[]const u8 = null;
-    var has_error: bool = false;
-
-    if (obj.get("status_code")) |sc_val| {
-        switch (sc_val) {
-            .integer => |v| {
-                status_code = @intCast(v);
-            },
-            else => {},
-        }
-    }
-    if (obj.get("body")) |b_val| {
-        switch (b_val) {
-            .string => |s| {
-                body_str = s;
-            },
-            else => {},
-        }
-    }
-    if (obj.get("error")) |e_val| {
-        switch (e_val) {
-            .string => |s| {
-                if (s.len > 0) has_error = true;
-            },
-            .integer => |v| {
-                if (v != 0) has_error = true;
-            },
-            else => {},
-        }
-    }
-
-    if (has_error) {
-        std.debug.print("\n[metric-http-debug] response stdout={s}\n", .{result.stdout});
-        return error.HttpRequestFailed;
-    }
-    if (body_str == null) {
-        return error.NoBody;
-    }
-
-    return HttpResponse{
-        .status_code = status_code,
-        .body = try std.testing.allocator.dupe(u8, body_str.?),
-    };
-}
-
-/// Retry httpGetProcess with bounded attempts.
-fn httpGetWithRetry(host: []const u8, port: u16, path: []const u8, max_attempts: u8, timeout_ms: u32) anyerror!HttpResponse {
-    var attempt: u8 = 0;
-    while (attempt < max_attempts) : (attempt += 1) {
-        const resp = httpGetProcess(host, port, path, timeout_ms) catch {
-            util.process.sleepNanos(10 * std.time.ns_per_ms);
-            continue;
-        };
-        return resp;
-    }
-    return error.ConnectionTimeout;
-}
+const HttpResponse = metrics_scrape.HttpResponse;
+const httpGetProcess = metrics_scrape.httpGetProcess;
+const httpGetWithRetry = metrics_scrape.httpGetWithRetry;
 
 // ---------------------------------------------------------------------------
 // Prometheus text-format parser — extract a single metric value.
@@ -254,10 +153,9 @@ test "metric topology finalizes exact scratch requirements identically" {
     var parent_ws: [16]u8 = undefined;
     var parent = try runtime.topo_build.build(
         std.testing.allocator,
-        topologies.paymentPipelineProcess(),
+        topologies.eventSpineProcess(),
         util.nextWorkspaceName(&parent_ws),
-        0,
-        0,
+        .{ .identity = testIdentity() },
     );
     defer parent.deinit(std.testing.allocator);
 
@@ -266,15 +164,14 @@ test "metric topology finalizes exact scratch requirements identically" {
     var child_ws: [16]u8 = undefined;
     var child = try runtime.topo_build.build(
         std.testing.allocator,
-        topologies.paymentPipelineProcess(),
+        topologies.eventSpineProcess(),
         util.nextWorkspaceName(&child_ws),
-        0,
-        0,
+        .{ .identity = testIdentity() },
     );
     defer child.deinit(std.testing.allocator);
 
     var metric_name_buf: [8]u8 = undefined;
-    const required = c_abi.topob.tickoniTileScratchRequirements(util.toZ(&metric_name_buf, tile_ids.metric.slice()));
+    const required = try c_abi.topob.tickoniTileScratchRequirements(util.toZ(&metric_name_buf, tile_ids.metric.slice()), 0);
     try std.testing.expect(required.alignment > 1);
     try std.testing.expect(required.footprint > 1);
 
@@ -329,23 +226,22 @@ test "every scratch-owning tile object is laid out at its required alignment" {
     var wksp_name: [16]u8 = undefined;
     var built = try runtime.topo_build.build(
         std.testing.allocator,
-        topologies.paymentPipelineProcess(),
+        topologies.eventSpineProcess(),
         util.nextWorkspaceName(&wksp_name),
-        0,
-        0,
+        .{ .identity = testIdentity() },
     );
     defer built.deinit(std.testing.allocator);
 
-    // Every tile of the payment process topology is a stem tile with
-    // tile-local scratch: tkgate, tkings, tknorm, tkdedu, tkaudt, tkpoly, tkrepl,
-    // metric and tkdiag.
-    const expected_scratch_owners: usize = 9;
+    // Every tile of the event spine process topology is a stem tile with
+    // tile-local scratch: tkgate, tkings, tknorm, tkdedu, tkaudt, tkpoly,
+    // tkport, tkrepl, metric and tkdiag.
+    const expected_scratch_owners: usize = 10;
     var checked: usize = 0;
 
-    for (topologies.paymentPipelineProcess().tiles) |t| {
+    for (topologies.eventSpineProcess().tiles) |t| {
         var name_buf: [8]u8 = undefined;
         const name_z = util.toZ(&name_buf, t.name.slice());
-        const required = c_abi.topob.tickoniTileScratchRequirements(name_z);
+        const required = try c_abi.topob.tickoniTileScratchRequirements(name_z, 0);
         if (required.footprint <= 1) continue;
 
         try std.testing.expect(required.alignment > 1);
@@ -381,18 +277,15 @@ test "both scratch footprint accessors report one value per tile" {
 
     // tickoniTileScratchFootprint is a footprint-only view of
     // tickoniTileScratchRequirements, and the C side delegates rather than
-    // re-deriving. They used to compute the value independently, and for the
-    // metric tile — whose reservation is wrapped in fd_scratch_smem_footprint
-    // — the two expressions only coincide while the raw footprint happens to
-    // already be a multiple of 128. The topology is laid out from the
-    // requirements value alone, so a drift here is a silent mismatch between
-    // what a caller reads and what the workspace actually reserved.
-    for (topologies.paymentPipelineProcess().tiles) |t| {
+    // re-deriving. They used to compute the value independently, and a
+    // drift between them is a silent mismatch between what a caller reads
+    // and what the workspace actually reserved.
+    for (topologies.eventSpineProcess().tiles) |t| {
         var name_buf: [8]u8 = undefined;
         const name_z = util.toZ(&name_buf, t.name.slice());
         try std.testing.expectEqual(
-            c_abi.topob.tickoniTileScratchRequirements(name_z).footprint,
-            c_abi.topob.tickoniTileScratchFootprint(name_z),
+            (try c_abi.topob.tickoniTileScratchRequirements(name_z, 0)).footprint,
+            c_abi.topob.tickoniTileScratchFootprint(name_z, 0),
         );
     }
 }
@@ -410,7 +303,7 @@ test "metric topology preserves descriptor identity, CNC ownership, CPU placemen
     };
     const topology = runtime.topology.Topology{ .tiles = &tiles, .channels = &channels };
     var ws_buf: [16]u8 = undefined;
-    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), 0, 0);
+    var built = try runtime.topo_build.build(std.testing.allocator, topology, util.nextWorkspaceName(&ws_buf), .{ .identity = testIdentity() });
     defer built.deinit(std.testing.allocator);
 
     var name_buf: [8]u8 = undefined;
@@ -448,10 +341,10 @@ test "metric_tile_integration: topology with metric builds and starts" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -472,27 +365,23 @@ test "metric_tile_integration: topology with metric builds and starts" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 1000,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     }, .{});
 
-    const max_polls: u32 = 400;
-    var poll: u32 = 0;
-    while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -512,10 +401,10 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -525,8 +414,9 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -534,11 +424,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Wait for the metric tile to reach unprivileged_init() and begin
     // polling. The pipeline tiles finish faster than the
@@ -590,7 +476,7 @@ test "metric_tile_integration: /metrics returns HTTP 200 with valid content" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -606,10 +492,10 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -619,8 +505,9 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -628,11 +515,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
     }, .{});
 
     // Wait for pipeline to finish
-    var wait_poll: u32 = 0;
-    while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Give the metric tile's HTTP server time to finish bootstrap.
     util.process.sleepNanos(HTTP_READY_MINIMUM_WAIT_MS * std.time.ns_per_ms);
@@ -646,7 +529,7 @@ test "metric_tile_integration: unknown path returns HTTP 404" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -663,10 +546,10 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -676,8 +559,9 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -685,11 +569,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
     }, .{});
 
     // Wait for pipeline to finish
-    var wait_poll: u32 = 0;
-    while (wait_poll < 200) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Give the metric tile's HTTP server time to finish bootstrap.
     util.process.sleepNanos(HTTP_READY_MINIMUM_WAIT_MS * std.time.ns_per_ms);
@@ -710,7 +590,7 @@ test "metric_tile_integration: boot_timestamp is a valid large positive value" {
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -732,10 +612,10 @@ test "metric_tile_integration: workspace join completeness" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -745,8 +625,9 @@ test "metric_tile_integration: workspace join completeness" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -754,11 +635,7 @@ test "metric_tile_integration: workspace join completeness" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Access the internal topo via supervisor to verify workspace join.
     // The supervisor joins workspaces before launching tiles. After the
@@ -787,7 +664,7 @@ test "metric_tile_integration: workspace join completeness" {
     // Verify the metric tile didn't crash.
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -803,10 +680,10 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -816,27 +693,23 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
     }, .{});
 
-    const max_polls: u32 = 400;
-    var poll: u32 = 0;
-    while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     const metrics = sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     try expectNoCrashes(&sup, run_dir);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -846,7 +719,7 @@ test "metric_tile_integration: CNC shutdown signal stops tile cleanly" {
 test "metric_tile_integration: CNC join verifies tile finds CNC object" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
 
     var metric_idx: ?usize = null;
     for (topo.tiles, 0..) |tile, i| {
@@ -857,7 +730,7 @@ test "metric_tile_integration: CNC join verifies tile finds CNC object" {
     }
     try std.testing.expect(metric_idx != null);
 
-    try std.testing.expectEqual(@as(usize, 9), topo.tiles.len);
+    try std.testing.expectEqual(@as(usize, 10), topo.tiles.len);
 }
 
 // ---------------------------------------------------------------------------
@@ -880,10 +753,10 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
 
@@ -893,8 +766,9 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -902,11 +776,7 @@ test "metric_tile_integration: boot_timestamp via CNC (no HTTP)" {
     }, .{});
 
     // Wait for the pipeline to finish processing.
-    var wait_poll: u32 = 0;
-    while (wait_poll < 400) : (wait_poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
-        util.process.sleepNanos(5 * std.time.ns_per_ms);
-    }
+    try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
     // Wait for the metric tile to reach unprivileged_init() and begin
     // polling snapshots. The pipeline tiles finish faster than the
@@ -967,7 +837,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    const topo = topologies.paymentPipelineProcess();
+    const topo = topologies.eventSpineProcess();
 
     const event_count: u64 = 100;
     const iterations: u8 = 3;
@@ -978,7 +848,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
 
         var sup = try Supervisor.init(std.testing.allocator, topo);
         defer {
-            sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+            sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
             sup.deinit();
         }
 
@@ -994,8 +864,9 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
 
         var feed: Harness = .{};
         defer feed.finish();
-        try ingest.startPaymentRun(&sup, &feed, .{
+        try ingest.startOrderRun(&sup, &feed, .{
             .run_dir = iter_run_dir,
+            .manifest = runtime.manifest.testing,
             .event_count = event_count,
             .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
             .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -1003,12 +874,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
         }, .{});
 
         // Wait for the pipeline to finish processing.
-        const max_polls: u32 = 400;
-        var poll: u32 = 0;
-        while (poll < max_polls) : (poll += 1) {
-            if (sup.snapshotProcessMetrics().audited >= event_count) break;
-            util.process.sleepNanos(5 * std.time.ns_per_ms);
-        }
+        try stem_liveness.waitAudited(&sup, event_count + policy_events);
 
         // The pipeline tiles finish faster than the metric tile's child
         // process can join its workspace and reach unprivileged_init(), so
@@ -1037,7 +903,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
             }
         }
 
-        try std.testing.expectEqual(event_count, snap.audited);
+        try std.testing.expectEqual(event_count + policy_events, snap.audited);
         try std.testing.expect(snap.metric_snapshots > 0);
         try std.testing.expect(
             snap.metric_boot_timestamp >= 1_000_000_000_000_000_000,
@@ -1054,25 +920,7 @@ test "metric_tile_integration: sequential pipeline runs on same port" {
 // and /metrics renders them. tkdiag has no HTTP server of its own.
 // ---------------------------------------------------------------------------
 
-/// Value of the first series called `name` (or `name_total`) whose `kind` label
-/// is `kind`, e.g. `tkdiag_tiles_reporting{kind="tkdiag",kind_id="0"} 5`.
-fn seriesValue(body: []const u8, name: []const u8, kind: []const u8) ?u64 {
-    var kind_label_buf: [32]u8 = undefined;
-    const kind_label = std.fmt.bufPrint(&kind_label_buf, "kind=\"{s}\"", .{kind}) catch return null;
-    var it = std.mem.splitScalar(u8, body, '\n');
-    while (it.next()) |line| {
-        if (line.len == 0 or line[0] == '#') continue;
-        const brace = std.mem.indexOfScalar(u8, line, '{') orelse continue;
-        var series = line[0..brace];
-        if (std.mem.endsWith(u8, series, "_total")) series = series[0 .. series.len - "_total".len];
-        if (!std.mem.eql(u8, series, name)) continue;
-        const close = std.mem.indexOfScalarPos(u8, line, brace, '}') orelse continue;
-        if (std.mem.indexOf(u8, line[brace..close], kind_label) == null) continue;
-        const value = std.mem.trim(u8, line[close + 1 ..], " \r");
-        return std.fmt.parseInt(u64, value, 10) catch null;
-    }
-    return null;
-}
+const seriesValue = metrics_scrape.seriesValue;
 
 test "seriesValue matches on metric name and kind label" {
     const shouldSkip = false;
@@ -1091,35 +939,38 @@ test "seriesValue matches on metric name and kind label" {
     try std.testing.expectEqual(@as(?u64, null), seriesValue(body, "missing", "tkdiag"));
 }
 
-const metrics_fetch_polls: u32 = 100;
+const fetchMetricsUntil = metrics_scrape.fetchMetricsUntil;
 
-/// Fetches /metrics until `ready` accepts the body, or the budget runs out.
-/// The tkdiag metrics refresh a few times a second, so a single early fetch can
-/// legitimately show zeros.
-fn fetchMetricsUntil(port: u16, comptime ready: fn ([]const u8) bool) ![]u8 {
-    var poll: u32 = 0;
-    while (poll < metrics_fetch_polls) : (poll += 1) {
-        const resp = httpGetWithRetry(METRICS_HOST, port, "/metrics", HTTP_READY_MAX_ATTEMPTS, HTTP_REQUEST_TIMEOUT_MS) catch {
-            util.process.sleepNanos(100 * std.time.ns_per_ms);
-            continue;
-        };
-        if (resp.status_code == 200 and ready(resp.body)) return resp.body;
-        std.testing.allocator.free(resp.body);
-        util.process.sleepNanos(100 * std.time.ns_per_ms);
+/// Diagnostic producers of eventSpineProcess(): the five spine tiles, tkgate
+/// and tkport.
+const spine_diag_producers: u64 = 7;
+
+/// The per-order notional limit of the policy the test creates.
+const tkdiag_metrics_policy_limit_cents: i64 = 1_000;
+
+/// tkport sends one fragment per exposure query it answers: one per buy of
+/// the stream whose notional passes tkpoly's per-order limit.
+fn tkdiagMetricsPortAnswers() u64 {
+    const tiles = @import("tiles");
+    var n: u64 = 0;
+    for (0..tkdiag_metrics_event_count) |i| {
+        const o = tiles.syntheticOrderIntent(.{ .event_count = tkdiag_metrics_event_count, .policy_limit_cents = tkdiag_metrics_policy_limit_cents }, i);
+        if (o.side == .buy and o.notional_cents <= tkdiag_metrics_policy_limit_cents) n += 1;
     }
-    return error.MetricsNeverReady;
+    return n;
 }
-
-/// Diagnostic producers of paymentPipelineProcess(): the five spine tiles and tkgate.
-const payment_diag_producers: u64 = 6;
+const tkdiag_metrics_port_answers: u64 = tkdiagMetricsPortAnswers();
 
 fn tkdiagSawEveryProducer(body: []const u8) bool {
     const reporting = seriesValue(body, "tkdiag_tiles_reporting", "tkdiag") orelse return false;
     const accepted = seriesValue(body, "tkdiag_fragments_accepted", "tkdiag") orelse return false;
-    return reporting == payment_diag_producers and accepted == payment_diag_producers * tkdiag_metrics_event_count;
+    return reporting == spine_diag_producers and
+        accepted == (spine_diag_producers - 1) * tkdiag_metrics_spine_events + tkdiag_metrics_port_answers;
 }
 
 const tkdiag_metrics_event_count: u64 = 8;
+/// Plus the policy create event the harness publishes ahead of the orders.
+const tkdiag_metrics_spine_events: u64 = tkdiag_metrics_event_count + 1;
 
 test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Firedancer serves its diag tile" {
     const shouldSkip = false;
@@ -1130,30 +981,31 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
     const port = util.nextMetricPort();
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = tkdiag_metrics_event_count,
-        .policy_limit_cents = 1_000,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
         .metric_port = port,
-    }, .{});
+    }, .{ .policy_limit_cents = tkdiag_metrics_policy_limit_cents });
 
     const body = try fetchMetricsUntil(port, tkdiagSawEveryProducer);
     defer std.testing.allocator.free(body);
 
-    // Every diagnostic producer sent one fragment per event.
-    try std.testing.expectEqual(@as(?u64, payment_diag_producers), seriesValue(body, "tkdiag_tiles_reporting", "tkdiag"));
-    try std.testing.expectEqual(@as(?u64, payment_diag_producers * tkdiag_metrics_event_count), seriesValue(body, "tkdiag_fragments_accepted", "tkdiag"));
+    // Every diagnostic producer sent one fragment per event; tkport one per
+    // query it answered.
+    try std.testing.expectEqual(@as(?u64, spine_diag_producers), seriesValue(body, "tkdiag_tiles_reporting", "tkdiag"));
+    try std.testing.expectEqual(@as(?u64, (spine_diag_producers - 1) * tkdiag_metrics_spine_events + tkdiag_metrics_port_answers), seriesValue(body, "tkdiag_fragments_accepted", "tkdiag"));
     try std.testing.expectEqual(@as(?u64, 0), seriesValue(body, "tkdiag_fragments_rejected", "tkdiag"));
     // Every tile finished cleanly, so nothing is reported as crashed, and no
     // replay has been checked (tkrepl has no process-mode role yet).
@@ -1162,7 +1014,7 @@ test "metric_tile_integration: /metrics serves tkdiag's aggregate, the way Fired
     try std.testing.expectEqual(@as(?u64, 0), seriesValue(body, "tkdiag_replay_checked", "tkdiag"));
     // The totals come from the producers' cumulative counters: tkaudt audited
     // every event, and tknorm/tkdedu/tkpoly report their rejections.
-    try std.testing.expectEqual(@as(?u64, tkdiag_metrics_event_count), seriesValue(body, "tkdiag_total_audit_records", "tkdiag"));
+    try std.testing.expectEqual(@as(?u64, tkdiag_metrics_spine_events), seriesValue(body, "tkdiag_total_audit_records", "tkdiag"));
     // Backpressure and backlog are real measurements of a timing-dependent run,
     // so only their presence and bounds are fixed: a pipeline link holds 64.
     try std.testing.expect(seriesValue(body, "tkdiag_total_backpressure_waits", "tkdiag") != null);
@@ -1187,9 +1039,9 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
     defer {
-        sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
         sup.deinit();
     }
     const port = util.nextMetricPort();
@@ -1198,8 +1050,9 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
     // for tkdiag to read.
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 0,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -1218,7 +1071,7 @@ test "metric_tile_integration: /metrics carries per-tile OS-level metrics writte
 // without it (it used to be ignored, then caught only by a debug assert).
 // ---------------------------------------------------------------------------
 
-test "metric_tile_integration: a metric_in workspace that cannot be created fails the start closed" {
+test "metric_tile_integration: a workspace that cannot be created fails the start closed" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
     var tmp = util.tmpDir();
@@ -1228,8 +1081,10 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     const len = try tmp.dir.realPath(std.testing.io, &path_buf);
     const run_dir = path_buf[0..len];
 
-    // Make the stale-workspace cleanup unable to remove metric_in and the
-    // exclusive create fail, as any create failure (EEXIST, EIO, ENOSPC) would.
+    // Make the stale-workspace cleanup unable to remove one of the topology's
+    // workspaces (metric_in) and its exclusive create fail, as any create
+    // failure (EEXIST, EIO, ENOSPC) would. The supervisor creates every
+    // workspace through one loop, so any of them failing fails the start.
     var held_name_buf: [runtime.topo_build.concrete_workspace_name_cap]u8 = undefined;
     const held_name = try runtime.topo_build.concreteWorkspaceName(&held_name_buf, std.mem.span(c_abi.wksp.wksp_name_metric_in));
     const run_dir_z = try std.testing.allocator.dupeSentinel(u8, run_dir, 0);
@@ -1241,11 +1096,12 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     try c_abi.wksp.faultBlockName(run_dir_z, held_name);
     defer c_abi.wksp.faultUnblockName(run_dir_z, held_name);
 
-    var sup = try Supervisor.init(std.testing.allocator, topologies.paymentPipelineProcess());
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
     defer sup.deinit();
     var ws_buf: [16]u8 = undefined;
-    try std.testing.expectError(error.MetricInWkspCreateFailed, sup.startPaymentPipelineProcess(std.testing.io, .{
+    try std.testing.expectError(error.WkspCreateFailed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
         .event_count = 1,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -1253,4 +1109,5 @@ test "metric_tile_integration: a metric_in workspace that cannot be created fail
     }));
     // Nothing was started.
     try std.testing.expect(sup.process_state == null);
+    for (sup.monitor()) |h| try std.testing.expect(h.pid == null);
 }

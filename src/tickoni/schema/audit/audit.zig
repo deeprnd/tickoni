@@ -57,6 +57,8 @@ pub const RecordType = enum(u8) {
     case_creation = 13,
     /// tkcase closes the run's case (same payload shape as case_creation).
     case_completion = 14,
+    /// tkagnt applied an allowed agent tier update.
+    agent_tier_change = 15,
 };
 
 // ─── Layout assertion helper ───
@@ -186,6 +188,13 @@ pub const CaseCreationPayload = struct {
     total_allocated_cents: i64,
 };
 
+/// The tier tkagnt served chat requests at before an applied agent tier
+/// update, and the tier it serves them at after it.
+pub const AgentTierChangePayload = struct {
+    previous_tier: u8,
+    tier: u8,
+};
+
 // ─── Re-export C enum values (from audit_schema.h) ───
 // These are the C `static const uint64_t` values from audit_schema.h.
 // The Zig enum types (PolicyOutcome, RecordType) use matching backing values,
@@ -215,6 +224,7 @@ pub const RECORD_REPLAY_RESULT: u64 = 11;
 pub const RECORD_DUPLICATION: u64 = 12;
 pub const RECORD_CASE_CREATION: u64 = 13;
 pub const RECORD_CASE_COMPLETION: u64 = 14;
+pub const RECORD_AGENT_TIER_CHANGE: u64 = 15;
 
 // ─── Zig AuditEvent (union-based, no C counterpart) ───
 
@@ -238,5 +248,6 @@ pub const AuditEvent = struct {
         deduplication: DeduplicationPayload,
         case_creation: CaseCreationPayload,
         case_completion: CaseCreationPayload,
+        agent_tier_change: AgentTierChangePayload,
     };
 };

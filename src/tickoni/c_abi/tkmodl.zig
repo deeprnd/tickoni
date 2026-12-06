@@ -21,9 +21,8 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("model", TopoRunTile);
 
-extern fn tkmodl_tile_scratch_footprint() usize;
+extern fn tkmodl_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkmodl_tile_scratch_align() usize;
-extern fn tkmodl_set_event_count(event_count: u64) void;
 extern fn tkmodl_configure(cfg: ?*const TkModlRuntimeConfig) c_int;
 extern fn tkmodl_set_fixture_content(key: u64, bytes: ?[*]const u8, len: u32) c_int;
 extern fn tkmodl_validate(cfg: *const TkModlRuntimeConfig, req: *const ModelRequestMsg, scope_dim_out: ?*[32]u8) u8;
@@ -33,7 +32,7 @@ extern fn tkmodl_ctx_processed(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_allowed(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_denied(scratch: ?*anyopaque) usize;
 extern fn tkmodl_ctx_dropped(scratch: ?*anyopaque) usize;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 /// Result of `configure`, mirroring the TKMODL_CFG_* codes.
 pub const ConfigError = error{
@@ -50,6 +49,8 @@ pub const ConfigError = error{
     /// Empty, over the message bound, or over the content store.
     ContentBound,
     ContentDuplicate,
+    /// A required limit or allowlist count is zero (configure only; SEC-19).
+    ZeroLimit,
     Unknown,
 };
 
@@ -91,17 +92,11 @@ pub fn getModelRunUnprivilegedInit() ?*anyopaque {
 }
 
 pub fn modelScratchFootprint() usize {
-    return tkmodl_tile_scratch_footprint();
+    return tkmodl_tile_scratch_footprint(0);
 }
 
 pub fn modelScratchAlign() usize {
     return tkmodl_tile_scratch_align();
-}
-
-/// Sets the shutdown gate. The supervisor and every child must pass the
-/// identical value.
-pub fn setEventCount(event_count: u64) void {
-    tkmodl_set_event_count(event_count);
 }
 
 /// Validates and stores the runtime configuration for this process. Nothing is
@@ -115,6 +110,7 @@ pub fn configure(cfg: *const TkModlRuntimeConfig) ConfigError!void {
         4 => error.LiveProviderEnabled,
         5 => error.AllowlistBound,
         6 => error.FixtureBound,
+        11 => error.ZeroLimit,
         7 => error.ContentNoFixture,
         8 => error.ContentHash,
         9 => error.ContentBound,
@@ -189,6 +185,16 @@ fn baseConfig() TkModlRuntimeConfig {
     var cfg = std.mem.zeroes(TkModlRuntimeConfig);
     cfg.magic = config_magic;
     cfg.version = config_version;
+    // SEC-19: all limits must be non-zero (deny-by-default).
+    cfg.hard_max_output_tokens = 1024;
+    cfg.hard_max_context_tokens = 4096;
+    cfg.hard_max_retry_count = 3;
+    cfg.hard_timeout_ms = 30_000;
+    cfg.per_run_token_budget = 2048;
+    // One default model on the allowlist so configure does not reject it.
+    cfg.allowed_model_count = 1;
+    @memset(&cfg.allowed_model_ids[0], 0);
+    cfg.allowed_model_ids[0][0] = 'x';
     return cfg;
 }
 
@@ -218,15 +224,14 @@ test "tkmodl scratch footprint — aligned, larger than the placeholder, and fix
     // The context embeds the staged request and the bounded configuration.
     try std.testing.expect(footprint >= @sizeOf(ModelRequestMsg) + @sizeOf(TkModlRuntimeConfig));
     for ([_]u64{ 0, 1, 32 }) |event_count| {
-        setEventCount(event_count);
-        try std.testing.expectEqual(footprint, modelScratchFootprint());
+        try std.testing.expectEqual(footprint, tkmodl_tile_scratch_footprint(event_count));
     }
 }
 
 test "tkmodl scratch footprint — topob wrapper matches the direct call" {
     try std.testing.expectEqual(
-        tkmodl_tile_scratch_footprint(),
-        tk_topob_tickoni_tile_scratch_footprint("tkmodl"),
+        tkmodl_tile_scratch_footprint(0),
+        tk_topob_tickoni_tile_scratch_footprint("tkmodl", 0),
     );
 }
 
@@ -264,6 +269,12 @@ test "tkmodl configure — rejects bad magic, bad version, and over-bound tables
     cfg = baseConfig();
     cfg.fixture_count = audit_mod.TKMODL_FIXTURE_CAP + 1;
     try std.testing.expectError(error.FixtureBound, configure(&cfg));
+}
+
+test "tkmodl configure — rejects zero limits (SEC-19)" {
+    var cfg = baseConfig();
+    cfg.hard_max_output_tokens = 0;
+    try std.testing.expectError(error.ZeroLimit, configure(&cfg));
 }
 
 fn goodRequest() ModelRequestMsg {

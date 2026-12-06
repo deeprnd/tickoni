@@ -16,17 +16,38 @@ pub const TopoRunTile = opaque {};
 
 const run_desc = stem_run.RunDescriptor("policy", TopoRunTile);
 
-extern fn tkpoly_tile_scratch_footprint() usize;
+extern fn tkpoly_tile_scratch_footprint(event_count: u64) usize;
 extern fn tkpoly_tile_scratch_align() usize;
-extern fn tkpoly_set_policy_limit_cents(policy_limit_cents: i64) void;
-extern fn tkpoly_set_event_count(event_count: u64) void;
-extern fn tkpoly_policy_helper(
+extern fn tkpoly_order_precheck(
     decision: u8,
     is_duplicate: c_int,
-    amount_cents: i64,
-    policy_limit_cents: i64,
+    o: *const audit_mod.TkEventOrderIntent,
+    policy_present: c_int,
+    max_order_notional_cents: i64,
+    failed_scope: *u8,
 ) u8;
-extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8) usize;
+extern fn tkpoly_order_exposure(
+    o: *const audit_mod.TkEventOrderIntent,
+    exposure: *const audit_mod.TkPortExposureMsg,
+    run_ticker_buys_cents: i64,
+    run_sector_buys_cents: i64,
+    max_ticker_bps: u16,
+    max_sector_bps: u16,
+    failed_scope: *u8,
+    ticker_post_cents: *i64,
+    sector_post_cents: *i64,
+) u8;
+extern fn tkpoly_policy_update_helper(
+    decision: u8,
+    is_duplicate: c_int,
+    op: u8,
+    actor_role: u8,
+    currency: u8,
+    policy_present: c_int,
+    result: *u8,
+) u8;
+extern fn tkpoly_upstream_verdict_preserved(decision: u8) c_int;
+extern fn tk_topob_tickoni_tile_scratch_footprint(tile_name: [*:0]const u8, event_count: u64) usize;
 
 // ---------------------------------------------------------------------------
 // Public Zig wrappers.
@@ -69,7 +90,7 @@ pub fn getPolicyRunUnprivilegedInit() ?*anyopaque {
 
 /// Returns the scratch footprint (in bytes) for the tkpoly tile.
 pub fn policyScratchFootprint() usize {
-    return tkpoly_tile_scratch_footprint();
+    return tkpoly_tile_scratch_footprint(0);
 }
 
 /// Returns the alignment (in bytes) of the tkpoly tile's scratch object —
@@ -78,34 +99,101 @@ pub fn policyScratchAlign() usize {
     return tkpoly_tile_scratch_align();
 }
 
-/// Sets the policy limit in cents for this process.
-///
-/// Zero is a valid configured policy limit; callers must set it explicitly.
-pub fn setPolicyLimitCents(policy_limit_cents: i64) void {
-    tkpoly_set_policy_limit_cents(policy_limit_cents);
-}
+pub const OrderOutcome = struct { outcome: u8, failed_scope: u8 };
 
-/// Sets the event count for this process.
-///
-/// This value gates the tile's shutdown when it processes N events.
-/// The supervisor and every child must pass the identical value.
-pub fn setEventCount(event_count: u64) void {
-    tkpoly_set_event_count(event_count);
-}
-
-/// Evaluates the preserved tkpoly outcome chain without mutating tile state.
-pub fn policyOutcome(
+/// An order intent's precheck under the policy tkpoly holds for its currency:
+/// malformed > duplicate > unsupported currency or no policy (deny, scope
+/// POLICY) > notional <= 0 or above the per-order limit (deny, scope
+/// NOTIONAL_PER_ORDER) > allow. Mirrors `tkpoly_order_precheck`.
+pub fn orderPrecheck(
     incoming_decision: u8,
     is_duplicate: bool,
-    amount_cents: i64,
-    policy_limit_cents: i64,
-) u8 {
-    return tkpoly_policy_helper(
+    intent: *const audit_mod.TkEventOrderIntent,
+    policy_present: bool,
+    max_order_notional_cents: i64,
+) OrderOutcome {
+    var scope: u8 = 0;
+    const outcome = tkpoly_order_precheck(incoming_decision, @intFromBool(is_duplicate), intent, @intFromBool(policy_present), max_order_notional_cents, &scope);
+    return .{ .outcome = outcome, .failed_scope = scope };
+}
+
+pub const ExposureOutcome = struct { outcome: u8, failed_scope: u8, ticker_post_cents: i64, sector_post_cents: i64 };
+
+/// A buy's concentration check on tkport's reply. Mirrors
+/// `tkpoly_order_exposure`.
+pub fn orderExposure(
+    intent: *const audit_mod.TkEventOrderIntent,
+    exposure: *const audit_mod.TkPortExposureMsg,
+    run_ticker_buys_cents: i64,
+    run_sector_buys_cents: i64,
+    max_ticker_bps: u16,
+    max_sector_bps: u16,
+) ExposureOutcome {
+    var out: ExposureOutcome = .{ .outcome = 0, .failed_scope = 0, .ticker_post_cents = 0, .sector_post_cents = 0 };
+    out.outcome = tkpoly_order_exposure(intent, exposure, run_ticker_buys_cents, run_sector_buys_cents, max_ticker_bps, max_sector_bps, &out.failed_scope, &out.ticker_post_cents, &out.sector_post_cents);
+    return out;
+}
+
+/// True when tkpoly keeps an upstream verdict instead of deciding: deny,
+/// require_approval, escalate or require_more_evidence (SEC-23).
+pub fn upstreamVerdictPreserved(decision: u8) bool {
+    return tkpoly_upstream_verdict_preserved(decision) != 0;
+}
+
+/// tkpoly's CNC app slots (tk_cnc_app.h). The limit gauge of the currency with
+/// wire code `c` is at `cnc_slot_limit0 + c - 1`.
+pub const cnc_slot_allowed: u8 = audit_mod.TK_CNC_TKPOLY_ALLOWED;
+pub const cnc_slot_denied: u8 = audit_mod.TK_CNC_TKPOLY_DENIED;
+pub const cnc_slot_updates_applied: u8 = audit_mod.TK_CNC_TKPOLY_UPDATES_APPLIED;
+pub const cnc_slot_updates_denied: u8 = audit_mod.TK_CNC_TKPOLY_UPDATES_DENIED;
+pub const cnc_slot_policy_version: u8 = audit_mod.TK_CNC_TKPOLY_POLICY_VERSION;
+pub const cnc_slot_limit0: u8 = audit_mod.TK_CNC_TKPOLY_LIMIT0;
+
+/// The policy update wire values (shim/tk_event_wire.h), for producers and
+/// tests: the kind, the operations, the one role authorized to change the
+/// policy (an event-level TkEvent.actor_role) and the results tkpoly stamps.
+pub const kind_policy_update: u8 = audit_mod.TK_EVENT_KIND_POLICY_UPDATE;
+/// The order intent wire values: the kind and its sides.
+pub const kind_order_intent: u8 = audit_mod.TK_EVENT_KIND_ORDER_INTENT;
+/// The agent tier update kind: only `role_admin` may change tkagnt's tier.
+pub const kind_agent_tier_update: u8 = audit_mod.TK_EVENT_KIND_AGENT_TIER_UPDATE;
+pub const side_buy: u8 = audit_mod.TK_ORDER_SIDE_BUY;
+pub const side_sell: u8 = audit_mod.TK_ORDER_SIDE_SELL;
+pub const op_create: u8 = audit_mod.TK_POLICY_OP_CREATE;
+pub const op_update: u8 = audit_mod.TK_POLICY_OP_UPDATE;
+pub const op_delete: u8 = audit_mod.TK_POLICY_OP_DELETE;
+pub const role_admin: u8 = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+pub const result_applied: u8 = audit_mod.TK_POLICY_RESULT_APPLIED;
+pub const result_denied_role: u8 = audit_mod.TK_POLICY_RESULT_DENIED_ROLE;
+pub const result_denied_exists: u8 = audit_mod.TK_POLICY_RESULT_DENIED_EXISTS;
+pub const result_denied_absent: u8 = audit_mod.TK_POLICY_RESULT_DENIED_ABSENT;
+pub const result_denied_op: u8 = audit_mod.TK_POLICY_RESULT_DENIED_OP;
+pub const result_denied_currency: u8 = audit_mod.TK_POLICY_RESULT_DENIED_CURRENCY;
+
+pub const PolicyUpdateOutcome = struct { outcome: u8, result: u8 };
+
+/// A policy update's outcome and result code: malformed > duplicate >
+/// unsupported currency > actor role > state of that currency's policy.
+/// Mirrors `tkpoly_policy_update_helper`.
+pub fn policyUpdateOutcome(
+    incoming_decision: u8,
+    is_duplicate: bool,
+    op: u8,
+    actor_role: u8,
+    currency: u8,
+    policy_present: bool,
+) PolicyUpdateOutcome {
+    var result: u8 = 0;
+    const outcome = tkpoly_policy_update_helper(
         incoming_decision,
         @intFromBool(is_duplicate),
-        amount_cents,
-        policy_limit_cents,
+        op,
+        actor_role,
+        currency,
+        @intFromBool(policy_present),
+        &result,
     );
+    return .{ .outcome = outcome, .result = result };
 }
 
 // ---------------------------------------------------------------------------
@@ -145,7 +233,7 @@ test "tkpoly scratch align — footprint is a whole number of alignment units" {
     // alignment leaves the next object's offset depending on the slack.
     try std.testing.expectEqual(
         @as(usize, 0),
-        tkpoly_tile_scratch_footprint() % tkpoly_tile_scratch_align(),
+        tkpoly_tile_scratch_footprint(0) % tkpoly_tile_scratch_align(),
     );
 }
 
@@ -155,14 +243,14 @@ test "tkpoly tile identity — init callbacks are non-null" {
 }
 
 test "tkpoly scratch footprint — returns deterministic value > 1" {
-    const footprint = tkpoly_tile_scratch_footprint();
+    const footprint = tkpoly_tile_scratch_footprint(0);
     try std.testing.expect(footprint > 1);
-    try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint());
+    try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint(0));
 }
 
 test "tkpoly scratch footprint — topob wrapper matches direct call" {
-    const direct = tkpoly_tile_scratch_footprint();
-    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkpoly");
+    const direct = tkpoly_tile_scratch_footprint(0);
+    const via_topob = tk_topob_tickoni_tile_scratch_footprint("tkpoly", 0);
     try std.testing.expectEqual(direct, via_topob);
 }
 
@@ -171,20 +259,13 @@ test "tkpoly scratch footprint — fixed across behavior configuration" {
     const alignment = policyScratchAlign();
 
     for ([_]u64{ 0, 1, 32 }) |event_count| {
-        setEventCount(event_count);
-        for ([_]i64{ std.math.minInt(i64), -1, 0, 1, std.math.maxInt(i64) }) |limit| {
-            setPolicyLimitCents(limit);
-            try std.testing.expectEqual(footprint, policyScratchFootprint());
-            try std.testing.expectEqual(@as(usize, 0), policyScratchFootprint() % alignment);
-        }
+        try std.testing.expectEqual(footprint, tkpoly_tile_scratch_footprint(event_count));
+        try std.testing.expectEqual(@as(usize, 0), tkpoly_tile_scratch_footprint(event_count) % alignment);
     }
 }
 
 // ---------------------------------------------------------------------------
-// P2.4 — Pure policy helper unit tests.
-//
-// Branch precedence: malformed > duplicate > high-amount.
-// High-amount check: signed comparison amount_cents > limit.
+// Pure decision helper unit tests (order intent, agent request, policy update).
 // ---------------------------------------------------------------------------
 
 // Import the C enum constants (translate-c from audit_schema.h).
@@ -194,78 +275,6 @@ const POLICY_ALLOW = audit_mod.POLICY_ALLOW;
 const POLICY_DENY = audit_mod.POLICY_DENY;
 const POLICY_MALFORMED_DROP = audit_mod.POLICY_MALFORMED_DROP;
 const POLICY_DUPLICATE_DROP = audit_mod.POLICY_DUPLICATE_DROP;
-
-test "tkpoly policy helper — malformed-plus-duplicate/high-amount => MALFORMED_DROP" {
-    const got = policyOutcome(POLICY_MALFORMED_DROP, true, std.math.maxInt(i64), 1);
-    try std.testing.expectEqual(POLICY_MALFORMED_DROP, got);
-}
-
-test "tkpoly policy helper — duplicate-plus-high-amount => DUPLICATE_DROP" {
-    const got = policyOutcome(POLICY_ALLOW, true, std.math.maxInt(i64), 1);
-    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, got);
-}
-
-test "tkpoly policy helper — limit-minus-one => ALLOW" {
-    const got = policyOutcome(POLICY_ALLOW, false, 49, 50);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — equality => ALLOW" {
-    const got = policyOutcome(POLICY_ALLOW, false, 50, 50);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — limit-plus-one => DENY" {
-    const got = policyOutcome(POLICY_ALLOW, false, 51, 50);
-    try std.testing.expectEqual(POLICY_DENY, got);
-}
-
-test "tkpoly policy helper — negative amount => signed comparison" {
-    // -100 > 50 is false (negative < positive) → ALLOW
-    const got = policyOutcome(POLICY_ALLOW, false, -100, 50);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — negative amount within limit => ALLOW" {
-    // -30 > 50 is false → ALLOW
-    const got = policyOutcome(POLICY_ALLOW, false, -30, 50);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — negative limit => deny positive amounts" {
-    const got = policyOutcome(POLICY_ALLOW, false, 1, -1);
-    try std.testing.expectEqual(POLICY_DENY, got);
-}
-
-test "tkpoly policy helper — negative limit + zero amount => DENY" {
-    // 0 > -1 is true → DENY (signed comparison)
-    const got = policyOutcome(POLICY_ALLOW, false, 0, -1);
-    try std.testing.expectEqual(POLICY_DENY, got);
-}
-
-test "tkpoly policy helper — signed extrema i64::MIN amount (overflow-safe)" {
-    // LLONG_MIN = -9223372036854775808. -amount overflows back to LLONG_MIN in
-    // two's complement. LLONG_MIN > 50 is false (it's negative), so ALLOW.
-    // This tests that the C code handles the edge case without UB in fixture
-    // construction.
-    const got = policyOutcome(POLICY_ALLOW, false, std.math.minInt(i64), 50);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — signed extrema i64::MAX amount => DENY" {
-    const got = policyOutcome(POLICY_ALLOW, false, std.math.maxInt(i64), 50);
-    try std.testing.expectEqual(POLICY_DENY, got);
-}
-
-test "tkpoly policy helper — zero amount with positive limit => ALLOW" {
-    const got = policyOutcome(POLICY_ALLOW, false, 0, 100);
-    try std.testing.expectEqual(POLICY_ALLOW, got);
-}
-
-test "tkpoly policy helper — duplicate overrides deny => DUPLICATE_DROP" {
-    const got = policyOutcome(POLICY_DENY, true, 50, 100);
-    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, got);
-}
 
 extern fn tkpoly_agent_request_helper(decision: u8, is_duplicate: c_int) u8;
 
@@ -277,113 +286,283 @@ test "tkpoly agent-request helper — malformed > duplicate > allow, never an am
     try std.testing.expectEqual(@as(u8, 0), tkpoly_agent_request_helper(0, 0));
 }
 
-// ---------------------------------------------------------------------------
-// P2.5 — Zig FFI parity: pure Zig policy mirrors the C helper.
-//
-// policyOutcomeZig() is the retained Zig implementation that must always
-// produce the same result as the C helper.  Parity tests cover the same
-// cases the C helper was tested above plus a bulk sweep over small
-// amounts/limits to catch divergences.
-// ---------------------------------------------------------------------------
+extern fn tkpoly_agent_tier_update_helper(decision: u8, is_duplicate: c_int, actor_role: u8) u8;
 
-/// Pure Zig implementation of the tkpoly outcome chain.
-/// Branch precedence: malformed > duplicate > high-amount.
-/// High-amount check: signed comparison amount_cents > limit,
-/// matching the C helper exactly.
-pub fn policyOutcomeZig(
-    incoming_decision: u8,
-    is_duplicate: bool,
-    amount_cents: i64,
-    policy_limit_cents: i64,
-) u8 {
-    // Branch precedence: malformed > duplicate > high-amount.
-    if (incoming_decision == POLICY_MALFORMED_DROP) return POLICY_MALFORMED_DROP;
-    if (is_duplicate) return POLICY_DUPLICATE_DROP;
-
-    if (amount_cents > policy_limit_cents) return POLICY_DENY;
-    return POLICY_ALLOW;
-}
-
-test "tkpoly FFI parity — malformed-plus-duplicate/high-amount" {
-    const c_got = policyOutcome(POLICY_MALFORMED_DROP, true, std.math.maxInt(i64), 1);
-    const z_got = policyOutcomeZig(POLICY_MALFORMED_DROP, true, std.math.maxInt(i64), 1);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — duplicate-plus-high-amount" {
-    const c_got = policyOutcome(POLICY_ALLOW, true, std.math.maxInt(i64), 1);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, true, std.math.maxInt(i64), 1);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — limit-minus-one" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, 49, 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, 49, 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — equality" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, 50, 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, 50, 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — limit-plus-one" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, 51, 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, 51, 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — negative amount exceeds limit" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, -100, 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, -100, 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — negative amount within limit" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, -30, 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, -30, 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — negative limit" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, 1, -1);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, 1, -1);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — negative limit + zero amount" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, 0, -1);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, 0, -1);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — signed extrema i64::MIN" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, std.math.minInt(i64), 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, std.math.minInt(i64), 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — signed extrema i64::MAX" {
-    const c_got = policyOutcome(POLICY_ALLOW, false, std.math.maxInt(i64), 50);
-    const z_got = policyOutcomeZig(POLICY_ALLOW, false, std.math.maxInt(i64), 50);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — duplicate overrides deny" {
-    const c_got = policyOutcome(POLICY_DENY, true, 50, 100);
-    const z_got = policyOutcomeZig(POLICY_DENY, true, 50, 100);
-    try std.testing.expectEqual(c_got, z_got);
-}
-
-test "tkpoly FFI parity — bulk sweep (amount, limit)" {
-    // Exhaustive sweep over small amounts and limits to catch boundary
-    // divergences between C and Zig implementations.
-    for ([_]i64{ -10, -5, -2, -1, 0, 1, 2, 5, 10 }) |amt| {
-        for ([_]i64{ -2, -1, 0, 1, 2, 5, 10, 50 }) |lim| {
-            const c_got = policyOutcome(POLICY_ALLOW, false, amt, lim);
-            const z_got = policyOutcomeZig(POLICY_ALLOW, false, amt, lim);
-            try std.testing.expectEqual(c_got, z_got);
-        }
+test "tkpoly agent tier update helper — malformed > duplicate > policy_admin only" {
+    const admin = audit_mod.TK_ACTOR_ROLE_POLICY_ADMIN;
+    try std.testing.expectEqual(@as(u8, POLICY_MALFORMED_DROP), tkpoly_agent_tier_update_helper(POLICY_MALFORMED_DROP, 1, admin));
+    try std.testing.expectEqual(@as(u8, POLICY_DUPLICATE_DROP), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 1, admin));
+    try std.testing.expectEqual(@as(u8, POLICY_ALLOW), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 0, admin));
+    var role: u8 = 0;
+    while (role < audit_mod.TK_ACTOR_ROLE_CNT) : (role += 1) {
+        if (role == admin) continue;
+        try std.testing.expectEqual(@as(u8, POLICY_DENY), tkpoly_agent_tier_update_helper(POLICY_ALLOW, 0, role));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Policy CRUD (plans/v2.NN-sXX-tkpoly-policy-crud.md)
+// ---------------------------------------------------------------------------
+
+const OP_CREATE = op_create;
+const OP_UPDATE = op_update;
+const OP_DELETE = op_delete;
+const ROLE_ADMIN = role_admin;
+const RESULT_APPLIED = result_applied;
+const RESULT_ROLE = result_denied_role;
+const RESULT_EXISTS = result_denied_exists;
+const RESULT_ABSENT = result_denied_absent;
+const RESULT_CURRENCY = result_denied_currency;
+
+// Currency wire codes (tk_currency.h). The supported set is 1 ..
+// TK_CURRENCY_CNT-1; NONE and anything at or past CNT is unsupported.
+const USD: u8 = audit_mod.TK_CURRENCY_USD;
+const CURRENCY_NONE: u8 = audit_mod.TK_CURRENCY_NONE;
+const CURRENCY_CNT: u8 = audit_mod.TK_CURRENCY_CNT;
+const unsupported_currencies = [_]u8{ CURRENCY_NONE, CURRENCY_CNT, CURRENCY_CNT + 1, 0xff };
+
+const SCOPE_NONE: u8 = audit_mod.TK_ORDER_SCOPE_NONE;
+const SCOPE_POLICY: u8 = audit_mod.TK_ORDER_SCOPE_POLICY;
+const SCOPE_NOTIONAL: u8 = audit_mod.TK_ORDER_SCOPE_NOTIONAL_PER_ORDER;
+const SCOPE_EXPOSURE: u8 = audit_mod.TK_ORDER_SCOPE_PORTFOLIO_EXPOSURE;
+const SCOPE_TICKER: u8 = audit_mod.TK_ORDER_SCOPE_TICKER_CONCENTRATION;
+const SCOPE_SECTOR: u8 = audit_mod.TK_ORDER_SCOPE_SECTOR_CONCENTRATION;
+
+fn order(currency: u8, notional_cents: i64, sector: u8) audit_mod.TkEventOrderIntent {
+    var o = std.mem.zeroes(audit_mod.TkEventOrderIntent);
+    o.notional_cents = notional_cents;
+    o.account_id = 7;
+    o.currency = currency;
+    o.side = audit_mod.TK_ORDER_SIDE_BUY;
+    o.sector = sector;
+    @memcpy(o.ticker[0..4], "NVDA");
+    return o;
+}
+
+const IT: u8 = audit_mod.TK_GICS_SECTOR_INFORMATION_TECHNOLOGY;
+const MULTI: u8 = audit_mod.TK_GICS_SECTOR_MULTI_SECTOR;
+
+fn held(account_value: i64, ticker: i64, sector: i64) audit_mod.TkPortExposureMsg {
+    var e = std.mem.zeroes(audit_mod.TkPortExposureMsg);
+    e.present = 1;
+    e.account_value_cents = account_value;
+    e.ticker_holding_cents = ticker;
+    e.sector_holding_cents = sector;
+    return e;
+}
+
+test "tkpoly order: no policy denies with scope policy, whatever the notional" {
+    for ([_]i64{ 1, std.math.maxInt(i64) }) |n| {
+        const o = order(USD, n, IT);
+        const got = orderPrecheck(POLICY_ALLOW, false, &o, false, 0);
+        try std.testing.expectEqual(POLICY_DENY, got.outcome);
+        try std.testing.expectEqual(SCOPE_POLICY, got.failed_scope);
+    }
+}
+
+test "tkpoly order: malformed and duplicate keep precedence and name no scope" {
+    const o = order(USD, 1, IT);
+    try std.testing.expectEqual(OrderOutcome{ .outcome = POLICY_MALFORMED_DROP, .failed_scope = SCOPE_NONE }, orderPrecheck(POLICY_MALFORMED_DROP, true, &o, false, 0));
+    try std.testing.expectEqual(OrderOutcome{ .outcome = POLICY_DUPLICATE_DROP, .failed_scope = SCOPE_NONE }, orderPrecheck(POLICY_ALLOW, true, &o, false, 0));
+}
+
+test "tkpoly order: the per-order notional limit decides, equality allows" {
+    const at = order(USD, 1_000, IT);
+    try std.testing.expectEqual(OrderOutcome{ .outcome = POLICY_ALLOW, .failed_scope = SCOPE_NONE }, orderPrecheck(POLICY_ALLOW, false, &at, true, 1_000));
+    const over = order(USD, 1_001, IT);
+    try std.testing.expectEqual(OrderOutcome{ .outcome = POLICY_DENY, .failed_scope = SCOPE_NOTIONAL }, orderPrecheck(POLICY_ALLOW, false, &over, true, 1_000));
+}
+
+test "tkpoly order: a ticker at exactly its cap is allowed, one cent over is denied" {
+    // 5% of 100_000 is 5_000: holding 3_000 + this run 1_000 + order 1_000.
+    const o = order(USD, 1_000, IT);
+    const e = held(100_000, 3_000, 3_000);
+    const at = orderExposure(&o, &e, 1_000, 1_000, 500, 2_000);
+    try std.testing.expectEqual(POLICY_ALLOW, at.outcome);
+    try std.testing.expectEqual(@as(i64, 5_000), at.ticker_post_cents);
+    try std.testing.expectEqual(@as(i64, 5_000), at.sector_post_cents);
+    const over = orderExposure(&o, &e, 1_001, 1_001, 500, 2_000);
+    try std.testing.expectEqual(POLICY_DENY, over.outcome);
+    try std.testing.expectEqual(SCOPE_TICKER, over.failed_scope);
+    try std.testing.expectEqual(@as(i64, 5_001), over.ticker_post_cents);
+}
+
+test "tkpoly order: a sector at exactly its cap is allowed, one cent over is denied" {
+    // 20% of 100_000 is 20_000; the ticker stays under its 5%.
+    const o = order(USD, 1_000, IT);
+    const at = orderExposure(&o, &held(100_000, 0, 19_000), 0, 0, 500, 2_000);
+    try std.testing.expectEqual(POLICY_ALLOW, at.outcome);
+    const over = orderExposure(&o, &held(100_000, 0, 19_001), 0, 0, 500, 2_000);
+    try std.testing.expectEqual(POLICY_DENY, over.outcome);
+    try std.testing.expectEqual(SCOPE_SECTOR, over.failed_scope);
+    try std.testing.expectEqual(@as(i64, 20_001), over.sector_post_cents);
+}
+
+test "tkpoly order: multi_sector is exempt from the sector cap, not the ticker cap" {
+    const o = order(USD, 1_000, MULTI);
+    const free = orderExposure(&o, &held(100_000, 0, 100_000), 0, 50_000, 500, 2_000);
+    try std.testing.expectEqual(POLICY_ALLOW, free.outcome);
+    try std.testing.expectEqual(@as(i64, 0), free.sector_post_cents);
+    const capped = orderExposure(&o, &held(100_000, 4_001, 0), 0, 0, 500, 2_000);
+    try std.testing.expectEqual(POLICY_DENY, capped.outcome);
+    try std.testing.expectEqual(SCOPE_TICKER, capped.failed_scope);
+}
+
+test "tkpoly order: an account tkport does not hold is denied with scope portfolio_exposure" {
+    const o = order(USD, 1, IT);
+    const none = std.mem.zeroes(audit_mod.TkPortExposureMsg);
+    const got = orderExposure(&o, &none, 0, 0, 10_000, 10_000);
+    try std.testing.expectEqual(POLICY_DENY, got.outcome);
+    try std.testing.expectEqual(SCOPE_EXPOSURE, got.failed_scope);
+}
+
+test "tkpoly order: an inconsistent reply is denied, never trusted" {
+    const o = order(USD, 1, IT);
+    // A holding above the account value, a negative value, present > 1.
+    for ([_]audit_mod.TkPortExposureMsg{ held(100, 101, 0), held(-1, 0, 0), blk: {
+        var e = held(100, 0, 0);
+        e.present = 2;
+        break :blk e;
+    } }) |e| {
+        const got = orderExposure(&o, &e, 0, 0, 10_000, 10_000);
+        try std.testing.expectEqual(POLICY_DENY, got.outcome);
+        try std.testing.expectEqual(SCOPE_EXPOSURE, got.failed_scope);
+    }
+}
+
+test "tkpoly order: overflow in the exposure sum or the cap product denies" {
+    const o = order(USD, std.math.maxInt(i64), IT);
+    const got = orderExposure(&o, &held(std.math.maxInt(i64), 1, 1), 0, 0, 10_000, 10_000);
+    try std.testing.expectEqual(POLICY_DENY, got.outcome);
+    try std.testing.expectEqual(SCOPE_TICKER, got.failed_scope);
+}
+
+test "tkpoly policy update: only the admin role changes the policy" {
+    for ([_]u8{ 0, 2, 255 }) |role| {
+        const got = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, role, USD, false);
+        try std.testing.expectEqual(POLICY_DENY, got.outcome);
+        try std.testing.expectEqual(RESULT_ROLE, got.result);
+    }
+    const ok = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, USD, false);
+    try std.testing.expectEqual(POLICY_ALLOW, ok.outcome);
+    try std.testing.expectEqual(RESULT_APPLIED, ok.result);
+}
+
+test "tkpoly policy update: create needs no policy, update and delete need one" {
+    const create_present = policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, USD, true);
+    try std.testing.expectEqual(POLICY_DENY, create_present.outcome);
+    try std.testing.expectEqual(RESULT_EXISTS, create_present.result);
+    for ([_]u8{ OP_UPDATE, OP_DELETE }) |op| {
+        const absent = policyUpdateOutcome(POLICY_ALLOW, false, op, ROLE_ADMIN, USD, false);
+        try std.testing.expectEqual(POLICY_DENY, absent.outcome);
+        try std.testing.expectEqual(RESULT_ABSENT, absent.result);
+        const present = policyUpdateOutcome(POLICY_ALLOW, false, op, ROLE_ADMIN, USD, true);
+        try std.testing.expectEqual(POLICY_ALLOW, present.outcome);
+        try std.testing.expectEqual(RESULT_APPLIED, present.result);
+    }
+}
+
+test "tkpoly policy update: malformed and duplicate precede the role check and apply nothing" {
+    const malformed = policyUpdateOutcome(POLICY_MALFORMED_DROP, true, OP_CREATE, 0, USD, false);
+    try std.testing.expectEqual(POLICY_MALFORMED_DROP, malformed.outcome);
+    try std.testing.expectEqual(@as(u8, 0), malformed.result);
+    const duplicate = policyUpdateOutcome(POLICY_ALLOW, true, OP_CREATE, ROLE_ADMIN, USD, false);
+    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, duplicate.outcome);
+    try std.testing.expectEqual(@as(u8, 0), duplicate.result);
+}
+
+test "tkpoly policy update: an unknown operation is denied, never applied" {
+    const got = policyUpdateOutcome(POLICY_ALLOW, false, 0, ROLE_ADMIN, USD, true);
+    try std.testing.expectEqual(POLICY_DENY, got.outcome);
+    try std.testing.expectEqual(result_denied_op, got.result);
+}
+
+// ---------------------------------------------------------------------------
+// SEC-23 — upstream verdicts, amount and currency (plans/sec-23-tkpoly-decision-gaps.md)
+// ---------------------------------------------------------------------------
+
+test "SEC-23 order: a non-positive notional is denied even within a present policy" {
+    for ([_]i64{ 0, -1, -100, std.math.minInt(i64) }) |n| {
+        const o = order(USD, n, IT);
+        try std.testing.expectEqual(POLICY_DENY, orderPrecheck(POLICY_ALLOW, false, &o, true, 1_000).outcome);
+        try std.testing.expectEqual(POLICY_DENY, orderPrecheck(POLICY_ALLOW, false, &o, true, std.math.maxInt(i64)).outcome);
+    }
+    const smallest = order(USD, 1, IT);
+    try std.testing.expectEqual(POLICY_ALLOW, orderPrecheck(POLICY_ALLOW, false, &smallest, true, 1_000).outcome);
+}
+
+test "SEC-23 order: every supported currency is decided by its own limit" {
+    var code: u8 = 1;
+    while (code < CURRENCY_CNT) : (code += 1) {
+        try std.testing.expectEqual(POLICY_ALLOW, orderPrecheck(POLICY_ALLOW, false, &order(code, 500, IT), true, 500).outcome);
+        try std.testing.expectEqual(POLICY_DENY, orderPrecheck(POLICY_ALLOW, false, &order(code, 501, IT), true, 500).outcome);
+        try std.testing.expectEqual(POLICY_DENY, orderPrecheck(POLICY_ALLOW, false, &order(code, 1, IT), false, 0).outcome);
+    }
+}
+
+test "SEC-23 order: an unsupported currency is denied even with a policy present" {
+    for (unsupported_currencies) |code| {
+        const got = orderPrecheck(POLICY_ALLOW, false, &order(code, 1, IT), true, std.math.maxInt(i64));
+        try std.testing.expectEqual(POLICY_DENY, got.outcome);
+        try std.testing.expectEqual(SCOPE_POLICY, got.failed_scope);
+    }
+}
+
+test "SEC-23 order: malformed and duplicate precede the currency and notional checks" {
+    for (unsupported_currencies) |code| {
+        try std.testing.expectEqual(POLICY_MALFORMED_DROP, orderPrecheck(POLICY_MALFORMED_DROP, true, &order(code, 0, IT), false, 0).outcome);
+        try std.testing.expectEqual(POLICY_DUPLICATE_DROP, orderPrecheck(POLICY_ALLOW, true, &order(code, 0, IT), false, 0).outcome);
+    }
+    try std.testing.expectEqual(POLICY_DUPLICATE_DROP, orderPrecheck(POLICY_ALLOW, true, &order(USD, -1, IT), true, 1_000).outcome);
+}
+
+test "SEC-23 policy update: an unsupported currency is denied with DENIED_CURRENCY, before the role" {
+    for (unsupported_currencies) |code| {
+        for ([_]u8{ OP_CREATE, OP_UPDATE, OP_DELETE }) |op| {
+            const admin = policyUpdateOutcome(POLICY_ALLOW, false, op, ROLE_ADMIN, code, false);
+            try std.testing.expectEqual(POLICY_DENY, admin.outcome);
+            try std.testing.expectEqual(RESULT_CURRENCY, admin.result);
+            const other = policyUpdateOutcome(POLICY_ALLOW, false, op, 0, code, true);
+            try std.testing.expectEqual(POLICY_DENY, other.outcome);
+            try std.testing.expectEqual(RESULT_CURRENCY, other.result);
+        }
+        const malformed = policyUpdateOutcome(POLICY_MALFORMED_DROP, false, OP_CREATE, ROLE_ADMIN, code, false);
+        try std.testing.expectEqual(POLICY_MALFORMED_DROP, malformed.outcome);
+        try std.testing.expectEqual(@as(u8, 0), malformed.result);
+        const duplicate = policyUpdateOutcome(POLICY_ALLOW, true, OP_CREATE, ROLE_ADMIN, code, false);
+        try std.testing.expectEqual(POLICY_DUPLICATE_DROP, duplicate.outcome);
+        try std.testing.expectEqual(@as(u8, 0), duplicate.result);
+    }
+}
+
+test "SEC-23 policy update: every supported currency can be created, updated and deleted" {
+    var code: u8 = 1;
+    while (code < CURRENCY_CNT) : (code += 1) {
+        try std.testing.expectEqual(RESULT_APPLIED, policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, code, false).result);
+        try std.testing.expectEqual(RESULT_EXISTS, policyUpdateOutcome(POLICY_ALLOW, false, OP_CREATE, ROLE_ADMIN, code, true).result);
+        try std.testing.expectEqual(RESULT_APPLIED, policyUpdateOutcome(POLICY_ALLOW, false, OP_UPDATE, ROLE_ADMIN, code, true).result);
+        try std.testing.expectEqual(RESULT_APPLIED, policyUpdateOutcome(POLICY_ALLOW, false, OP_DELETE, ROLE_ADMIN, code, true).result);
+        try std.testing.expectEqual(RESULT_ABSENT, policyUpdateOutcome(POLICY_ALLOW, false, OP_DELETE, ROLE_ADMIN, code, false).result);
+    }
+}
+
+test "SEC-23 preserved verdicts: exactly the four restrictive outcomes" {
+    var d: u16 = 0;
+    while (d <= 0xff) : (d += 1) {
+        const decision: u8 = @intCast(d);
+        const want = decision == audit_mod.POLICY_DENY or
+            decision == audit_mod.POLICY_REQUIRE_APPROVAL or
+            decision == audit_mod.POLICY_ESCALATE or
+            decision == audit_mod.POLICY_REQUIRE_MORE_EVIDENCE;
+        try std.testing.expectEqual(want, upstreamVerdictPreserved(decision));
+    }
+    try std.testing.expect(!upstreamVerdictPreserved(POLICY_ALLOW));
+    try std.testing.expect(!upstreamVerdictPreserved(POLICY_MALFORMED_DROP));
+    try std.testing.expect(!upstreamVerdictPreserved(POLICY_DUPLICATE_DROP));
+}
+
+test "SEC-23 CNC: one limit gauge per currency fits the app region" {
+    try std.testing.expectEqual(@as(u8, 4), cnc_slot_policy_version);
+    try std.testing.expectEqual(@as(u8, 5), cnc_slot_limit0);
+    try std.testing.expect(@as(usize, cnc_slot_limit0) + (CURRENCY_CNT - 1) <= audit_mod.TK_CNC_APP_SLOT_CNT);
 }

@@ -5,56 +5,16 @@ const Result = checks.Result;
 const Status = checks.Status;
 const runAll = checks.runAll;
 
+/// The host line every report starts with: OS and architecture. Every
+/// platform runs the same runtime contract (doc/knowledge/platform-tiers.md),
+/// so the report names the host and nothing else: no tier, no degradations,
+/// no excluded tiles.
+const host = @import("host");
+
 /// Format doctor results as text output.
-pub fn formatText(results: []const Result, platform_tier: []const u8, w: anytype) !void {
+pub fn formatText(results: []const Result, w: anytype) !void {
     try w.print("tickoni doctor — host report\n", .{});
-    try w.print("Platform tier: {s}\n", .{platform_tier});
-
-    // Print OS version and architecture from builtin
-    const builtin = @import("builtin");
-    const os_tag = builtin.target.os.tag;
-    const arch = builtin.target.cpu.arch;
-    const os_name = switch (os_tag) {
-        .macos => "macOS",
-        .windows => "Windows",
-        .linux => "Linux",
-        else => "Unknown",
-    };
-    const arch_name = switch (arch) {
-        .x86_64 => "x86_64",
-        .aarch64 => "ARM64",
-        .arm => "ARM",
-        else => @tagName(arch),
-    };
-    try w.print("OS: {s} | arch: {s}\n", .{ os_name, arch_name });
-
-    // Print degraded dimensions for non-Linux-full tiers
-    const is_linux_full = std.mem.eql(u8, platform_tier, "linux_full");
-    if (!is_linux_full) {
-        const parts: [3][2][]const u8 = .{
-            .{ "sandboxing", "disabled" },
-            .{ "shared memory", "disabled" },
-            .{ "networking", "socket path" },
-        };
-        try w.print("Degradations: ", .{});
-        for (parts, 0..) |p, i| {
-            if (i > 0) try w.writeAll(", ");
-            try w.print("{s} ({s})", .{ p[0], p[1] });
-        }
-        try w.print("\n", .{});
-
-        // Print tiles excluded count (known value for retail tiers)
-        const tiles_excluded: usize = blk: {
-            if (std.mem.eql(u8, platform_tier, "unsupported")) {
-                break :blk 100; // all tiles excluded
-            } else {
-                // macOS/Windows retail excludes: replay_proof, sandbox_adapter,
-                // full_linux_tile_runtime, and shared-memory-dependent tiles
-                break :blk 5;
-            }
-        };
-        try w.print("Tiles excluded: {d}\n", .{tiles_excluded});
-    }
+    try w.print("OS: {s} | arch: {s}\n", .{ host.detectOsString(), host.detectArchString() });
 
     try w.print("---\n", .{});
 
@@ -83,7 +43,7 @@ pub fn formatText(results: []const Result, platform_tier: []const u8, w: anytype
 }
 
 /// Format doctor results as JSON output.
-pub fn formatJson(results: []const Result, platform_tier: []const u8, w: anytype) !void {
+pub fn formatJson(results: []const Result, w: anytype) !void {
     var pass_count: usize = 0;
     var warn_count: usize = 0;
     var fail_count: usize = 0;
@@ -96,7 +56,8 @@ pub fn formatJson(results: []const Result, platform_tier: []const u8, w: anytype
     }
 
     try w.writeAll("{\n");
-    try w.print("  \"platform_tier\": \"{s}\",\n", .{platform_tier});
+    try w.print("  \"os\": \"{s}\",\n", .{host.detectOsString()});
+    try w.print("  \"arch\": \"{s}\",\n", .{host.detectArchString()});
     try w.print("  \"result\": \"{s}\",\n", .{
         if (fail_count > 0) "FAIL" else if (warn_count > 0) "WARN" else "PASS",
     });
@@ -122,32 +83,24 @@ pub fn formatJson(results: []const Result, platform_tier: []const u8, w: anytype
     try w.writeAll("}\n");
 }
 
-/// Get the platform tier string for reports.
-pub fn getPlatformTier() []const u8 {
-    const builtin = @import("builtin");
-    const os_tag = builtin.target.os.tag;
-    const arch = builtin.target.cpu.arch;
-    if (os_tag == .macos) return "macos_retail";
-    if (os_tag == .windows) return "windows_retail";
-    if (os_tag == .linux and arch == .x86_64) return "linux_full";
-    if (os_tag == .linux and arch == .aarch64) return "linux_retail";
-    return "unsupported";
-}
-
 /// Format modes for doctor output.
 pub const Format = enum { text, json };
 
-/// Run doctor checks and output in the specified format.
-pub fn runAndFormat(io: std.Io, gpa: std.mem.Allocator, fmt: Format, writer: anytype) !void {
+/// Runs every doctor check once, writes the report in `fmt`, and returns how
+/// many checks failed.
+pub fn runAndFormat(io: std.Io, gpa: std.mem.Allocator, fmt: Format, writer: anytype) !usize {
     var results: [20]Result = undefined;
     const count = runAll(&results, io, gpa);
     const checked_results = results[0..count];
-    const platform_tier = getPlatformTier();
-
     switch (fmt) {
-        .text => try formatText(checked_results, platform_tier, writer),
-        .json => try formatJson(checked_results, platform_tier, writer),
+        .text => try formatText(checked_results, writer),
+        .json => try formatJson(checked_results, writer),
     }
+    var fail_count: usize = 0;
+    for (checked_results) |r| {
+        if (r.status == .fail) fail_count += 1;
+    }
+    return fail_count;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,9 +114,15 @@ test "formatText produces header" {
         Result.initOwnedMessage("os", .pass, "macOS 14.0"),
         Result.initOwnedMessage("zig", .warn, "scaffold"),
     };
-    try formatText(results, "macos_retail", &w);
+    try formatText(results, &w);
     const output = w.buffered();
     try std.testing.expect(std.mem.startsWith(u8, output, "tickoni doctor"));
+    // The host, and no capability tier or degradation: every platform runs
+    // the same runtime contract.
+    try std.testing.expect(std.mem.indexOf(u8, output, "OS: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "tier") == null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "Degradations") == null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "excluded") == null);
 }
 
 test "formatText includes counts" {
@@ -174,7 +133,7 @@ test "formatText includes counts" {
         Result.initOwnedMessage("b", .warn, ""),
         Result.initOwnedMessage("c", .pass, ""),
     };
-    try formatText(results, "linux_full", &w);
+    try formatText(results, &w);
     const output = w.buffered();
     try std.testing.expect(std.mem.indexOf(u8, output, "2 pass") != null);
     try std.testing.expect(std.mem.indexOf(u8, output, "1 warn") != null);
@@ -187,12 +146,15 @@ test "formatJson produces valid JSON structure" {
     const results: []const Result = &.{
         Result.initOwnedMessage("os", .pass, "macOS"),
     };
-    try formatJson(results, "macos_retail", &w);
+    try formatJson(results, &w);
     const output = w.buffered();
     try std.testing.expect(std.mem.startsWith(u8, output, "{"));
     try std.testing.expect(std.mem.endsWith(u8, output, "}\n"));
     try std.testing.expect(std.mem.indexOf(u8, output, "\"checks\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, output, "\"name\": \"os\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "\"os\": ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "\"arch\": ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "platform_tier") == null);
 }
 
 test "formatText with failures shows FAIL result" {
@@ -203,7 +165,7 @@ test "formatText with failures shows FAIL result" {
         Result.initOwnedMessage("zig", .fail, "not found"),
         Result.initOwnedMessage("git", .pass, "git 2.45"),
     };
-    try formatText(results, "linux_full", &w);
+    try formatText(results, &w);
     const output = w.buffered();
     try std.testing.expect(std.mem.indexOf(u8, output, "RESULT: FAIL") != null);
 }
@@ -211,7 +173,7 @@ test "formatText with failures shows FAIL result" {
 test "runAndFormat text mode produces output" {
     var buf: [4096]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try runAndFormat(std.testing.io, std.testing.allocator, .text, &w);
+    _ = try runAndFormat(std.testing.io, std.testing.allocator, .text, &w);
     const output = w.buffered();
     try std.testing.expect(output.len > 0);
     try std.testing.expect(std.mem.startsWith(u8, output, "tickoni doctor"));
@@ -220,7 +182,7 @@ test "runAndFormat text mode produces output" {
 test "runAndFormat json mode produces output" {
     var buf: [4096]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try runAndFormat(std.testing.io, std.testing.allocator, .json, &w);
+    _ = try runAndFormat(std.testing.io, std.testing.allocator, .json, &w);
     const output = w.buffered();
     try std.testing.expect(output.len > 0);
     try std.testing.expect(std.mem.startsWith(u8, output, "{"));
@@ -232,7 +194,7 @@ test "formatJson contains result field" {
     const results: []const Result = &.{
         Result.initOwnedMessage("os", .pass, "macOS"),
     };
-    try formatJson(results, "macos_retail", &w);
+    try formatJson(results, &w);
     const output = w.buffered();
     try std.testing.expect(std.mem.indexOf(u8, output, "\"result\":") != null);
 }

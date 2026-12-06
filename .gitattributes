@@ -4,3 +4,5 @@ src/disco/gui/dist_*/**/* -diff linguist-generated=true
 corpus/** -diff binary
 book/api/metrics-generated.md -diff linguist-generated=true
 src/disco/metrics/generated/** -diff linguist-generated=true
+# Byte-compared audit hash-chain fixtures: keep LF on every checkout.
+*.jsonl text eol=lf

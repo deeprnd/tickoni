@@ -18,16 +18,9 @@ extern fd_topo_run_tile_t TK_DEDU_RUN;
    never need to know the symbol name. */
 extern fd_topo_run_tile_t const * tk_get_dedu_run_tile( void );
 
-/* Query the scratch footprint for the dedu tile without needing a
-   fd_topo_tile_t pointer. */
-extern ulong tkdedu_tile_scratch_footprint( void );
-
-/* Set the dedupe table size for this process.  Must be called before any
-   footprint query, since it participates in workspace layout: the
-   supervisor and every child have to pass the same value (carried in
-   TopologySpec) or their object offsets diverge.  topo_build.build() is
-   the single call site. */
-extern void tkdedu_set_event_count( ulong event_count );
+/* The dedu tile's scratch footprint in a run of `event_count` events,
+   without a topology. */
+extern ulong tkdedu_tile_scratch_footprint( ulong event_count );
 
 /* Query the alignment of the dedu tile's scratch object without needing the
    fd_topo_run_tile_t definition.  Calls through TK_DEDU_RUN.scratch_align, so

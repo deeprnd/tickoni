@@ -113,16 +113,22 @@ test "investment_replay_integration: succeeds with fixture substitutions and no 
     try std.testing.expectEqual(audit.RecordType.source_event, std.meta.activeTag(audit_chain.events[0].payload));
     try std.testing.expectEqual(audit.RecordType.deduplication, std.meta.activeTag(audit_chain.events[2].payload));
     try std.testing.expectEqual(audit.RecordType.case_creation, std.meta.activeTag(audit_chain.events[3].payload));
-    try std.testing.expectEqual(audit.RecordType.proposal, std.meta.activeTag(audit_chain.events[11].payload));
-    try std.testing.expectEqual(audit.RecordType.approval_required, std.meta.activeTag(audit_chain.events[12].payload));
-    try std.testing.expectEqual(audit.RecordType.replay_result, std.meta.activeTag(audit_chain.events[14].payload));
+    try std.testing.expectEqual(audit.RecordType.proposal, std.meta.activeTag(audit_chain.events[10].payload));
+    try std.testing.expectEqual(audit.RecordType.replay_result, std.meta.activeTag(audit_chain.events[11].payload));
+    const model_envelope_id = audit_chain.events[5].header.capability_envelope_id;
+    try std.testing.expect(model_envelope_id != 0);
+    try std.testing.expectEqual(model_envelope_id, audit_chain.events[8].header.capability_envelope_id);
+    for (audit_chain.events, 0..) |event, i| {
+        if (i == 5 or i == 8) continue;
+        try std.testing.expectEqual(@as(u64, 0), event.header.capability_envelope_id);
+    }
     try std.testing.expectEqual(run_id, audit_chain.events[0].header.run_id);
     try std.testing.expectEqual(@as(u64, 0), audit_chain.events[0].header.prev_hash);
     for (audit_chain.events[1..], 1..) |event, i| {
         try std.testing.expectEqual(audit_chain.events[i - 1].header.record_hash, event.header.prev_hash);
     }
-    try std.testing.expectEqual(@as(u64, 0), audit_chain.events[14].payload.replay_result.divergences);
-    try std.testing.expectEqual(@as(u64, 0), audit_chain.events[14].payload.replay_result.first_divergent_seq);
+    try std.testing.expectEqual(@as(u64, 0), audit_chain.events[11].payload.replay_result.divergences);
+    try std.testing.expectEqual(@as(u64, 0), audit_chain.events[11].payload.replay_result.first_divergent_seq);
 }
 
 test "investment_replay_integration: allowed trade audit chain hashes are real and deterministic" {
@@ -180,7 +186,7 @@ test "investment_replay_integration: allowed trade audit chain hashes are real a
     const expected_tile_ids = [_][]const u8{
         rt.tile_ids.tkings.slice(), rt.tile_ids.tknorm.slice(), rt.tile_ids.tkdedu.slice(), rt.tile_ids.tkcase.slice(), rt.tile_ids.tkpoly.slice(),
         rt.tile_ids.tkmodl.slice(), rt.tile_ids.tkadpt.slice(), rt.tile_ids.tkadpt.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkadpt.slice(),
-        rt.tile_ids.tkpoly.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkpoly.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkrepl.slice(),
+        rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkrepl.slice(),
     };
     for (chain.events, expected_tile_ids) |event, expected| {
         try std.testing.expectEqualStrings(expected, std.mem.sliceTo(&event.header.tile_id, 0));
@@ -196,11 +202,8 @@ test "investment_replay_integration: allowed trade audit chain hashes are real a
     try std.testing.expect(chain.events[7].payload.financial_adapter_call.response_hash != 0);
     try std.testing.expect(chain.events[8].payload.proposal.proposal_hash != 0);
     try std.testing.expect(chain.events[9].payload.financial_adapter_call.response_hash != 0);
-    try std.testing.expect(chain.events[10].payload.policy_decision.source_event_hash != 0);
-    try std.testing.expect(chain.events[11].payload.proposal.proposal_hash != 0);
-    try std.testing.expect(chain.events[12].payload.approval_required.proposal_hash != 0);
-    try std.testing.expect(chain.events[13].payload.proposal.proposal_hash != 0);
-    try std.testing.expect(chain.events[14].payload.replay_result.capsule_id != 0);
+    try std.testing.expect(chain.events[10].payload.proposal.proposal_hash != 0);
+    try std.testing.expect(chain.events[11].payload.replay_result.capsule_id != 0);
 
     // The chain is deterministic: identical inputs must produce identical record_hash values.
     const chain2 = investment_audit.buildAllowedTradeChain(
@@ -282,11 +285,11 @@ test "investment_replay_integration: tamper detection reports first divergent ha
         &allowed_result.drift_contract,
         &replay_result,
     );
-    try std.testing.expectEqual(@as(u64, 1), audit_chain.events[14].payload.replay_result.divergences);
-    try std.testing.expectEqual(@as(u64, 7), audit_chain.events[14].payload.replay_result.first_divergent_seq);
+    try std.testing.expectEqual(@as(u64, 1), audit_chain.events[11].payload.replay_result.divergences);
+    try std.testing.expectEqual(@as(u64, 7), audit_chain.events[11].payload.replay_result.first_divergent_seq);
 }
 
-test "gen audit allowed trade jsonl" {
+test "investment_replay_integration: the allowed-trade audit chain matches its committed JSONL fixture" {
     const shouldSkip = false;
     if (shouldSkip) return error.SkipZigTest;
 
@@ -329,23 +332,26 @@ test "gen audit allowed trade jsonl" {
         &no_divergence,
     );
 
+    var generated: std.Io.Writer.Allocating = .init(allocator);
+    defer generated.deinit();
+    for (chain.events) |event| try audit.formatJsonLine(event, &generated.writer);
+
+    // The committed fixture is compared, never silently rewritten: with the
+    // release identity in the record hash, a rewrite on every run would hide
+    // drift (release-identity-and-manifest-story.md, M5).
     const path = "src/tickoni/test/fixtures/investment/scenarios/fixture_audit_allowed_2000.jsonl";
-    const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{ .truncate = true });
-    defer std.Io.File.close(file, std.testing.io);
-
-    var write_buf: [4096]u8 = undefined;
-    var w = std.Io.File.Writer.init(file, std.testing.io, &write_buf);
-    // safe: flush errors here only affect buffer persistence; content is already
-    // written to the file's page cache, and downstream audit-jsonl tests will
-    // fail if the file content is incorrect.
-    defer w.interface.flush() catch |err| std.log.err("defer flush: {any}", .{err});
-
-    for (chain.events) |event| {
-        var line_buf: [4096]u8 = undefined;
-        var lw = std.Io.Writer.fixed(&line_buf);
-        try audit.formatJsonLine(event, &lw);
-        try w.interface.writeAll(lw.buffered());
+    if (rt.test_build.gen_fixtures) {
+        const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{ .truncate = true });
+        defer std.Io.File.close(file, std.testing.io);
+        try file.writePositionalAll(std.testing.io, generated.written(), 0);
+        return;
     }
+    const committed = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, allocator, .limited(64 * 1024));
+    defer allocator.free(committed);
+    std.testing.expectEqualStrings(committed, generated.written()) catch |err| {
+        std.debug.print("{s} differs from the generated chain; review the change and run `just gen-audit-fixtures`\n", .{path});
+        return err;
+    };
 }
 
 test "investment_replay_integration: audit jsonl hash chain is consistent" {
@@ -374,7 +380,7 @@ test "investment_replay_integration: audit jsonl hash chain is consistent" {
     const expected_tile_ids = [_][]const u8{
         rt.tile_ids.tkings.slice(), rt.tile_ids.tknorm.slice(), rt.tile_ids.tkdedu.slice(), rt.tile_ids.tkcase.slice(), rt.tile_ids.tkpoly.slice(),
         rt.tile_ids.tkmodl.slice(), rt.tile_ids.tkadpt.slice(), rt.tile_ids.tkadpt.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkadpt.slice(),
-        rt.tile_ids.tkpoly.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkpoly.slice(), rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkrepl.slice(),
+        rt.tile_ids.tkagnt.slice(), rt.tile_ids.tkrepl.slice(),
     };
 
     var lines = std.mem.tokenizeScalar(u8, raw, '\n');

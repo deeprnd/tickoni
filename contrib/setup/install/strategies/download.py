@@ -248,7 +248,11 @@ class GitHubReleaseStrategy(DownloadInstallStrategy):
             pattern = pattern.replace('{version}', version)
         else:
             url = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
-            result = _run_cmd(['curl', '-sSfL', url])
+            curl_cmd = ['curl', '-sSfL', url]
+            github_token = os.environ.get('GITHUB_TOKEN')
+            if github_token:
+                curl_cmd = ['curl', '-sSfL', '-H', f'Authorization: token {github_token}', url]
+            result = _run_cmd(curl_cmd)
             if result.returncode != 0:
                 print(f"ERROR: could not fetch latest release", file=__import__('sys').stderr)
                 __import__('sys').exit(1)
@@ -294,7 +298,11 @@ class GitHubReleaseStrategy(DownloadInstallStrategy):
 
         import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = _run_cmd(['curl', '-sSfL', 'https://api.github.com/repos/diffblue/cbmc/releases/latest'])
+            curl_cmd = ['curl', '-sSfL', 'https://api.github.com/repos/diffblue/cbmc/releases/latest']
+            github_token = os.environ.get('GITHUB_TOKEN')
+            if github_token:
+                curl_cmd = ['curl', '-sSfL', '-H', f'Authorization: token {github_token}', 'https://api.github.com/repos/diffblue/cbmc/releases/latest']
+            result = _run_cmd(curl_cmd)
             if result.returncode != 0:
                 print(f"ERROR: could not fetch CBMC releases", file=sys.stderr)
                 sys.exit(1)
@@ -310,7 +318,10 @@ class GitHubReleaseStrategy(DownloadInstallStrategy):
             deb_path = Path(tmpdir) / 'cbmc.deb'
             self._download_file(url, deb_path)
 
-            litani_result = _run_cmd(['curl', '-sSfL', 'https://api.github.com/repos/awslabs/aws-build-accumulator/releases/latest'])
+            curl_cmd = ['curl', '-sSfL', 'https://api.github.com/repos/awslabs/aws-build-accumulator/releases/latest']
+            if github_token:
+                curl_cmd = ['curl', '-sSfL', '-H', f'Authorization: token {github_token}', 'https://api.github.com/repos/awslabs/aws-build-accumulator/releases/latest']
+            litani_result = _run_cmd(curl_cmd)
             litani_release = json.loads(litani_result.stdout) if litani_result.returncode == 0 else {'assets': []}
             litani_assets = litani_release.get('assets', [])
             litani_match = [a for a in litani_assets if a['name'].startswith('litani-') and a['name'].endswith('.deb')]

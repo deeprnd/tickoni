@@ -3,7 +3,7 @@
 /// processes pinned to the same CPU — proving shared-core placement means
 /// shared CPU assignment, not a shared process or address space — and the
 /// pipeline still completes correctly. Runs through real
-/// startPaymentPipelineProcess/cpu.validate(), not a mock.
+/// startProcess/cpu.validate(), not a mock.
 const std = @import("std");
 const rt = @import("runtime");
 const tile_ids = rt.tile_ids;
@@ -14,9 +14,13 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the trading policy ahead of the orders: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
-/// Same 9 tiles as topologies.paymentPipelineProcess(), except tkings and
+/// Same 10 tiles as topologies.eventSpineProcess(), except tkings and
 /// tknorm both declare an explicit shared placement on CPU 0.
 const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 0, .name = tile_ids.tkings, .cpu_placement = .{ .shared = 0 } },
@@ -28,6 +32,7 @@ const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric },
     .{ .id = 7, .name = tile_ids.tkdiag },
     .{ .id = 8, .name = tile_ids.tkgate },
+    .{ .id = 9, .name = tile_ids.tkport },
 };
 
 test "process_cpu_placement_integration: two tiles sharing one cpu get distinct pids and still complete" {
@@ -44,7 +49,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     // process-mode channel shape and only override the tile placements.
     const topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     var sup = try Supervisor.init(std.testing.allocator, topo);
@@ -55,8 +60,9 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     var ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&ws_buf),
@@ -65,7 +71,7 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
 
     const report = sup.processPlacementReport().?;
     try std.testing.expectEqual(@as(usize, 2), report.shared_count);
-    try std.testing.expectEqual(@as(usize, 7), report.floating_count);
+    try std.testing.expectEqual(@as(usize, 8), report.floating_count);
     try std.testing.expect(report.shared_core);
 
     const tkings_pid = sup.monitor()[0].pid.?;
@@ -77,16 +83,16 @@ test "process_cpu_placement_integration: two tiles sharing one cpu get distinct 
     const max_polls: u32 = 400; // 2s bound at 5ms per poll
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
     const metrics = sup.snapshotProcessMetrics();
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
-    try std.testing.expectEqual(event_count, metrics.produced);
-    try std.testing.expectEqual(event_count, metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, metrics.audited);
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -114,18 +120,20 @@ test "process_cpu_placement_integration: a malformed (out-of-range) cpu id fails
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &bogus_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     var sup = try Supervisor.init(std.testing.allocator, topo);
     defer sup.deinit();
 
     const port = util.nextMetricPort();
-    try std.testing.expectError(error.CpuIdMalformed, sup.startPaymentPipelineProcess(std.testing.io, .{
+    try std.testing.expectError(error.CpuIdMalformed, sup.startProcess(std.testing.io, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = "bogus",
         .metric_port = port,
@@ -163,10 +171,11 @@ test "process_cpu_placement_integration: shared-core rejected when sharing is no
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &undeclared_collide_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     // Supervisor.init() runs topo.validate(), which calls
@@ -191,10 +200,11 @@ test "process_cpu_placement_integration: exclusive and shared on the same cpu co
         .{ .id = 6, .name = tile_ids.metric },
         .{ .id = 7, .name = tile_ids.tkdiag },
         .{ .id = 8, .name = tile_ids.tkgate },
+        .{ .id = 9, .name = tile_ids.tkport },
     };
     const topo = rt.topology.Topology{
         .tiles = &mixed_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
 
     try std.testing.expectError(error.CpuPlacementConflict, Supervisor.init(std.testing.allocator, topo));
@@ -222,7 +232,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const floating_len = try tmp_floating.dir.realPath(std.testing.io, &floating_path_buf);
     const floating_run_dir = floating_path_buf[0..floating_len];
 
-    const floating_topo = topologies.paymentPipelineProcess();
+    const floating_topo = topologies.eventSpineProcess();
     var floating_sup = try Supervisor.init(std.testing.allocator, floating_topo);
     defer floating_sup.deinit();
 
@@ -230,8 +240,9 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     var floating_ws_buf: [16]u8 = undefined;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&floating_sup, &feed, .{
+    try ingest.startOrderRun(&floating_sup, &feed, .{
         .run_dir = floating_run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&floating_ws_buf),
@@ -241,11 +252,11 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const floating_max_polls: u32 = 400;
     var poll: u32 = 0;
     while (poll < floating_max_polls) : (poll += 1) {
-        if (floating_sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (floating_sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const floating_metrics = floating_sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, floating_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.audited);
     const floating_report_opt = floating_sup.processPlacementReport();
     var floating_seen_pids: [16]std.process.Child.Id = undefined;
     for (floating_sup.monitor(), 0..) |h, i| {
@@ -254,7 +265,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
         floating_seen_pids[i] = pid;
     }
     feed.finish();
-    floating_sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    floating_sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (floating_sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);
@@ -268,7 +279,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
 
     const shared_topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
     var shared_sup = try Supervisor.init(std.testing.allocator, shared_topo);
     defer shared_sup.deinit();
@@ -276,8 +287,9 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     var shared_ws_buf: [16]u8 = undefined;
     var feed2: Harness = .{};
     defer feed2.finish();
-    try ingest.startPaymentRun(&shared_sup, &feed2, .{
+    try ingest.startOrderRun(&shared_sup, &feed2, .{
         .run_dir = shared_run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = util.nextWorkspaceName(&shared_ws_buf),
@@ -287,11 +299,11 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     const shared_max_polls: u32 = 400;
     var poll2: u32 = 0;
     while (poll2 < shared_max_polls) : (poll2 += 1) {
-        if (shared_sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (shared_sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
     const shared_metrics = shared_sup.snapshotProcessMetrics();
-    try std.testing.expectEqual(event_count, shared_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, shared_metrics.audited);
     const shared_report_opt = shared_sup.processPlacementReport();
     var shared_seen_pids: [16]std.process.Child.Id = undefined;
     for (shared_sup.monitor(), 0..) |h, i| {
@@ -300,7 +312,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
         shared_seen_pids[i] = pid;
     }
     feed2.finish();
-    shared_sup.stopProcess(std.testing.io) catch |err| std.log.err("teardown stop: {any}", .{err});
+    shared_sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
     for (shared_sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
         try std.testing.expectEqual(rt.tile.CrashReason.none, h.crashed_because);
@@ -312,7 +324,7 @@ test "process_cpu_placement_integration: shared-core reporting changes placement
     try std.testing.expect(!floating_report_opt.?.shared_core);
     try std.testing.expect(shared_report_opt != null);
     try std.testing.expectEqual(@as(usize, 2), shared_report_opt.?.shared_count);
-    try std.testing.expectEqual(@as(usize, 7), shared_report_opt.?.floating_count);
+    try std.testing.expectEqual(@as(usize, 8), shared_report_opt.?.floating_count);
     try std.testing.expect(shared_report_opt.?.shared_core);
 
     // --- Verify both runs completed successfully with identical counts ---

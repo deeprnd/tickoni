@@ -1,6 +1,6 @@
 const std = @import("std");
 
-/// The ballet.c shim source path used across codec.zig and shims.zig.
+/// The ballet.c shim source path used across link_libs.zig and shims.zig.
 pub const ballet_c = "src/tickoni/c_abi/shim/ballet.c";
 
 /// C shim source files for the Tickoni shim library.
@@ -12,9 +12,11 @@ pub const shim_c_files = &.{
     "os.c",
     "topo_run.c",
     "topob.c",
+    "tk_tiles.c",
     "tile_run.c",
     "tk_audit_stem.c",
     "tk_gate_stem.c",
+    "tk_term_stem.c",
     "tk_ingest_stem.c",
     "tk_normalize_stem.c",
     "tk_dedu_stem.c",
@@ -25,6 +27,7 @@ pub const shim_c_files = &.{
     "tk_case_stem.c",
     "tk_repl_stem.c",
     "tk_pass_stem.c",
+    "tk_port_stem.c",
     "tk_diag_stem.c",
     "ballet.c",
 };
@@ -79,10 +82,23 @@ pub fn shimCFlagsFor(target: std.Target) []const []const u8 {
                 "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
             },
         },
-        .macos => &.{
-            "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",
-            "-DFD_HAS_HOSTED=1", "-DFD_HAS_MACOS=1",   "-DFD_HAS_THREADS=1",
-            "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
+        .macos => switch (target.cpu.arch) {
+            // The x86 flags of the Linux x86_64 shim (same haswell target),
+            // as macos_clang.mk sets for the Firedancer library: without
+            // FD_HAS_X86 the shims count wallclock ns while the library
+            // measures the TSC rate (tile-orchestration.md, "The shims must
+            // count with the library's counter").
+            .x86_64 => &.{
+                "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",       "-DFD_HAS_HOSTED=1",
+                "-DFD_HAS_MACOS=1",  "-DFD_HAS_THREADS=1", "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1",
+                "-DFD_HAS_INT128=1", "-DFD_HAS_DOUBLE=1",  "-DFD_HAS_ALLOCA=1", "-DFD_HAS_X86=1",
+                "-DFD_HAS_SSE=1",    "-DFD_HAS_AVX=1",     unaligned_style,
+            },
+            else => &.{
+                "-std=c17",          "-U__BMI2__",         "-U__LZCNT__",
+                "-DFD_HAS_HOSTED=1", "-DFD_HAS_MACOS=1",   "-DFD_HAS_THREADS=1",
+                "-DFD_HAS_ATOMIC=1", "-DFD_HAS_OPENSSL=1", unaligned_style,
+            },
         },
         .windows => switch (target.cpu.arch) {
             .aarch64 => &.{
@@ -124,7 +140,7 @@ pub fn addPlainTestRun(
 /// 48+ test binaries chain their stdout/stderr — the buffer fills and
 /// blocks the writer before the reader can drain it.
 /// Most test binaries one chained series (and so one lane) can hold.
-pub const max_test_run_series: usize = 72;
+pub const max_test_run_series: usize = 96;
 
 pub fn addPlainTestRunSeries(
     b: *std.Build,

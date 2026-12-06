@@ -62,7 +62,7 @@ pub fn build(b: *std.Build) void {
     const tm = @import("build-lib/mod/test_modules.zig").testModules(b, target, optimize, shared);
 
     // Supervisor executable
-    const exe = helpers.createSupervisorExe(b, shared, target, optimize, fd_lib_dir);
+    const exe = helpers.createSupervisorExe(b, shared, target, optimize, fd_lib_dir, build_tests);
     const exe_install = b.addInstallArtifact(exe, .{});
     b.default_step.dependOn(&exe_install.step);
 

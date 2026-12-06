@@ -4,7 +4,7 @@
   "capsule_id": "replay_capsule_ai_infra_restricted_soxl",
   "run_id": "run_ai_infra_demo_restricted_soxl",
   "expected_basket_id": 15204478160131707980,
-  "schema_version": 1,
+  "schema_version": 2,
   "policy_version": "v1",
   "catalog_schema_version": 2,
   "taxonomy_version": 2025,

@@ -15,9 +15,13 @@ const Harness = ingest.Harness;
 const util = @import("util");
 const topologies = @import("topologies");
 
+/// The harness creates the trading policy ahead of the orders: the spine
+/// carries one more event than `event_count`.
+const policy_events: u64 = 1;
+
 const Supervisor = supervisor_mod.Supervisor;
 
-/// Same 9 tiles as topologies.paymentPipelineProcess(), except tkpoly and
+/// Same 10 tiles as topologies.eventSpineProcess(), except tkpoly and
 /// tkaudt both declare an explicit shared placement on CPU 0 — a different
 /// pair than test_process_cpu_placement.zig pins, so this test's coverage
 /// is not just a duplicate of M5's.
@@ -31,9 +35,10 @@ const shared_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric },
     .{ .id = 7, .name = tile_ids.tkdiag },
     .{ .id = 8, .name = tile_ids.tkgate },
+    .{ .id = 9, .name = tile_ids.tkport },
 };
 
-/// Same 9 tiles, tkpoly and tkaudt each pinned to their own exclusive CPU
+/// Same 10 tiles, tkpoly and tkaudt each pinned to their own exclusive CPU
 /// (0 and 1 — distinct ids, since two tiles cannot both declare `exclusive`
 /// on the same CPU). Same tile pair as shared_core_tiles for a like-for-like
 /// comparison of placement mode, not tile identity.
@@ -47,6 +52,7 @@ const exclusive_core_tiles = [_]rt.topology.TileDescriptor{
     .{ .id = 6, .name = tile_ids.metric },
     .{ .id = 7, .name = tile_ids.tkdiag },
     .{ .id = 8, .name = tile_ids.tkgate },
+    .{ .id = 9, .name = tile_ids.tkport },
 };
 
 const event_count: u64 = 24;
@@ -59,8 +65,9 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     _ = io;
     var feed: Harness = .{};
     defer feed.finish();
-    try ingest.startPaymentRun(&sup, &feed, .{
+    try ingest.startOrderRun(&sup, &feed, .{
         .run_dir = run_dir,
+        .manifest = rt.manifest.testing,
         .event_count = event_count,
         .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
         .workspace_name = workspace_name,
@@ -70,7 +77,7 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     const max_polls: u32 = 400; // 2s bound at 5ms per poll
     var poll: u32 = 0;
     while (poll < max_polls) : (poll += 1) {
-        if (sup.snapshotProcessMetrics().audited >= event_count) break;
+        if (sup.snapshotProcessMetrics().audited >= event_count + policy_events) break;
         util.process.sleepNanos(5 * std.time.ns_per_ms);
     }
 
@@ -90,7 +97,7 @@ fn runToCompletion(io: std.Io, topo: rt.topology.Topology, run_dir: []const u8, 
     try std.testing.expect(metrics.metric_boot_timestamp >= 1_000_000_000_000_000_000);
     try std.testing.expect(metrics.metric_snapshots > 0);
     feed.finish();
-    try sup.stopProcess(std.testing.io);
+    try sup.stopProcess();
 
     for (sup.monitor()) |h| {
         try std.testing.expectEqual(rt.tile.TileState.stopped, h.state);
@@ -108,7 +115,7 @@ test "process_fixture_parity: floating, shared-core, and exclusive-core CPU plac
     const floating_run_dir = floating_path_buf[0..floating_len];
 
     var ws_buf: [16]u8 = undefined;
-    const floating_metrics = try runToCompletion(std.testing.io, topologies.paymentPipelineProcess(), floating_run_dir, util.nextWorkspaceName(&ws_buf));
+    const floating_metrics = try runToCompletion(std.testing.io, topologies.eventSpineProcess(), floating_run_dir, util.nextWorkspaceName(&ws_buf));
 
     var tmp_shared = util.tmpDir();
     var shared_path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -117,7 +124,7 @@ test "process_fixture_parity: floating, shared-core, and exclusive-core CPU plac
 
     const shared_topo = rt.topology.Topology{
         .tiles = &shared_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
     const shared_metrics = try runToCompletion(std.testing.io, shared_topo, shared_run_dir, util.nextWorkspaceName(&ws_buf));
 
@@ -128,7 +135,7 @@ test "process_fixture_parity: floating, shared-core, and exclusive-core CPU plac
 
     const exclusive_topo = rt.topology.Topology{
         .tiles = &exclusive_core_tiles,
-        .channels = topologies.paymentPipelineProcess().channels,
+        .channels = topologies.eventSpineProcess().channels,
     };
     const exclusive_metrics = try runToCompletion(std.testing.io, exclusive_topo, exclusive_run_dir, util.nextWorkspaceName(&ws_buf));
 
@@ -158,6 +165,6 @@ test "process_fixture_parity: floating, shared-core, and exclusive-core CPU plac
     try std.testing.expectEqual(floating_metrics.replay_match, exclusive_metrics.replay_match);
     try std.testing.expectEqual(floating_metrics.diag_crash_count, exclusive_metrics.diag_crash_count);
     try std.testing.expectEqual(floating_metrics.diag_sandbox_count, exclusive_metrics.diag_sandbox_count);
-    try std.testing.expectEqual(event_count, floating_metrics.produced);
-    try std.testing.expectEqual(event_count, floating_metrics.audited);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.produced);
+    try std.testing.expectEqual(event_count + policy_events, floating_metrics.audited);
 }

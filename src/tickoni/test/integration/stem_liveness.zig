@@ -8,12 +8,14 @@
 /// omits it stays `.running` forever, however wedged, so a `.running` state
 /// is not evidence of progress. These helpers assert the evidence directly:
 ///
-///   * every stem tile of a run (chosen from tile_registry.zig by launch mode,
-///     plus the metric tile; not a hand-kept list) is at CNC `RUN` and its
+///   * every registered tile of a run is at CNC `RUN` and its
 ///     heartbeat advances while it is idle;
 ///   * a stem tile frozen with SIGSTOP is classified `.stale` by
 ///     `refreshProcessHealth`, and one frozen tile does not make its siblings
 ///     stale.
+///
+/// `waitAudited` builds on the same CNC evidence for runs that carry events:
+/// it starts a run's drain stall window only after every stem tile loops.
 ///
 /// The helper is a module shared by several integration test roots; each root
 /// starts its own topology (with `event_count = 0`, which disables the event
@@ -42,15 +44,10 @@ const advance_polls: u32 = 400;
 /// 6 s: the stale threshold plus ample slack.
 const stale_polls: u32 = 1200;
 
-/// Whether the tile at topology index `idx` runs an fd_stem loop. That is every
-/// registry `.stem` tile, plus the metric tile: it runs `fd_metric_tile.c`'s
-/// stem loop but is launched under `__tile-run`, so its registry launch mode is
-/// `.tile` and does not identify it.
+/// Whether the tile at topology index `idx` has a registered fd_stem loop.
 pub fn isStem(idx: usize, sup: *const Supervisor) bool {
     const id = sup.topo.tiles[idx].name;
-    if (id.eql(rt.tile_ids.metric)) return true;
-    const entry = tile_registry.findById(id) orelse return false;
-    return entry.launch_mode == .stem;
+    return tile_registry.findById(id) != null;
 }
 
 /// Index of the tile with this id (instance 0) in the supervisor's topology.
@@ -149,6 +146,65 @@ pub fn expectStemTilesAlive(sup: *Supervisor) !void {
     try std.testing.expect(stem_cnt > 0);
 }
 
+/// 10 s: a time-sliced host boots every stem tile into its loop well within
+/// it. Tiles adopt the supervisor's tick rate instead of measuring their own
+/// (about 0.5 s idle, 1.5-3 s with ten tile processes on a 4-vCPU Intel macOS
+/// runner), so the bound keeps a wide margin.
+const boot_timeout_ns: i64 = 10 * std.time.ns_per_s;
+/// 10 s without one more event audited: the drain has stalled. A total bound
+/// would be a throughput claim: the Windows CI runners drain 1000 spine events
+/// at about 55 events/s (18-20 s), while an audited count that stops
+/// advancing is a stall on every host.
+const drain_stall_ns: i64 = 10 * std.time.ns_per_s;
+
+/// Waits until every stem tile has run its first loop iteration, i.e. its CNC
+/// has left `BOOT` (`stk_cnc_liveness` moves it to `RUN`; only a HALT moves it
+/// further, so a tile that already finished its run still counts). Unlike
+/// `expectStemTilesAlive` it accepts a tile that has exited cleanly, so it
+/// works on runs whose source tiles stop after their last event. Fails with
+/// the tile's name when one crashes or is still booting at the deadline.
+fn waitStemTilesLooping(sup: *Supervisor) !void {
+    const deadline = util.process.monotonicNanos() + boot_timeout_ns;
+    for (sup.topo.tiles, 0..) |_, idx| {
+        if (!isStem(idx, sup)) continue;
+        const cnc = try cncOf(sup, idx);
+        while (c_abi.cnc.signalQuery(cnc) == c_abi.cnc.signal_boot) {
+            sup.reapExitedChildrenNoHang();
+            if (sup.monitor()[idx].state == .crashed or util.process.monotonicNanos() >= deadline) {
+                std.debug.print("stem_liveness: {s} never left CNC BOOT (state={s})\n", .{
+                    nameOf(sup, idx), @tagName(sup.monitor()[idx].state),
+                });
+                return error.StemTileNeverLooped;
+            }
+            util.process.sleepNanos(poll_ns);
+        }
+    }
+}
+
+/// Waits until the run has audited at least `expected` events. The stall
+/// window starts only once every stem tile loops, so a slow boot cannot eat
+/// it, and restarts with every event audited. Fails, naming the shortfall,
+/// instead of returning with fewer events audited.
+pub fn waitAudited(sup: *Supervisor, expected: u64) !void {
+    try waitStemTilesLooping(sup);
+    var audited = sup.snapshotProcessMetrics().audited;
+    var deadline = util.process.monotonicNanos() + drain_stall_ns;
+    while (audited < expected) {
+        const now_audited = sup.snapshotProcessMetrics().audited;
+        if (now_audited != audited) {
+            audited = now_audited;
+            deadline = util.process.monotonicNanos() + drain_stall_ns;
+        } else if (util.process.monotonicNanos() >= deadline) {
+            const snap = sup.snapshotProcessMetrics();
+            std.debug.print("stem_liveness: drain stalled: produced={d} audited={d}/{d}\n", .{
+                snap.produced, snap.audited, expected,
+            });
+            return error.DrainStalled;
+        }
+        util.process.sleepNanos(poll_ns);
+    }
+}
+
 /// No stem tile is `.stale` after a health refresh.
 pub fn expectNoStemTileStale(sup: *Supervisor) !void {
     sup.refreshProcessHealth();
@@ -184,7 +240,10 @@ fn waitStale(sup: *Supervisor, idx: usize) !void {
 pub fn expectFrozenTileGoesStaleAlone(sup: *Supervisor, frozen_idx: usize) !void {
     try std.testing.expect(isStem(frozen_idx, sup));
     try freezeTile(sup, frozen_idx);
-    defer thawTile(sup, frozen_idx) catch {};
+    defer thawTile(sup, frozen_idx) catch |err|
+        std.debug.print("stem_liveness: thawTile({s}) defer failed: {any}\n", .{
+            nameOf(sup, frozen_idx), err,
+        });
 
     try waitStale(sup, frozen_idx);
     for (sup.monitor(), 0..) |h, idx| {
@@ -200,7 +259,10 @@ pub fn expectFrozenTileGoesStaleAlone(sup: *Supervisor, frozen_idx: usize) !void
 
 fn resumeAllStem(sup: *const Supervisor) void {
     for (sup.monitor(), 0..) |_, idx| {
-        if (isStem(idx, sup)) thawTile(sup, idx) catch {};
+        if (isStem(idx, sup)) thawTile(sup, idx) catch |err|
+            std.debug.print("stem_liveness: thawTile({s}) in resumeAllStem failed: {any}\n", .{
+                nameOf(sup, idx), err,
+            });
     }
 }
 

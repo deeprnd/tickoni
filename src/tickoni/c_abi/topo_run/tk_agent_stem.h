@@ -19,8 +19,7 @@ extern void * tk_get_agent_run_privileged_init( void );
 extern void * tk_get_agent_run_unprivileged_init( void );
 
 extern ulong tkagnt_tile_scratch_align( void );
-extern ulong tkagnt_tile_scratch_footprint( void );
-extern void  tkagnt_set_event_count( uint64_t event_count );
+extern ulong tkagnt_tile_scratch_footprint( ulong event_count );
 
 /* Registers the Zig-owned decision hooks (tk_agent_hooks.h).  Must be called in
    the tile's process before it runs; the tile refuses to start without them.
@@ -36,6 +35,10 @@ extern int tkagnt_set_route( uint8_t tier, uint8_t kind_id );
    tile runs.  Returns 0, or nonzero and installs nothing: 1 empty or over
    TKAGNT_PROMPT_MAX_BYTES, 2 the bytes do not hash (tk_mp_message_hash) to
    `hash`, 3 the table or store is full, 4 the hash is already installed. */
+/* Installs the tier chat requests are served at when the tile starts: a chat
+   tier (not embedding).  Returns 0, or 1 for any other tier.  Required: the
+   tile refuses to start without one, or with one no tkmodl instance serves. */
+extern int tkagnt_set_tier( uint8_t tier );
 extern int tkagnt_set_prompt( uint64_t hash, uint8_t const * bytes, ulong len );
 
 /* Counters and state, read from the owning tile object's scratch base. */
@@ -48,5 +51,7 @@ extern ulong tkagnt_tokens( void * scratch );
 extern ulong tkagnt_embeddings( void * scratch );
 extern ulong tkagnt_mismatched( void * scratch );
 extern ulong tkagnt_transport_dropped( void * scratch );
+/* The tier chat requests are served at now (TK_AGENT_TIER_* ordinal). */
+extern ulong tkagnt_current_tier( void * scratch );
 
 #endif /* __TK_AGENT_STEM_H__ */

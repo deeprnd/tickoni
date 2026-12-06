@@ -31,12 +31,14 @@ Do not use this guide as permission to edit `src/app/firedancer`,
 Those paths remain upstream substrate unless a change is genuinely generic and
 reviewed as such.
 
-This guide also adopts the parts of TigerStyle that fit Tickoni: safety before
+This guide also draws engineering inspiration from TigerStyle: safety before
 performance, performance before developer convenience; bounded control flow;
 startup allocation; dense executable invariants; deliberate naming; and design
-work before implementation. These rules are adapted to Tickoni's financial,
-auditable, replayable, process-isolated runtime rather than copied as
-ledger-specific policy.
+work before implementation. These are adapted to Tickoni's financial,
+auditable, replayable, process-isolated runtime, not adopted as an external
+standard. Bloomberg BDE is likewise an engineering inspiration, not a
+normative requirement. The governing Tickoni policy is in
+[`security.md`](../security.md).
 
 ## Design Priorities
 
@@ -170,12 +172,17 @@ re-checks the input sequence number *after* `DURING_FRAG` returns
 when the producer overran the reader. `DURING_FRAG` therefore runs on data
 that may be torn, and anything it commits cannot be taken back.
 
-1. **`DURING_FRAG` stages, and nothing else.** Clear the staging-valid flag as
+1. **`DURING_FRAG` stages, and nothing else.** Reset the staging state as
    its first statement, validate the frag, copy it out of the input dcache
    into tile-local scratch, and compute only pure functions of that copy
    (hashes, framing verdicts). No counter increments, no table or ring-buffer
    writes, no CNC progress publish, no shutdown gating, no
-   `fd_stem_publish`.
+   `fd_stem_publish`. Every fragment leaves `DURING_FRAG` with a verdict: a
+   staged copy, or a drop verdict for a fragment it refuses (wrong sig, size,
+   chunk range or wire shape). `AFTER_FRAG` counts a drop verdict in the
+   tile's drop counter and reports it on the diagnostic link, so a refused
+   fragment is never a silent drop. The only fragment `AFTER_FRAG` does not
+   count is one `fd_stem` abandoned on an overrun.
 
 2. **`AFTER_FRAG` commits.** It is the first callback `fd_stem` reaches after
    the overrun re-check, so it is the only place a frag is known to be
@@ -230,9 +237,11 @@ never mirrors a C struct to reach them.
 1. **Field accessors in the tile's `.c` file, declared in its
    `topo_run/tk_*_stem.h`.** The `fd_topo_run_tile_t` set is identical across
    tiles: `tk_get_<tile>_run_{name,run,scratch_align,scratch_footprint,
-   privileged_init,unprivileged_init}`, plus the tile's scratch-footprint,
-   scratch-align, and `set_event_count` entry points. Tile state a test needs to inspect gets its
-   own accessors in the same file.
+   privileged_init,unprivileged_init}`, plus the tile's scratch-footprint
+   (taking the run's event count) and scratch-align entry points. The run's
+   parameters reach the tile through `tile->tickoni` (set by the tile table,
+   `shim/tk_tiles.c`), never a per-tile setter or global. Tile state a test
+   needs to inspect gets its own accessors in the same file.
 2. **A `c_abi/<tile>.zig` FFI module** holding the `extern fn` declarations and
    thin Zig wrappers, registered as a unit-test root in
    `build-lib/lanes/unit.zig` so its identity tests actually run.
@@ -272,19 +281,19 @@ tile defines its own `<tile>_scratch_align_tile()` returning the same
 
 `TK*_CTX_ALIGN` has exactly one definition, in the tile's `.c` file, derived
 from the context struct itself (`alignof(<tile>_ctx_t)`). The topology builder
-does not restate it: `tk_topob_tickoni_tile_scratch_requirements()` reads it
-back through `<tile>_tile_scratch_align()` — a thin accessor that calls through
-the wired `.scratch_align` field, so a mis-wired field cannot hide behind a
-correct-looking constant — and publishes it as the `tickoni.scratch_align`
-property. `tile_align()` in `topob.c` returns that property so
-`fd_topob_finish` places the object on that boundary. Do not restate the
+does not restate it: `tile_align()` and `tile_footprint()` in `topob.c`, the
+"tile" object callbacks, read it through the tile's own run descriptor, found
+in the tile table (`shim/tk_tiles.c`) as Firedancer's `fd_obj_callbacks.c`
+finds it through `fdctl_tile_run()`, so `fd_topob_finish` places the object on
+that boundary. The footprint callback receives the real, configured tile. Do not restate the
 alignment as a literal in the tile's header: a hardcoded `8` there
 under-aligns the object silently the day the context grows a wider member.
 
-The same rule holds for the footprint:
-`tk_topob_tickoni_tile_scratch_footprint()` is a footprint-only *view* of the
-requirements call and delegates to it, so no caller can read a reservation
-the workspace did not actually make.
+The same rule holds for callers that size a tile without a topology:
+`tk_topob_tickoni_tile_scratch_requirements()` configures a tile through the
+same table entry and reads the same descriptor, and
+`tk_topob_tickoni_tile_scratch_footprint()` is a footprint-only *view* of it,
+so no caller can read a reservation the workspace did not actually make.
 
 Alignment is not optional just because a layout happens to satisfy it today.
 Object offsets shift whenever a footprint, a link, or a tile is added, and
@@ -306,21 +315,26 @@ evidence to identify:
 
 - the supervisor PID;
 - one child PID or equivalent thread-group/process id per configured tile;
-- tile id, kind/index, configured CPU placement mode, and assigned CPU when
-  pinned;
+- tile id, kind/index, configured CPU placement mode, and declared CPU when
+  the placement names one;
 - the parent/child launch record that ties tile processes to the supervisor;
 - whether the tile is `exclusive`, `shared`, or `floating`.
 
 Tickoni owns CPU placement policy. Do not change Firedancer validator
 auto-layout semantics or add Tickoni product fields to `fd_topo_t` to support
-shared-core placement. Valid placement modes are:
+shared-core placement. The supervisor declares and validates placement but
+never pins: it calls no affinity API, and every tile process runs where the OS
+scheduler puts it (doc/knowledge/platform-tiers.md, "CPU Placement"). Valid
+placement modes are:
 
-- `exclusive`: one tile process pinned to one CPU;
-- `shared`: multiple explicitly declared tile processes may reuse one CPU;
-- `floating`: no fixed CPU pinning.
+- `exclusive`: one tile process declared on one CPU that no other tile
+  declares;
+- `shared`: multiple explicitly declared tile processes may declare one CPU;
+- `floating`: no CPU declared.
 
-Undeclared oversubscription, malformed CPU ids, and unavailable CPU ids must
-fail closed. Shared-core placement is a lower-throughput mode and must be
+Undeclared oversubscription, malformed CPU ids, and CPU ids this process
+cannot use (its affinity mask on Linux and Windows, the active CPUs on macOS)
+must fail closed, the same way on every OS. Shared-core placement is a lower-throughput mode and must be
 visible in supervisor output, metrics, diagnostics, or test evidence.
 
 ## Separation Rules
@@ -1466,11 +1480,22 @@ invariants, and swap one implementation for another — without reading a
 framework, a base class, or a registry. That is achievable in Zig, and it is
 expected in Tickoni.
 
-## Memory And Allocation
+## Deterministic Resource and Memory Management
 
-The deterministic production runtime allocates and formats its working memory
-during topology construction or startup. It does not allocate, free, or grow
-memory in the steady-state event path.
+The policy in [`security.md`](../security.md) is Tickoni's own requirement for
+its process-per-tile production core. CPMI-IOSCO PFMI Principle 17 supplies
+the financial operational-risk rationale; ISO/IEC 5055:2021 informs software
+quality; SEI CERT C/C++ informs secure memory and boundary practices. JSF AV
+C++ Rule 206 is the concrete allocation reference, supported by NASA Power
+of Ten Rule 3. These are guidance, not claims of full compliance or
+certification for Zig/C code.
+
+The production core provisions and formats backing memory during topology
+construction or tile initialization. After a tile becomes ready, do not
+allocate, reallocate, free, or implicitly grow backing storage in any
+steady-state path, including errors, recovery, and dependency calls. Release
+owned backing memory only after consumers quiesce at shutdown or failed
+initialization.
 
 This means:
 
@@ -1479,12 +1504,20 @@ This means:
 - footprint calculations validate overflow, alignment, and configured maxima;
 - startup fails if required memory cannot be allocated or mapped;
 - a slow consumer does not cause a queue or transcript buffer to grow;
-- no event path hides allocation inside parsing, hashing, logging, or dispatch.
+- no runtime path hides allocation inside parsing, hashing, logging,
+  dispatch, a C ABI wrapper, or a dependency;
+- each allocation, shared-memory mapping, and pool slot has one explicit
+  owner and a documented release point;
+- loops and recursion have explicit bounds, including tile process stack use;
+- capacity exhaustion results in bounded backpressure or explicit,
+  observable rejection, never silent truncation or fallback heap growth.
 
-External boundaries such as HTTP, model providers, adapters, and administrative
-commands may need call-scoped allocation. Those allocations must have explicit
-byte limits, ownership, and cleanup, and must not become the correctness queue
-for the deterministic runtime.
+Out-of-band tooling or isolated non-core components (such as a UI) may need
+call-scoped allocation with explicit byte limits, ownership, and cleanup.
+An HTTP handler, model gateway, or adapter inside a production core tile is
+**not** exempt simply because it handles an external request. Its backing
+storage must be provisioned before steady-state execution and its work must
+remain bounded by the core's channel and execution policies.
 
 Prefer explicitly sized integers for schema fields, wire values, persistent
 identifiers, capacities, timestamps, money quantities, and C ABI contracts.
@@ -1533,9 +1566,12 @@ Bad:
 - return large state by value when an in-place result is clearer;
 - hide payload copies inside generic helpers.
 
-The Phase 0 synthetic pipeline may use ordinary in-process state to prove
-lifecycle, but any exception to production allocation rules must remain
-test-only, explicitly bounded, and easy to remove.
+Test harnesses may allocate for setup and assertions; their behavior does
+not establish an exception for a production tile. Review transitive Zig
+allocator and retained C/C++ calls, and verify the post-initialization
+allocation boundary under normal traffic, saturation, malformed input, and
+error paths. A dedicated cross-language allocation checker is a verification
+requirement, not a claim about current CI coverage.
 
 ## Concurrency
 
@@ -1706,7 +1742,7 @@ diagnostic field, audit record, or log.
 Use the observability surfaces already in this repository:
 
 - Tickoni runtime snapshots in `PaymentPipelineState`, `tkmetr`, and `tkdiag`
-  for Phase 0.
+  for the synthetic payment topology.
 - Firedancer-style per-tile metrics, generated definitions, and shared metrics
   memory under `src/disco/metrics` when moving toward production `tkmetr`.
 - Firedancer logging conventions and severity behavior at C substrate edges.
@@ -1962,7 +1998,7 @@ Repository-wide tooling ownership, recipe naming, command selection, test
 layers, and handoff requirements are defined in
 [`CONTRIBUTING.md`](../../../CONTRIBUTING.md). The current test matrix and
 command semantics are documented in
-[`doc/testing-tickoni.md`](../../testing-tickoni.md) and the root `justfile`.
+[`doc/execution/testing-tickoni.md`](../testing-tickoni.md) and the root `justfile`.
 
 Keep the following Tickoni-specific constraints:
 
@@ -1990,9 +2026,6 @@ Keep the following Tickoni-specific constraints:
 
 Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
 
-
-
-
 ## Hard Constraints
 
 ### Security Posture
@@ -2015,7 +2048,10 @@ Before merging Tickoni runtime work, check:
 2. Does this preserve the product/runtime/substrate boundary?
 3. Does each mutable object have one owner?
 4. Are every queue, loop, retry, payload, batch, and buffer explicitly bounded?
-5. Is allocation completed outside the deterministic steady-state path?
+5. Are footprint arithmetic, initialization capacity, explicit ownership,
+   stack/recursion bounds, and post-initialization allocation (including
+   dependencies and error paths) verified? Does exhaustion fail observably
+   without implicit heap growth?
 6. Are process, sandbox, network, storage, model, and tool permissions explicit?
 7. Does the topology state tile identity, links, reliability, restart,
    overrun, shutdown, and diagnostics?

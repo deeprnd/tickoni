@@ -14,12 +14,7 @@ extern void * tk_get_gate_run_scratch_footprint( void );
 extern void * tk_get_gate_run_privileged_init( void );
 extern void * tk_get_gate_run_unprivileged_init( void );
 extern ulong tkgate_tile_scratch_align( void );
-extern ulong tkgate_tile_scratch_footprint( void );
-
-/* tkgate's only source is its one input link, from the terminal tile
-   (tk_gate_stem.c).  The event count gates its shutdown like every other spine
-   tile's. */
-extern void tkgate_set_event_count( uint64_t event_count );
+extern ulong tkgate_tile_scratch_footprint( ulong event_count );
 
 /* 1 if `ev` has the wire shape tkgate forwards to tkings, else 0.  An all-zero
    trace id passes (tkgate fills it in).  Pure; exported for unit tests. */

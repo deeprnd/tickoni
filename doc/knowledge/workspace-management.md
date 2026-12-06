@@ -68,7 +68,7 @@ Setting `max_page_size = FD_SHMEM_NORMAL_PAGE_SZ` (4096) before the upstream
 The supervisor creates workspaces via `wkspNewNamed()`:
 
 ```zig
-// supervisor.zig — Phase 0 workspace creation
+// supervisor.zig — event-spine workspace creation
 const wkspIdx = try c_abi.wksp.wkspNewNamed(
     name,
     c_abi.wksp.shmem_normal_page_sz,  // 4096
@@ -98,23 +98,23 @@ already-attached normal-page workspace handle, bypassing
 
 ## The Three-Workspace Pattern
 
-Phase 0 uses three workspaces:
+The synthetic order topology uses three workspaces:
 
 | # | Workspace name | Purpose | Backed by |
 |---|---|---|---|
-| 1 | `tickoni_tkpay0` (main) | Event pipeline tiles — tkings, tknorm, tkdedu, tkpoly, tkaudt, tkrepl | Normal-page file (`.normal/`) |
-| 2 | `tickoni_metric` | metric tile's own workspace (scratch, HTTP server state) | Normal-page file |
-| 3 | `tickoni_metric_in` | Metrics data objects — written by all tiles, read by metric | Normal-page file |
+| 1 | `tickoni_wkinvest` (main) | Event pipeline tiles — tkings, tknorm, tkdedu, tkpoly, tkaudt, tkrepl | Normal-page file (`.normal/`) |
+| 2 | `tickoni_wkmetric` | metric tile's own workspace (scratch, HTTP server state) | Normal-page file |
+| 3 | `tickoni_wkmetric_in` | Metrics data objects — written by all tiles, read by metric | Normal-page file |
 
 ### Why Three Workspaces?
 
-Tickoni separates workspaces by **concern and access pattern** rather than creating one workspace per tile. This mirrors Firedancer's own separation of the `metric`/`metric_in` pair (see Firedancer `src/app/firedancer/topology.c` lines 421 and 454) and keeps Tickoni's footprint minimal.
+Tickoni separates workspaces by **concern and access pattern** rather than creating one workspace per tile. Tickoni uses the `wk` prefix for workspace identities; Firedancer uses the `metric`/`metric_in` pair (see Firedancer `src/app/firedancer/topology.c` lines 421 and 454) and keeps Tickoni's footprint minimal.
 
-**`tickoni_tkpay0`** (main workspace) — the correctness-bearing workspace. It hosts all mcache/dcache links (the tkings→tknorm→tkdedu→tkpoly→tkaudt pipeline), audit chain state, replay buffers, fseq progress counters, and cnc control objects. Every pipeline tile joins this workspace because correctness data flows through it.
+**`tickoni_wkinvest`** (main workspace) — the correctness-bearing workspace. It hosts all mcache/dcache links (the tkings→tknorm→tkdedu→tkpoly→tkaudt pipeline), audit chain state, replay buffers, fseq progress counters, and cnc control objects. Every pipeline tile joins this workspace because correctness data flows through it.
 
-**`tickoni_metric`** (metric tile workspace) — the metric tile's own scratch space. The metric tile has no mcache/dcache links; it only needs its own address space to host an embedded `fd_http_server` (a few hundred KiB: 4 connection slots, 256 KiB outgoing buffer) and its HTTP server state. It does **not** need the main workspace.
+**`tickoni_wkmetric`** (metric tile workspace) — the metric tile's own scratch space. The metric tile has no mcache/dcache links; it only needs its own address space to host an embedded `fd_http_server` (a few hundred KiB: 4 connection slots, 256 KiB outgoing buffer) and its HTTP server state. It does **not** need the main workspace.
 
-**`tickoni_metric_in`** (metrics data workspace) — a shared metrics data store. Every pipeline tile writes metrics samples (per-tile counters, fseq progress, backpressure waits) into this workspace. The metric tile reads them all to render Prometheus `/metrics`. By keeping metrics data in a separate workspace, the metric tile can read without contending on the main workspace's memory.
+**`tickoni_wkmetric_in`** (metrics data workspace) — a shared metrics data store. Every pipeline tile writes metrics samples (per-tile counters, fseq progress, backpressure waits) into this workspace. The metric tile reads them all to render Prometheus `/metrics`. By keeping metrics data in a separate workspace, the metric tile can read without contending on the main workspace's memory.
 
 This separation yields three benefits:
 
@@ -128,21 +128,21 @@ The supervisor follows a three-step pattern per workspace. Each step is called i
 
 ```zig
 // 1. Declaration — topology builder records workspace name and returns index
-const mainWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_tkpay0");
-const metricWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_metric");
-const metricInWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_metric_in");
+const mainWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkinvest");
+const metricWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkmetric");
+const metricInWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkmetric_in");
 
 // 2. Creation — supervisor creates the real workspace from the declared name
 //    (writes file under FD_SHMEM_PATH/.normal/{name}, sets page size)
-const mainWksp = try c_abi.wksp.wkspNewNamed("tickoni_tkpay0", ...);
-const metricWksp = try c_abi.wksp.wkspNewNamed("tickoni_metric", ...);
-const metricInWksp = try c_abi.wksp.wkspNewNamed("tickoni_metric_in", ...);
+const mainWksp = try c_abi.wksp.wkspNewNamed("tickoni_wkinvest", ...);
+const metricWksp = try c_abi.wksp.wkspNewNamed("tickoni_wkmetric", ...);
+const metricInWksp = try c_abi.wksp.wkspNewNamed("tickoni_wkmetric_in", ...);
 
 // 3. Injection — supervisor attaches to the workspace and injects the pointer
 //    into the topology so object callbacks can find it
-try c_abi.wksp.wkspAttach("tickoni_tkpay0");
-try c_abi.wksp.wkspAttach("tickoni_metric");
-try c_abi.wksp.wkspAttach("tickoni_metric_in");
+try c_abi.wksp.wkspAttach("tickoni_wkinvest");
+try c_abi.wksp.wkspAttach("tickoni_wkmetric");
+try c_abi.wksp.wkspAttach("tickoni_wkmetric_in");
 c_abi.topo.topoWkspSetPtr(topo, mainWkspIdx, mainWksp);
 c_abi.topo.topoWkspSetPtr(topo, metricWkspIdx, metricWksp);
 c_abi.topo.topoWkspSetPtr(topo, metricInWkspIdx, metricInWksp);
@@ -160,7 +160,7 @@ graph TB
         S3["Attach + inject<br/>wkspAttach() → topoWkspSetPtr()"]
     end
 
-    subgraph "tickoni_tkpay0 (main workspace)"
+    subgraph "tickoni_wkinvest (main workspace)"
         W1["mcache/dcache links<br/>tkings→tknorm→tkdedu→tkpoly→tkaudt"]
         W2["Audit chain state"]
         W3["Replay buffers"]
@@ -168,12 +168,12 @@ graph TB
         W5["cnc control objects"]
     end
 
-    subgraph "tickoni_metric (metric workspace)"
+    subgraph "tickoni_wkmetric (metric workspace)"
         M1["HTTP server state<br/>~few hundred KiB scratch"]
         M2["fd_http_server"]
     end
 
-    subgraph "tickoni_metric_in (metrics data workspace)"
+    subgraph "tickoni_wkmetric_in (metrics data workspace)"
         D1["Per-tile metric counters"]
         D2["Backpressure waits"]
         D3["Progress fseq counters"]
@@ -270,16 +270,16 @@ topology. It returns the workspace index. Objects (mcache, dcache, fseq,
 metrics, cnc) are then associated with workspaces via `topobObj()`.
 
 ```zig
-const mainWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_tkpay0");
-const metricWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_metric");
-const metricInWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_metric_in");
+const mainWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkinvest");
+const metricWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkmetric");
+const metricInWkspIdx = c_abi.topo.topobWksp(topo, "tickoni_wkmetric_in");
 ```
 
 Objects are created with `topobObj(obj_type, wksp_name)`:
 
 ```zig
 // Links create their own mcache/dcache objects
-const linkId = c_abi.topo.topobLink(topo, "tkings_tknorm", "tickoni_tkpay0", depth, mtu, burst);
+const linkId = c_abi.topo.topobLink(topo, "tkings_tknorm", "tickoni_wkinvest", depth, mtu, burst);
 ```
 
 ### Phase 2: Footprint Computation (topob_finish)
@@ -332,10 +332,10 @@ This replaces the `wksp` pointer in `topo->workspaces[wksp_idx]` so that
 Each tile process joins only the workspaces it needs:
 
 ```c
-// topo_run.c — fd_topo_run_tile()
+// shim/topo_run.c — tk_topo_run_tile(), following fd_topo_run_tile()
 fd_topo_join_tile_workspaces(topo, tile, core_dump_level);  // join needed wksp
 tile_run->privileged_init(topo, tile);
-fd_sandbox_enter(...);                                      // when enabled
+tk_sandbox_keep_own_uid_gid();                              // no sandbox in retail
 fd_topo_fill_tile(topo, tile);                              // fill mcache/dcache/fseq
 fd_metrics_register(tile->metrics);
 tile_run->unprivileged_init(topo, tile);
@@ -417,7 +417,7 @@ to avoid coupling to `fdctl_tile_run()`. Each callback type has:
 | **dcache** | `fd_dcache_footprint(data_sz, app_sz)` | `fd_dcache_align()` | `fd_dcache_new(laddr, data_sz, app_sz)` |
 | **fseq** | `fd_fseq_footprint()` | `fd_fseq_align()` | `fd_fseq_new(laddr, ULONG_MAX)` |
 | **metrics** | `FD_METRICS_FOOTPRINT(in_cnt)` | `FD_METRICS_ALIGN` | `fd_metrics_new(laddr, in_cnt)` |
-| **tile** | 1UL (or custom scratch) | 1UL | NULL (no scratch for Phase 0) |
+| **tile** | 1UL (or custom scratch) | 1UL | NULL (no scratch for the event spine topology) |
 | **cnc** | `fd_cnc_footprint(64)` | `fd_cnc_align()` | `fd_cnc_new(laddr, 64, cnc_type, ts)` |
 
 The "tile" callback returns 1UL (minimum footprint, required by NUMA assignment)
@@ -474,20 +474,20 @@ ready poll.
 The metric tile (`metric`) is the only tile that explicitly needs two workspaces
 to function:
 
-- **Own workspace** (`tickoni_metric`): hosts the tile's process context and
+- **Own workspace** (`tickoni_wkmetric`): hosts the tile's process context and
   scratch region (a few hundred KiB: 4 connections, 256 KiB out buffer, allocated as a "tile" object with custom footprint
   set via `topobSetObjPropertyUlong("tickoni.scratch_footprint")`)
-- **Metrics data workspace** (`tickoni_metric_in`): hosts all metrics objects
+- **Metrics data workspace** (`tickoni_wkmetric_in`): hosts all metrics objects
   written by every pipeline tile
 
-The tile is declared with `fd_topob_tile(topo, "metric", "tickoni_metric",
-"tickoni_metric_in", cpu_idx)` — first workspace parameter is the tile's own
+The tile is declared with `fd_topob_tile(topo, "metric", "tickoni_wkmetric",
+"tickoni_wkmetric_in", cpu_idx)` — first workspace parameter is the tile's own
 workspace, second is where metrics objects live.
 
 The metric tile runs an embedded `fd_http_server` on a configurable port that
 renders Prometheus `/metrics` from the metrics workspace. It has zero
 mcache/dcache links — it's a pure observer, reading metrics data from
-`tickoni_metric_in` and serving `/metrics` to external consumers. Its scratch
+`tickoni_wkmetric_in` and serving `/metrics` to external consumers. Its scratch
 workspace is small (a few hundred KiB: 4 connection slots, 256 KiB outgoing
 buffer) and hosts the HTTP server state. The `metric_tile_obj_id` field in
 `BuiltTopo` carries the object ID for this scratch workspace.
@@ -500,9 +500,9 @@ buffer) and hosts the HTTP server state. The `metric_tile_obj_id` field in
 | Workspace creation | `fd_topo_create_workspace()` → hugetlbfs | `wkspNewNamed()` → normal pages |
 | Workspace join | `fd_topo_join_workspace()` | `topoJoinWorkspaces()` |
 | Object callbacks | `src/app/shared/fd_obj_callbacks.c` | `shim/topob.c` (6-entry array, no fdctl coupling) |
-| Tile launch | `fd_topo_run_tile()` | Supervisor spawns one child process per tile; `tile_process.zig` invokes `fd_topo_run_tile()` inside that child |
+| Tile launch | `fd_topo_run_tile()` | Supervisor spawns one child process per tile; `tile_main.zig` dispatches the stem descriptor through `c_abi.topo_run.runTileSimple()` inside that child |
 | Workspace backing | hugetlbfs (root, Linux-only) | normal pages (4 KiB, cross-platform) |
-| Workspace count | ~35+ (validator-dependent) | 3 (Phase 0) |
+| Workspace count | ~35+ (validator-dependent) | 3 (synthetic order topology) |
 
 ## Testing Expectations
 
@@ -524,7 +524,7 @@ Process-mode workspace validation should include:
 | `src/tickoni/c_abi/wksp.zig` | Zig wrappers for `wkspNewNamed`, `wkspAttach`, `wkspAlloc`, `wkspLaddr`, `wkspGaddr` |
 | `src/tickoni/c_abi/topo.zig` | Zig wrappers for topology workspace ops: `topoWkspSetPtr`, `topoWkspFootprint`, `topoJoinWorkspaces` |
 | `src/tickoni/c_abi/shim/topob.c` | C shims for topology builder, callbacks, workspace injection |
-| `src/app/tickoni/supervisor.zig` | Phase 0 supervisor — explicit `wkspNewNamed()` calls, readiness markers |
+| `src/app/tickoni/supervisor.zig` | Tickoni supervisor — explicit `wkspNewNamed()` calls, readiness markers |
 | `src/disco/topo/fd_topo_run.c` | Firedancer tile lifecycle — joins workspaces, fills tiles, registers metrics, and invokes the run callback inside an already-spawned child process (on every supported platform; see [platform-tiers.md](platform-tiers.md)) |
 | `src/app/firedancer/topology.c` | Firedancer workspace declarations (`metric`, `metric_in`, ~30 others) |
 | `src/disco/metrics/fd_metric_tile.c` | Metric tile — observer in `metric` wksp, reads from `metric_in` |

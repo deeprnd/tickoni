@@ -32,6 +32,8 @@ pub const RiskPreference = cls.RiskPreference;
 pub const CanonicalId = cls.CanonicalId;
 pub const ClassificationRef = cls.ClassificationRef;
 pub const ClassificationRefList = cls.ClassificationRefList;
+pub const sectorRef = cls.sectorRef;
+pub const industryRef = cls.industryRef;
 pub const ThemeIdList = cls.ThemeIdList;
 pub const canonicalId = cls.canonicalId;
 pub const classificationRef = cls.classificationRef;
@@ -674,7 +676,7 @@ pub const fixtures = struct {
     };
 
     /// Sector-filtered fixture: AI infrastructure restricted to information technology sector.
-    const it_sector_ref = cls.classificationRef("gics_sector", 2025, "information_technology");
+    const it_sector_ref = cls.sectorRef(.information_technology);
     const ai_it_text =
         "I want USD 2,000 in AI infrastructure, information technology sector only.";
     pub const ai_infrastructure_it_sector = ThesisInput{
@@ -688,7 +690,7 @@ pub const fixtures = struct {
         .themes = cls.themeIdList(.{"ai_infrastructure"}),
         .sector_filters = blk: {
             var refs = ClassificationRefList{};
-            const ref = cls.classificationRef("gics_sector", 2025, "information_technology");
+            const ref = cls.sectorRef(.information_technology);
             refs.append(ref) catch unreachable;
             break :blk refs;
         },
@@ -718,12 +720,12 @@ pub const fixtures = struct {
         .themes = cls.themeIdList(.{"chemicals"}),
         .sector_filters = blk: {
             var refs = ClassificationRefList{};
-            refs.append(cls.classificationRef("gics_sector", 2025, "materials")) catch unreachable;
+            refs.append(cls.sectorRef(.materials)) catch unreachable;
             break :blk refs;
         },
         .industry_filters = blk: {
             var refs = ClassificationRefList{};
-            refs.append(cls.classificationRef("gics_industry", 2025, "chemicals")) catch unreachable;
+            refs.append(cls.industryRef(.chemicals)) catch unreachable;
             break :blk refs;
         },
         .risk_preference = .moderate,
@@ -745,12 +747,12 @@ pub const fixtures = struct {
         .themes = cls.themeIdList(.{"gold"}),
         .sector_filters = blk: {
             var refs = ClassificationRefList{};
-            refs.append(cls.classificationRef("gics_sector", 2025, "materials")) catch unreachable;
+            refs.append(cls.sectorRef(.materials)) catch unreachable;
             break :blk refs;
         },
         .industry_filters = blk: {
             var refs = ClassificationRefList{};
-            refs.append(cls.classificationRef("gics_industry", 2025, "gold")) catch unreachable;
+            refs.append(cls.industryRef(.metals_and_mining)) catch unreachable;
             break :blk refs;
         },
         .risk_preference = .moderate,
@@ -1040,7 +1042,7 @@ test "normalize: sector filter with unknown code fails closed" {
     var input = fixtures.ai_infrastructure;
     var refs = ClassificationRefList{};
     refs.append(
-        ClassificationRef.init("gics_sector", 2025, "real_estate") catch unreachable,
+        ClassificationRef.init("gics_sector", 2025, "space_tourism") catch unreachable,
     ) catch unreachable;
     input.sector_filters = refs;
     try std.testing.expectError(ThesisError.MalformedClassification, normalize(input));
@@ -1048,7 +1050,7 @@ test "normalize: sector filter with unknown code fails closed" {
 
 test "normalize: industry filter with duplicate ref fails closed" {
     var input = fixtures.ai_infrastructure;
-    const ref = cls.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable;
+    const ref = cls.industryRef(.semiconductors);
     var refs = ClassificationRefList{};
     refs.values[0] = ref;
     refs.values[1] = ref;
@@ -1111,7 +1113,7 @@ test "normalize: sector-filtered fixture carries sector ref through to intent" {
     const intent = try normalize(fixtures.ai_infrastructure_it_sector);
     try std.testing.expectEqual(@as(u8, 1), intent.sectors.count);
     try std.testing.expect(intent.sectors.has(
-        cls.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable,
+        cls.sectorRef(.information_technology),
     ));
     try std.testing.expectEqual(@as(u8, 0), intent.industries.count);
 }
@@ -1132,14 +1134,14 @@ test "normalize: themes sorted into canonical order" {
 test "normalize: sector filters sorted into canonical order" {
     var input = fixtures.ai_infrastructure;
     var refs = ClassificationRefList{};
-    refs.values[0] = cls.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable;
-    refs.values[1] = cls.ClassificationRef.init("gics_sector", 2025, "consumer_discretionary") catch unreachable;
+    refs.values[0] = cls.sectorRef(.information_technology);
+    refs.values[1] = cls.sectorRef(.consumer_discretionary);
     refs.count = 2;
     input.sector_filters = refs;
     const intent = try normalize(input);
     // consumer_discretionary < information_technology lexicographically.
-    try std.testing.expectEqualStrings("consumer_discretionary", intent.sectors.values[0].code.slice());
-    try std.testing.expectEqualStrings("information_technology", intent.sectors.values[1].code.slice());
+    try std.testing.expectEqualStrings(@tagName(cls.Sector.consumer_discretionary), intent.sectors.values[0].code.slice());
+    try std.testing.expectEqualStrings(@tagName(cls.Sector.information_technology), intent.sectors.values[1].code.slice());
 }
 
 test "fixtures: text() length matches user_text_len" {
@@ -1205,15 +1207,15 @@ test "computeThesisInputHash: sector filter ordering does not affect hash" {
     var forward = fixtures.ai_infrastructure;
     forward.sector_filters = blk: {
         var refs = ClassificationRefList{};
-        refs.append(cls.ClassificationRef.init("gics_sector", 2025, "consumer_discretionary") catch unreachable) catch unreachable;
-        refs.append(cls.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable) catch unreachable;
+        refs.append(cls.sectorRef(.consumer_discretionary)) catch unreachable;
+        refs.append(cls.sectorRef(.information_technology)) catch unreachable;
         break :blk refs;
     };
     var reversed = fixtures.ai_infrastructure;
     reversed.sector_filters = blk: {
         var refs = ClassificationRefList{};
-        refs.append(cls.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable) catch unreachable;
-        refs.append(cls.ClassificationRef.init("gics_sector", 2025, "consumer_discretionary") catch unreachable) catch unreachable;
+        refs.append(cls.sectorRef(.information_technology)) catch unreachable;
+        refs.append(cls.sectorRef(.consumer_discretionary)) catch unreachable;
         break :blk refs;
     };
     try std.testing.expectEqual(

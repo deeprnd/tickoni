@@ -56,7 +56,10 @@ Observed Linux-only or Linux-first dependencies:
 * Repository command surface: current `just` recipes use Linux commands such as `nproc`, `free`, `sudo`, `prlimit`, `/sys` hugepage reads, and Linux container images. The macOS `dock` recipe is a Linux container path, not native macOS support.
 * Packaging gap: there is no published consumer installer, no platform-specific install script, no version-check command, no update-check path, and no explicit demo support matrix by Tickoni version.
 
-The Phase 0 payment pipeline intentionally avoids hugetlbfs, Tango workspaces, and sandbox privileges in tests by using in-process threads and heap-backed queues. That creates a possible portability path for consumer demos, but it is not yet a product commitment or support tier.
+At the time of this proposal, the in-process payment test harness used
+heap-backed queues without hugetlbfs or sandbox privileges. That historical
+test setup did not establish a supported runtime tier. The current platform
+contract is in `doc/knowledge/platform-tiers.md`.
 
 ## Proposed Product Behavior
 

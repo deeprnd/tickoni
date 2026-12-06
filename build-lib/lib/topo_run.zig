@@ -1,21 +1,21 @@
 const std = @import("std");
 const shims = @import("shims.zig");
-const codec = @import("codec.zig");
+const link_libs = @import("link_libs.zig");
 
 /// Link Firedancer disco/ballet/waltz/tango/util libraries and add the topo_run shim C sources.
 pub fn linkTickoniTopoRun(b: *std.Build, step: *std.Build.Step.Compile, fd_lib_dir: []const u8) void {
     addTickoniTopoRunShims(b, step);
-    codec.addTickoniSystemLibraries(b, step, fd_lib_dir, &.{ "fd_disco", "fd_ballet", "fd_waltz", "fd_tango", "fd_util" });
+    link_libs.addTickoniSystemLibraries(b, step, fd_lib_dir, &.{ "fd_disco", "fd_ballet", "fd_waltz", "fd_tango", "fd_util" });
     // libfd_waltz.a contains HTTP objects that reference ZSTD.  The FD build
     // provides the implementation as libfd_zstd.a; link that concrete archive
     // instead of asking Windows Zig to probe for a system zstd/pkg-config.
     step.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_zstd.a", .{fd_lib_dir}) });
 }
 
-/// Add topo_run shim C sources (topo_run.c, platform-specific file, topob.c,
-/// tk_metric_tile.c, tk_audit_stem.c) plus the Firedancer metric tile implementation
-/// (fd_metric_tile.c, fd_prometheus.c) that tk_metric_tile.c now references
-/// through proper header declarations instead of fragile .c inclusion.
+/// Add the topo_run shim C sources: the launcher (topo_run.c and its
+/// platform file), the topology builder (topob.c), the tile table
+/// (tk_tiles.c) and every tile's run descriptor (tk_metric_tile.c and the
+/// tk_*_stem.c files).
 fn addTickoniTopoRunShims(b: *std.Build, step: *std.Build.Step.Compile) void {
     step.root_module.link_libc = true;
     step.root_module.addIncludePath(b.path("src"));
@@ -39,9 +39,11 @@ fn addTickoniTopoRunShims(b: *std.Build, step: *std.Build.Step.Compile) void {
             topo_run_platform_file,
             os_stats_file,
             "src/tickoni/c_abi/shim/topob.c",
+            "src/tickoni/c_abi/shim/tk_tiles.c",
             "src/tickoni/c_abi/shim/tk_metric_tile.c",
             "src/tickoni/c_abi/shim/tk_audit_stem.c",
             "src/tickoni/c_abi/shim/tk_gate_stem.c",
+            "src/tickoni/c_abi/shim/tk_term_stem.c",
             "src/tickoni/c_abi/shim/tk_ingest_stem.c",
             "src/tickoni/c_abi/shim/tk_normalize_stem.c",
             "src/tickoni/c_abi/shim/tk_dedu_stem.c",
@@ -52,6 +54,7 @@ fn addTickoniTopoRunShims(b: *std.Build, step: *std.Build.Step.Compile) void {
             "src/tickoni/c_abi/shim/tk_case_stem.c",
             "src/tickoni/c_abi/shim/tk_repl_stem.c",
             "src/tickoni/c_abi/shim/tk_pass_stem.c",
+            "src/tickoni/c_abi/shim/tk_port_stem.c",
             "src/tickoni/c_abi/shim/tk_diag_stem.c",
         },
         .flags = shims.shimCFlagsFor(target_info),

@@ -52,12 +52,12 @@ def start_server(llama_dir, model_dir, model_file, endpoint, port):
 
     if not os.path.isfile(server_bin):
         print(f"ERROR: llama-server binary not found at {server_bin}", file=sys.stderr)
-        print("Run: python3 ../setup/orchestrator.py llm-server", file=sys.stderr)
+        print("Run: just infra-ensure-llamacpp", file=sys.stderr)
         return 1
 
     if not os.path.isfile(model_path):
         print(f"ERROR: model not found at {model_path}", file=sys.stderr)
-        print("Run: python3 ../setup/orchestrator.py llm-server", file=sys.stderr)
+        print("Run: just infra-ensure-llamacpp", file=sys.stderr)
         return 1
 
     # Start server in background.

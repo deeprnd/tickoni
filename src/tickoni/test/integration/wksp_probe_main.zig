@@ -26,7 +26,18 @@ pub fn main(init: std.process.Init) !void {
     if (it.next() != null) std.process.exit(codes.usage);
 
     logger.init();
-    rt.boot.bootLite(shmem_path, "") catch std.process.exit(codes.usage);
+    var log_path_buf: [rt.integration_log.path_cap]u8 = undefined;
+    var test_id_buf: [rt.integration_log.max_id_len]u8 = undefined;
+    const log_path = if (try rt.integration_log.inheritedId(&test_id_buf)) |id|
+        try rt.integration_log.path(&log_path_buf, id, .wksp_probe, @intCast(c_abi.sandbox.getpid()))
+    else
+        "";
+    if (log_path.len != 0) try logger.get().attachFile(log_path);
+    rt.boot.bootLite(shmem_path, log_path) catch std.process.exit(codes.usage);
+    logger.get().info("wksp_probe", "main", "workspace probe booted");
+    var pid_buf: [16]u8 = undefined;
+    const pid_line = try std.fmt.bufPrint(&pid_buf, "{d}\n", .{c_abi.os.logProcessId()});
+    if (c_abi.os.writeFd(1, pid_line) != pid_line.len) std.process.exit(codes.usage);
 
     const name_z = try init.gpa.dupeSentinel(u8, name, 0);
     defer init.gpa.free(name_z);

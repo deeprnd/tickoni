@@ -10,7 +10,9 @@
 
      tkings, tknorm, tkdedu, tkpoly, tkaudt        (the spine)
      tkgate, tkcase, tkdisp, tkagnt, tkmodl        (the runtime tiles)  ->  tkdiag
-         one fragment per processed event, over a dedicated UNRELIABLE link
+         one fragment per processed event (tkdisp and tkagnt, whose counters
+         also move between events: one per change of the counters they
+         report, see stem_diag.h), over a dedicated UNRELIABLE link
          (depth TK_DIAG_LINK_DEPTH, MTU TK_DIAG_LINK_MTU).  A producer never
          waits for tkdiag; tkdiag keeps only the latest fragment per input.
 
@@ -22,7 +24,10 @@
      errors              tknorm invalid, tkdedu duplicates, tkpoly denied,
                          tkaudt rejected records, tkgate wire-invalid
                          fragments, tkmodl dropped requests, tkagnt
-                         mismatched or dropped results
+                         mismatched or dropped results; plus, for tknorm,
+                         tkdedu, tkpoly, tkcase and tkagnt, the fragments
+                         DURING_FRAG refused for their transport shape
+                         (transport_dropped)
      backpressure_waits  tkings (its pipeline link's producer waits)
      audit_records       tkaudt
      max_queue_depth, sandbox_failures, replay_checked, replay_match, crashed
@@ -38,7 +43,7 @@
 #include <string.h>
 
 /* Tile type codes.  Append-only: a code never changes meaning.  1 to 5 are
-   the spine in pipeline order; 6 to 10 the runtime tiles in request-flow order.
+   the spine in pipeline order; 6 to 12 the runtime tile types (append-only).
    Valid codes are TK_DIAG_TYPE_INGEST..TK_DIAG_TYPE_LAST. */
 enum {
     TK_DIAG_TYPE_INGEST    = 1,
@@ -51,7 +56,9 @@ enum {
     TK_DIAG_TYPE_DISPATCH  = 8,
     TK_DIAG_TYPE_AGENT     = 9,
     TK_DIAG_TYPE_MODEL     = 10,
-    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_MODEL
+    TK_DIAG_TYPE_PORTFOLIO = 11,
+    TK_DIAG_TYPE_TERMINAL  = 12,
+    TK_DIAG_TYPE_LAST      = TK_DIAG_TYPE_TERMINAL
 };
 
 /* Diagnostic link shape.  The MTU is sizeof(diag_fragment_t). */
@@ -60,7 +67,7 @@ enum {
     TK_DIAG_LINK_MTU   = 128
 };
 
-/* Most inputs tkdiag aggregates: one per diagnostic producer type (ten), with
+/* Most inputs tkdiag aggregates: one per diagnostic producer type, with
    headroom. */
 enum { TKDIAG_MAX_INPUTS = 16 };
 
@@ -105,10 +112,12 @@ tk_diag_type_for_tile_name( char const * name ) {
     if( strcmp( name, TILE_ID_TKPOLY )==0 ) return TK_DIAG_TYPE_POLICY;
     if( strcmp( name, TILE_ID_TKAUDT )==0 ) return TK_DIAG_TYPE_AUDIT;
     if( strcmp( name, TILE_ID_TKGATE )==0 ) return TK_DIAG_TYPE_GATE;
+    if( strcmp( name, TILE_ID_TKTERM )==0 ) return TK_DIAG_TYPE_TERMINAL;
     if( strcmp( name, TILE_ID_TKCASE )==0 ) return TK_DIAG_TYPE_CASE;
     if( strcmp( name, TILE_ID_TKDISP )==0 ) return TK_DIAG_TYPE_DISPATCH;
     if( strcmp( name, TILE_ID_TKAGNT )==0 ) return TK_DIAG_TYPE_AGENT;
     if( strcmp( name, TILE_ID_TKMODL )==0 ) return TK_DIAG_TYPE_MODEL;
+    if( strcmp( name, TILE_ID_TKPORT )==0 ) return TK_DIAG_TYPE_PORTFOLIO;
     return 0U;
 }
 
@@ -231,6 +240,18 @@ tkdiag_backlog( uint64_t producer_seq,
                 uint64_t processed_seq ) {
     int64_t ahead = (int64_t)( producer_seq - (processed_seq + 1UL) );
     return ahead>0 ? (uint64_t)ahead : 0UL;
+}
+
+/* Whether a fragment waits on an input whose next expected sequence number is
+   `next_seq`, given `line_seq`, the sequence number stored in the mcache line
+   `next_seq` maps to.  That line holds `next_seq` once it is published, or a
+   later one if the producer has since overrun it; until then it holds an older
+   one (an mcache starts with line i holding seq0+i-1).  Unlike the producer's
+   published sequence, the line is never stale.  Wrap-safe. */
+static inline int
+tkdiag_input_pending( uint64_t line_seq,
+                      uint64_t next_seq ) {
+    return (int64_t)( line_seq - next_seq )>=0;
 }
 
 /* ─── Tile liveness observation ───

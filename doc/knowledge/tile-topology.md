@@ -168,7 +168,7 @@ financial meaning.
 | `metric` | Mostly generic, but assumes Firedancer metric layout and C topology | Useful model for `metric` Prometheus export and `fd_http_server` integration. | Keep metric workspace/rendering patterns; expose Tickoni metric names instead of validator metric schema. |
 | `diag` | Mixed: generic process diagnostics plus validator health checks | Useful model for `tkdiag` process, queue, crash, CPU, and interrupt diagnostics. | Minimal adaptation: remove validator-specific replay/tower/bundle checks and keep process/topology sampling. |
 | `fd_http_server` used by `metric`, `rpc`, and `gui` | Generic HTTP/WebSocket infrastructure, not itself a tile | Useful for `tkgate`, `metric`, and `tkdiag` HTTP surfaces. | Reuse the HTTP/WebSocket substrate, not Solana RPC or GUI schemas. |
-| `src/disco/topo` and `src/disco/stem` | Generic tile lifecycle/polling substrate | Useful for process lifecycle, workspace construction, link validation, bounded polling, and backpressure. | Reuse `fd_topo_run_tile` inside each Tickoni tile child process. Reuse `fd_stem.c` only through a tile-specific compile-time specialization; never share one generated stem runner across unrelated tile contexts. Avoid adding Tickoni fields to upstream-hot `fd_topo.h`. |
+| `src/disco/topo` and `src/disco/stem` | Generic tile lifecycle/polling substrate | Useful for process lifecycle, workspace construction, link validation, bounded polling, and backpressure. | Follow `fd_topo_run_tile` step for step inside each Tickoni tile child process (`tk_topo_run_tile`, the same launcher on every OS, without the sandbox branch). Reuse `fd_stem.c` only through a tile-specific compile-time specialization; never share one generated stem runner across unrelated tile contexts. Avoid adding Tickoni fields to upstream-hot `fd_topo.h`; the one exception is the `tickoni` member of the tile's per-kind configuration union (see architecture.md). |
 | `src/tango` | Generic queue substrate | Core Tickoni shared-memory queue and flow-control substrate. | Reuse with Tickoni-owned link schemas. |
 | `src/util/sandbox` and generated seccomp pattern | Generic sandbox infrastructure with per-tile policies, but Linux-only (namespaces, Landlock, seccomp) | Postponed to the server-only version: retail Tickoni must stay on par on Windows, macOS and Linux, so it does not use Linux-only sandboxing (see [platform-tiers.md](platform-tiers.md)). | Not used in retail; revisit only for a server-only Linux profile. |
 | `backtest`, `forkt`, benchmark tiles | Solana payloads, generic offline-run idea | Useful only as examples for replay/backtest command structure and test topologies. | Do not drop in; copy patterns for `tkrepl` and harness load tests. |
@@ -206,7 +206,7 @@ Tickoni should reuse stable systems substrate, not validator semantics.
 | `src/tango/fseq` or `src/tango/fctl` | Reliable consumer progress and producer backpressure |
 | `src/tango/cnc` | Tile boot, heartbeat, halt, and fail state |
 | `src/util/sandbox` | Not used in retail Tickoni. Its namespaces, Landlock and seccomp are Linux-only, so they are postponed to the server-only version (see [platform-tiers.md](platform-tiers.md)) |
-| `src/disco/topo` | Reuse `fd_topo_run_tile` for lifecycle execution inside each supervisor-spawned tile child process |
+| `src/disco/topo` | Reuse the `fd_topo_run_tile` lifecycle, through `tk_topo_run_tile`, inside each supervisor-spawned tile child process |
 | `src/disco/stem` | Reuse only through tile-specific compile-time specializations for tiles such as `tkaudt` and `metric`; a generated runner is not a generic loop |
 | `src/disco/metrics` | Reference for low-overhead per-tile metrics; do not copy validator metric names as financial facts |
 | `src/waltz/http` | HTTP/WebSocket substrate for `tkgate`, `metric`, and diagnostics surfaces |
@@ -240,10 +240,10 @@ there is no thread-mode compatibility lane. The supervisor uses lightweight
 Firedancer boot for logging and shared-memory setup, then starts one child with
 `std.process.spawn` for each configured tile.
 
-Each child uses full `fd_boot()` before calling `fd_topo_run_tile()`. Tickoni does
+Each child uses full `fd_boot()` before calling `tk_topo_run_tile()`. Tickoni does
 not pass `--tile-cpus`, so Firedancer initializes a one-tile group: the child's
 calling thread becomes tile 0 and `fd_tile_private_boot()` creates no additional
-pthread. `fd_topo_run_tile()` then executes the selected tile lifecycle on that
+pthread. `tk_topo_run_tile()` then executes the selected tile lifecycle on that
 same child execution thread; it does not launch another tile process or thread.
 
 `FD_HAS_THREADS` is a Firedancer compile-time capability switch that changes
@@ -333,7 +333,7 @@ fixes.
 
 Firedancer's metrics are position-indexed (`topo->tiles[idx].metrics`), not
 string-matched. Tickoni's `snapshotProcessMetrics` does string comparison AND
-maps to payment-specific field names — the registry owns the counter schema so
+maps to finance-specific field names — the registry owns the counter schema so
 `snapshotProcessMetrics` iterates the schema instead of matching strings.
 
 ### Multi-Link Pattern and Launch Spec (from 11-23.md audit)
@@ -351,28 +351,16 @@ Firedancer has 3 layers of defense against link truncation:
 2. **Stem handles it:** the run loop explicitly iterates `in_cnt` inputs.
 3. **No silent truncation:** if a tile declares 3 inputs, stem reads all 3.
 
-Tickoni's approach mirrors this at the topology level — `fd_topo_tile_t`
-supports `in_cnt`/`out_cnt` arrays and the topology builder (`fd_topob`)
-creates them. But in **process mode**, `LaunchSpec` currently has only one
-`input_link` and one `output_link`. This means:
+Tickoni now mirrors this in process mode. `LaunchSpec` carries bounded
+`in_links` and `out_links` arrays (128 and 32 entries), populated from every
+matching topology channel. It rejects excess links instead of truncating
+them. The tile registry checks each tile's expected link cardinality and
+diagnostic-link order before launch. The earlier single-link limitation from
+the 11-23 audit is resolved; `eventSpineProcess()` uses fan-out from `tknorm`
+and `tkdedu` to the audit tile, as well as diagnostic fan-in to `tkdiag`.
 
-- A tile with multiple inputs or outputs cannot be launched in process mode
-- The supervisor silently truncates multi-link topologies (last-match-wins)
-- This is latent because the Phase 0 payment topology is a linear chain
-
-**Decision:** process mode must fail closed when the `LaunchSpec` cannot
-represent the tile's link cardinality from the topology. Explicit validation
-must prevent silent truncation. Either extend `LaunchSpec` to support
-per-tile link arrays, or deliberately restrict process mode to single-link
-tiles and validate accordingly.
-
-The Firedancer comparison is instructive: `fd_stem.c` handles arbitrary fan-in
-at the callback level. Tickoni does not make stem the generic process
-orchestrator. A tile may opt into its own compile-time stem specialization when
-it needs Firedancer fragment polling, but the initial process contract remains
-single-link per tile and must be validated as such. If broader fan-in is needed,
-use tile aggregation patterns (dedupe before policy) or explicitly extend the
-launch contract rather than silently truncating links.
+Each tile still opts into its own compile-time stem specialization for
+fragment polling. The supervisor owns process launch and lifecycle.
 
 ## Canonical Tickoni Source Tree
 
@@ -413,6 +401,7 @@ and demo paths are Tickoni-owned support roots around the runtime.
 | `tkdedu` | `dedupe_tile` | Deduplicate canonical financial events by stable idempotency key and content hash |
 | `tkcase` | `case_router_tile` | Deterministically create or update cases and emit case lifecycle transitions |
 | `tkpoly` | `policy_tile` | Evaluate versioned finance-native capability policy, including destination allowlists, amount/exposure/frequency limits, and allow, deny, or require-approval decisions |
+| `tkport` | `portfolio_tile` | Answer account exposure queries for `tkpoly`; the current fd_stem tile serves fixture portfolios |
 | `tkaudt` | `audit_tile` | Own append-only hash-chain ordering and JSONL export |
 | `tkevid` | `evidence_tile` | Store and retrieve content-addressed evidence blobs |
 | `tkrepl` | `replay_tile` | Re-inject replay capsules with external effects disabled and report divergence |
@@ -423,7 +412,8 @@ and demo paths are Tickoni-owned support roots around the runtime.
 | `tkmodl` | `model_gateway_tile` | Own model-provider or LLM-server network access, in-process GPU inference, routing, context limits, retry limits, token accounting, and spend caps. Supported providers: OpenAI, Anthropic (Claude), Qwen, DeepSeek, and a configured local/dev LLM endpoint. |
 | `tktool` | `tool_broker_tile` | Normalize model-native function calls and MCP requests into finance-native adapter or proposal envelopes, validate capability scope, and route approved requests to signed or stub adapters |
 | `tkadpt` | `adapter_tile` | Run a signed, manifest-scoped financial adapter or local stub adapter with narrowly allowed destinations, rails, accounts, venues, instruments, and network access |
-| `tkgate` | `caseops_api_tile` | Serve CaseOps board queries, evidence reads, approvals, and audit timeline reads |
+| `tkterm` | `terminal_tile` | Stamp order intents, policy updates and agent tier updates with one configured session, then forward whole events to `tkgate`; the current stub receives them from a harness link and has no Qt UI or return link |
+| `tkgate` | `caseops_api_tile` | Serve CaseOps board queries, evidence reads, approvals, and audit timeline reads; forward the terminal's policy update requests to the spine (they reach `tkpoly` through `tkings`, `tknorm` and `tkdedu`, which decides them) |
 | `tkexec` | `action_executor_tile` | Execute only approved, signed downstream financial mutations within destination, amount, frequency, and approval scope; own privileged accounting ledger credentials |
 
 `tkagnt` and `tkadpt` are tile classes and may have multiple instances. Start
@@ -433,7 +423,9 @@ metrics justify it.
 ### Event Flow
 
 ```text
-configured event source
+configured session + UI stand-in
+  -> tkterm
+  -> tkgate
   -> tkings
   -> tknorm
   -> tkdedu
@@ -441,7 +433,7 @@ configured event source
   -> tkaudt
 
 tkdisp -> tkagnt                    bounded investigation
-tkcase -> tkdisp -> tkagnt          case-scoped investigation
+tkpoly -> tkdisp -> tkagnt          case-scoped investigation
 
 tkagnt -> tkmodl                    model calls
 tkagnt -> tktool -> tkadpt          finance-capability-scoped reads and proposals

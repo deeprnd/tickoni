@@ -1,7 +1,7 @@
 /// Coverage test lane strategy — spec-driven, using canonical Shared/Tm types.
 ///
-/// CovShared/CovTm (Phase 0) have been replaced by the canonical
-/// `modules.Shared` and `test_modules.TestModules` types (Phase 5).
+/// CovShared/CovTm from the initial extraction have been replaced by the
+/// canonical `modules.Shared` and `test_modules.TestModules` types.
 const std = @import("std");
 const lane = @import("../lane.zig");
 const shims = @import("../lib/shims.zig");
@@ -99,12 +99,6 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
-        .name = "test-sandbox-config",
-        .source_file = "src/tickoni/runtime/sandbox.zig",
-        .imports = &.{.{ .name = "util", .module = shared.util }},
-    }, cov_step);
-
-    tb.registerCov(.{
         .name = "test-cnc-counters",
         .source_file = "src/tickoni/runtime/cnc_counters.zig",
         .imports = &.{.{ .name = "c_abi", .module = shared.c_abi }},
@@ -126,8 +120,8 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
-        .name = "test-payment-pipeline",
-        .source_file = "src/tickoni/tiles/payment_pipeline/mod.zig",
+        .name = "test-event-spine",
+        .source_file = "src/tickoni/tiles/event_spine/mod.zig",
         .imports = &.{
             .{ .name = "audit", .module = shared.audit },
             .{ .name = "runtime", .module = shared.runtime },
@@ -135,6 +129,7 @@ pub fn strategy(
             .{ .name = "audit_mod", .module = shared.audit_mod },
             .{ .name = "agent_decision", .module = shared.agent_decision },
             .{ .name = "replay_decision", .module = shared.replay_decision },
+            .{ .name = "portfolio_stub", .module = shared.portfolio_stub },
             .{ .name = "c_abi", .module = shared.c_abi },
             .{ .name = "util", .module = shared.util },
             .{ .name = "logger", .module = shared.logger },
@@ -186,9 +181,19 @@ pub fn strategy(
     }, cov_step);
 
     tb.registerCov(.{
+        .name = "test-currency",
+        .source_file = "src/tickoni/schema/currency/currency.zig",
+        .imports = &.{.{ .name = "audit_mod", .module = shared.audit_mod }},
+        .linkage = .{ .needs_codec = true },
+    }, cov_step);
+
+    tb.registerCov(.{
         .name = "test-portfolio",
         .source_file = "src/tickoni/schema/portfolio/portfolio.zig",
-        .imports = &.{.{ .name = "basket", .module = shared.basket }},
+        .imports = &.{
+            .{ .name = "basket", .module = shared.basket },
+            .{ .name = "currency", .module = shared.currency },
+        },
         .linkage = .{ .needs_codec = true },
     }, cov_step);
 

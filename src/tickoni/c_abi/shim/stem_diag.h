@@ -3,7 +3,7 @@
    tkgate, tkcase, tkdisp, tkagnt, tkmodl).
 
    A producer's diagnostic link is OPTIONAL: it exists only in a topology that
-   wires the tile to tkdiag (paymentPipelineProcess(), investmentWorkflow()).  stk_diag_out_init finds
+   wires the tile to tkdiag (eventSpineProcess(), investmentWorkflow()).  stk_diag_out_init finds
    it by its consumer's identity, not by position, and leaves `present` at 0 when
    there is none; stk_diag_publish is then a no-op, so the same tile runs
    unchanged in the minimal topologies and in the full workflow.  An all-zero
@@ -15,8 +15,10 @@
    fd_stem_publish only charges credits on outputs with a reliable consumer, and
    STEM_BURST therefore stays 1.  The tile's pipeline output is still published
    exactly once per iteration, and the diagnostic fragment is published right
-   after it, in AFTER_FRAG (AFTER_CREDIT for tkings), after the tile's own commit and counter publish (the
-   callback contract in stem_helpers.h).
+   after it, in AFTER_FRAG, after the tile's own commit and counter publish (the
+   callback contract in stem_helpers.h).  tkdisp and tkagnt, whose counters also
+   move in AFTER_CREDIT, publish there with stk_diag_publish_changed: only when
+   a reported value changed, never once per idle loop iteration.
 
    What a fragment carries beyond the tile's own counters:
      backpressure_waits  the tile's TILE_BACKPRESSURE counter, which fd_stem
@@ -32,11 +34,14 @@
                          say so; tkdiag sees that from the process (see
                          tk_diag_fragment.h, "Tile liveness observation").
 
-   Usage (for a consumer tile; tkings publishes from AFTER_CREDIT):
+   Usage:
      ctx field:         stk_diag_out_t diag;
      unprivileged_init: stk_diag_out_init( &ctx->diag, topo, tile, 1UL );   // pipeline outputs
      AFTER_FRAG:        stk_diag_publish( &ctx->diag, stem, in_idx, seq, events, errors, 0UL );
      fatal path:        stk_diag_fault( &ctx->diag ); stk_diag_publish( ... ); FD_LOG_ERR(( ... ));
+   or, for a tile whose counters also move in AFTER_CREDIT:
+     AFTER_FRAG:        stk_diag_note_frag( &ctx->diag, in_idx, seq );
+     AFTER_CREDIT:      stk_diag_publish_changed( &ctx->diag, stem, events, errors, 0UL );
 
    The including tile MUST #include "audit_schema.h" and "stem_helpers.h" first. */
 #ifndef __STEM_DIAG_H__
@@ -48,8 +53,8 @@
 #include "tango/mcache/fd_mcache.h"
 
 /* Inputs whose backlog a tile tracks.  tkaudt has the most (one per audit
-   producer); eight covers every payment topology. */
-#define STK_DIAG_MAX_IN (8UL)
+   producer); eight covers every event spine topology. */
+#define STK_DIAG_MAX_IN FD_TOPO_MAX_TILE_IN_LINKS
 
 typedef struct {
     int      present;    /* 1 when this tile has a diagnostic link; 0 (the zeroed state) when it has none */
@@ -63,6 +68,13 @@ typedef struct {
     ulong          in_cnt;                       /* inputs tracked, at most STK_DIAG_MAX_IN */
     ulong const *  in_seq[ STK_DIAG_MAX_IN ];    /* each input mcache's published-sequence cell */
     uint64_t       max_queue_depth;
+
+    /* The values the last fragment carried, for stk_diag_publish_changed. */
+    uint64_t last_events;
+    uint64_t last_errors;
+    uint64_t last_audit;
+    uint64_t last_depth;
+    int      last_fault;
 } stk_diag_out_t;
 
 /* Index of this tile's output link whose consumer is tkdiag, or ULONG_MAX when
@@ -146,24 +158,33 @@ stk_diag_fault( stk_diag_out_t * d ) {
     d->fault = 1;
 }
 
-/* Publishes one diagnostic fragment with the tile's current cumulative
-   counters.  `in_idx` and `in_seq` are the input and sequence number of the
-   fragment just committed, from which the input backlog is measured.  No-op
-   without a diagnostic link.  Call after the tile's committed publish. */
+/* Records the backlog of input `in_idx` after its fragment `in_seq` was
+   processed: how many fragments its producer had published beyond it.  No-op
+   without a diagnostic link.  stk_diag_publish calls it; a tile that publishes
+   with stk_diag_publish_changed calls it from AFTER_FRAG instead, the one
+   callback that knows the sequence of the fragment just processed. */
 static inline void
-stk_diag_publish( stk_diag_out_t *     d,
-                  fd_stem_context_t *  stem,
-                  ulong                in_idx,
-                  ulong                in_seq,
-                  uint64_t             events_processed,
-                  uint64_t             errors,
-                  uint64_t             audit_records ) {
+stk_diag_note_frag( stk_diag_out_t * d,
+                    ulong            in_idx,
+                    ulong            in_seq ) {
     if( !d->present ) return;
-
     if( in_idx<d->in_cnt && d->in_seq[in_idx] ) {
         uint64_t backlog = tkdiag_backlog( fd_mcache_seq_query( d->in_seq[in_idx] ), in_seq );
         if( backlog>d->max_queue_depth ) d->max_queue_depth = backlog;
     }
+}
+
+static inline void
+stk_diag_emit( stk_diag_out_t *     d,
+               fd_stem_context_t *  stem,
+               uint64_t             events_processed,
+               uint64_t             errors,
+               uint64_t             audit_records ) {
+    d->last_events = events_processed;
+    d->last_errors = errors;
+    d->last_audit  = audit_records;
+    d->last_depth  = d->max_queue_depth;
+    d->last_fault  = d->fault;
 
     d->seq += 1UL;
     diag_fragment_t * f = (diag_fragment_t *)stk_link_out_laddr( &d->link );
@@ -180,6 +201,42 @@ stk_diag_publish( stk_diag_out_t *     d,
     f->crashed            = d->fault;
 
     stk_link_out_commit( &d->link, stem, d->out_idx, 0UL, sizeof(*f), fd_frag_meta_ctl( 0UL, 1, 1, 0 ) );
+}
+
+/* Publishes one diagnostic fragment with the tile's current cumulative
+   counters.  `in_idx` and `in_seq` are the input and sequence number of the
+   fragment just committed, from which the input backlog is measured.  No-op
+   without a diagnostic link.  Call after the tile's committed publish. */
+static inline void
+stk_diag_publish( stk_diag_out_t *     d,
+                  fd_stem_context_t *  stem,
+                  ulong                in_idx,
+                  ulong                in_seq,
+                  uint64_t             events_processed,
+                  uint64_t             errors,
+                  uint64_t             audit_records ) {
+    if( !d->present ) return;
+    stk_diag_note_frag( d, in_idx, in_seq );
+    stk_diag_emit( d, stem, events_processed, errors, audit_records );
+}
+
+/* For a tile whose reported counters also move in AFTER_CREDIT (tkdisp,
+   tkagnt), which fd_stem runs on every loop iteration, idle or not: publishes
+   from AFTER_CREDIT only when a value the fragment carries changed since the
+   last one, so the tile still sends one fragment per change of state, not one
+   per loop iteration.  The backlog comes from stk_diag_note_frag in AFTER_FRAG.
+   No-op without a diagnostic link. */
+static inline void
+stk_diag_publish_changed( stk_diag_out_t *     d,
+                          fd_stem_context_t *  stem,
+                          uint64_t             events_processed,
+                          uint64_t             errors,
+                          uint64_t             audit_records ) {
+    if( !d->present ) return;
+    if( events_processed==d->last_events && errors==d->last_errors &&
+        audit_records==d->last_audit && d->max_queue_depth==d->last_depth &&
+        d->fault==d->last_fault ) return;
+    stk_diag_emit( d, stem, events_processed, errors, audit_records );
 }
 
 #endif /* __STEM_DIAG_H__ */

@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 from ..base import InstallStrategy
 from .. import register
-from .download import _download_and_verify, _extract_archive, _expand_home, _is_windows
-from config import resolve_version
+from .download import _download_and_verify, _extract_archive
+from config import resolve_tool_path, resolve_version
 
 
 @register('llama_cpp_download')
@@ -87,7 +87,7 @@ class LlamaCppDownloadStrategy(InstallStrategy):
             print("ERROR: SHA256 required for production artifacts", file=sys.stderr)
             sys.exit(1)
 
-        install_dir = _expand_home(params.get('install_dir', '~/work/models/llama.cpp'))
+        install_dir = resolve_tool_path(os.environ.get('TK_LLAMA_CPP_DIR', params['install_dir']))
         server_path = os.path.join(install_dir, resolved['server_bin'])
 
         # Idempotency check

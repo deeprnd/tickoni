@@ -6,10 +6,12 @@ Each Firedancer tile has two optional keyswitch objects in its topology descript
 `id_keyswitch_obj_id` and `av_keyswitch_obj_id`. When these are set to `ULONG_MAX` (the default),
 no keyswitch shared memory is allocated and the tile never needs to rotate keys at runtime.
 
-For Tickoni, the default `ULONG_MAX` (pass 0 for `uses_id_keyswitch` and `uses_av_keyswitch`
-in `fd_topob_tile()`) is the correct starting point. Phase 0 tiles have no runtime auth
-rotation requirements. This document explains what keyswitches are, what the state machine does,
-and when Tickoni might want to enable them.
+The current Tickoni topology passes 0 for `uses_id_keyswitch` and
+`uses_av_keyswitch` in `fd_topob_tile()`: it does not allocate Solana validator
+keyswitch objects. This describes the current implementation, not a general
+exemption from credential-rotation requirements. Credential-bearing model,
+adapter, or execution tiles need their own approved rotation design. This
+document explains the inherited keyswitch mechanism and its boundary.
 
 ## The Keyswitch Object
 
@@ -150,9 +152,9 @@ For Tickoni, passing `0` for all three Solana flags in `fd_topob_tile()`:
 
 ## Tickoni Application
 
-### Phase 0: No Keyswitches
+### Current Tickoni Topology: No Validator Keyswitches
 
-For Phase 0, pass `0` for both keyswitch flags:
+The topology builder passes `0` for both keyswitch flags:
 
 ```c
 fd_topob_tile(topo, "tkings", tickoni_wksp, metrics_wksp, cpu_idx, 0, 0, 0);
@@ -167,11 +169,12 @@ fd_topob_tile(topo, "tkdisp", tickoni_wksp, metrics_wksp, cpu_idx, 0, 0, 0);
 
 No keyswitch shared memory objects are allocated. No runtime key rotation support.
 
-### Future: Runtime Auth Rotation
+### Possible Credential Rotation Design
 
-If a Tickoni tile needs runtime auth rotation (e.g., an adapter that rotates GCP/GCS
-OAuth tokens, an LLM tile that rotates API keys, or a compliance tile that rotates
-AWS credentials), enable keyswitch for that tile:
+If a credential-bearing Tickoni tile needs runtime rotation, its owner must
+define credential scope, storage, validation, audit, and restart behavior
+before choosing a mechanism. The example below is illustrative, not an
+approved way to store provider or adapter secrets:
 
 ```c
 // Tile that needs runtime auth rotation
@@ -192,7 +195,7 @@ The state machine would work the same:
 
 ### Solana Union Fields for Tickoni Tiles
 
-For Phase 0, Tickoni tiles use NONE of the Solana union fields. The union remains fully
+Tickoni tiles use NONE of the Solana union fields. The union remains fully
 zeroed. Future Tickoni tiles that need network config could potentially reuse the `net`
 struct (bind address, ports) as a non-Solana base, but this would require careful
 consideration of the Firedancer naming semantics (the union is discriminant-based — the
@@ -204,14 +207,14 @@ Solana union, to avoid coupling Tickoni product concepts to Solana topology stru
 
 ## Summary
 
-| Feature | Phase 0 | Future |
+| Feature | Current topology | Possible future design |
 |---|---|---|
 | `is_agave` | 0 | 0 |
 | `uses_id_keyswitch` | 0 | 1 (for auth rotation tiles) |
 | `uses_av_keyswitch` | 0 | 0 (Tickoni has no voting) |
 | Keyswitch objects | None allocated | Per-tile, as needed |
 | Solana union fields | All zeroed | All zeroed (unless tile needs net config) |
-| Runtime auth rotation | Not supported | Supported via keyswitch state machine |
+| Runtime auth rotation | Not implemented through validator keyswitches | Requires a separately approved credential design |
 
 The keyswitch mechanism is generic: a 128B shared memory region with a state machine
 (`UNLOCKED→LOCKED→SWITCH_PENDING→COMPLETED/FAILED`) that allows an out-of-band process

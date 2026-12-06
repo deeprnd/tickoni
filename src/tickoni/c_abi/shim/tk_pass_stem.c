@@ -161,7 +161,7 @@ tkpass_after_frag( tkpass_ctx_t *      ctx,
     ctx->stage_valid = 0;
 
     ctx->consumed += 1UL;
-    stk_publish_counter( ctx->cnc, 0UL, ctx->consumed );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKPASS_CONSUMED, ctx->consumed );
     /* Unreliable diagnostic link: draws no credit, so STEM_BURST is unchanged. */
     stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->consumed, 0UL, 0UL );
 }
@@ -211,9 +211,23 @@ fd_topo_run_tile_t sym = {                                         \
 TKPASS_RUN_TILE( TK_TOOL_RUN, TILE_ID_TKTOOL );
 TKPASS_RUN_TILE( TK_ADPT_RUN, TILE_ID_TKADPT );
 
+STK_DEFINE_RUN_TILE_ACCESSORS(
+    tk_get_tool,
+    TK_TOOL_RUN,
+    tktool_tile_scratch_align,
+    tktool_tile_scratch_footprint
+)
+
+STK_DEFINE_RUN_TILE_ACCESSORS(
+    tk_get_adpt,
+    TK_ADPT_RUN,
+    tkadpt_tile_scratch_align,
+    tkadpt_tile_scratch_footprint
+)
+
 /* One scratch layout for both identities. */
 ulong tkpass_tile_scratch_align( void )     { return tkpass_scratch_align_tile(); }
-ulong tkpass_tile_scratch_footprint( void ) { return tkpass_scratch_footprint_tile( NULL ); }
+ulong tkpass_tile_scratch_footprint( ulong event_count ) { (void)event_count; return tkpass_scratch_footprint_tile( NULL ); }
 
 /* Committed fragments consumed, read from the owning tile object's scratch base. */
 ulong

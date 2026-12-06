@@ -1,12 +1,12 @@
 /* tkgate: the CaseOps gate tile on Firedancer's fd_stem loop -- the boundary
-   between the terminal tile (the Qt CaseOps desktop application, which owns
-   HTTP, WebSocket and authentication) and the deterministic spine.
+   between tkterm (currently a session-stamping stub, later the Qt CaseOps
+   application) and the deterministic spine.
 
-     terminal tile --(TkEvent)--> tkgate --(TkEvent)--> tkings
+     tkterm --(TkEvent)--> tkgate --(TkEvent)--> tkings
 
    tkgate has no sockets: it sees only TkEvent fragments on its one input link.
-   Its input is fed from outside the tile graph (permit_no_producers) until the
-   terminal tile exists; the integration test harness stands in for it.  Its
+   In the investment workflow its input is fed by tkterm; smaller topologies
+   still feed it from outside the tile graph (permit_no_producers).  Its
    one output is tkings's input, a reliable link: when tkings is behind, fd_stem
    stops tkgate from polling its input until credits return, so tkgate waits and
    never drops.
@@ -14,7 +14,10 @@
    Per fragment it checks the wire shape (tk_event_framing.h): one whole
    fragment of exactly sizeof(TkEvent), a known version, kind and flags, source
    TK_EVENT_SOURCE_TKGATE (a user request; replay enters through tkrepl, never
-   here), and a nonzero idempotency key.  A fragment that fails is dropped and
+   here), a nonzero idempotency key, and the actor attribution the kind
+   requires: a known role and workflow on an order intent or policy update, none on
+   an agent request (tk_event_attribution_ok).  tkterm stamps event-level attribution
+   from its configured session; tkgate has no session of its own.  A fragment that fails is dropped and
    counted (CNC slot 1, wire_invalid).  One that passes is published to tkings
    unchanged (CNC slot 0, published), except that a request that arrives with
    an all-zero trace id is given 16 random bytes: the producer owns the trace
@@ -54,10 +57,6 @@ typedef struct {
 
 #define TKGATE_CTX_ALIGN alignof(tkgate_ctx_t)
 
-static uint64_t tkgate_event_count_param;
-
-void tkgate_set_event_count( uint64_t event_count ) { tkgate_event_count_param = event_count; }
-
 /* The wire shape tkgate forwards.  The trace id is not checked: an absent one
    is filled in, in AFTER_FRAG.  A pure function of the staged copy. */
 int
@@ -68,19 +67,6 @@ tkgate_wire_ok( TkEvent const * ev ) {
     return 1;
 }
 
-/* 16 random bytes, never all zero.  Two 64-bit draws (the bits
-   fd_rng_uint128 would return), written byte by byte so no target needs a
-   128-bit integer. */
-static void
-tkgate_trace_id_generate( fd_rng_t * rng, uint8_t id[ TK_TRACE_ID_SZ ] ) {
-    do {
-        for( ulong w=0UL; w<TK_TRACE_ID_SZ/8UL; w++ ) {
-            ulong r = fd_rng_ulong( rng );
-            for( ulong b=0UL; b<8UL; b++ ) id[ 8UL*w+b ] = (uint8_t)( r >> ( 56UL - 8UL*b ) );
-        }
-    } while( FD_UNLIKELY( tk_event_trace_id_is_zero( id ) ) );
-}
-
 /* DURING_FRAG: stage only (callback contract, stem_helpers.h).  A fragment
    whose chunk lies outside the input dcache is not read at all; one of the
    wrong size, or one that is not a whole message, is staged as invalid. */
@@ -89,8 +75,8 @@ tkgate_during_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulon
     (void)in_idx; (void)seq;
     ctx->stage_valid = 0;
     ctx->stage_ok    = 0;
-    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
     ctx->stage_valid = 1;
+    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
     if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT || sz!=TK_EVENT_SIZE ) ) return;
     if( FD_UNLIKELY( !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
     memcpy( &ctx->stage, stk_link_in_laddr( &ctx->in, chunk ), TK_EVENT_SIZE );
@@ -108,20 +94,23 @@ tkgate_after_frag( tkgate_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
         ctx->wire_invalid++;
     } else {
         TkEvent * ev = &ctx->stage;
-        if( tk_event_trace_id_is_zero( ev->trace_id ) ) tkgate_trace_id_generate( ctx->rng, ev->trace_id );
-        FD_LOG_DEBUG(( "tkgate: after_frag published" ));
+        if( tk_event_trace_id_is_zero( ev->trace_id ) ) fd_trace_id_fill_random( ctx->rng, ev->trace_id );
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->published++;
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->published );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->wire_invalid );
+    if( ctx->event_count && ctx->published+ctx->wire_invalid==ctx->event_count ) {
+        TkGateEndMsg end = { .accepted_count = ctx->published };
+        stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_GATE_END, &end, sizeof(end) );
+    }
+    stk_publish_counter( ctx->cnc, TK_CNC_TKGATE_PUBLISHED, ctx->published );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKGATE_WIRE_INVALID, ctx->wire_invalid );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
     stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->published + ctx->wire_invalid, ctx->wire_invalid, 0UL );
     STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->published + ctx->wire_invalid );
 }
 
 #define STEM_NAME tkgate
-#define STEM_BURST (1UL)
+#define STEM_BURST (2UL)
 #define STEM_LAZY ((long)10e6)
 #define STEM_CALLBACK_CONTEXT_TYPE tkgate_ctx_t
 #define STEM_CALLBACK_CONTEXT_ALIGN TKGATE_CTX_ALIGN
@@ -155,7 +144,7 @@ tkgate_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
        is checked by stk_diag_out_init in unprivileged_init. */
     if( FD_UNLIKELY( tile->in_cnt!=1UL ) )
         FD_LOG_ERR(( "tkgate: expected exactly one input link, found %lu", tile->in_cnt ));
-    ctx->event_count = tkgate_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
     /* Trace ids are request identifiers, not secrets: a fast RNG seeded per
        run, so ids do not repeat from one run to the next. */
     if( FD_UNLIKELY( !fd_rng_join( fd_rng_new( ctx->rng, (uint)fd_tickcount(), 0UL ) ) ) )

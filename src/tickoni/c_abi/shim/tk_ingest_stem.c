@@ -7,8 +7,9 @@
 
    Per fragment it validates the canonical framing of a TkEvent
    (tk_event_wire.h): one whole fragment of exactly sizeof(TkEvent), a known
-   wire version, kind, source and flags (the replay bit only from tkrepl), and
-   a nonzero producer-stamped trace_id.  It knows no domain semantics: the
+   wire version, kind, source and flags (the replay bit only from tkrepl), the
+   actor attribution the kind requires (tk_event_attribution_ok), and a nonzero
+   producer-stamped trace_id.  It knows no domain semantics: the
    kind's own fields are tknorm's to judge.  A fragment that fails is dropped
    and counted (CNC slot 1, invalid).  One that passes gets its source_offset
    -- a per-source counter, so it is deterministic in arrival order -- has
@@ -31,6 +32,7 @@ typedef struct {
     uint64_t produced;               /* events forwarded */
     uint64_t invalid;                /* fragments dropped for their framing */
     uint64_t event_count;
+    int from_gate;
     int input_exhausted;
     void * cnc;
     stk_link_in_t in;                /* from tkgate, or from outside the tile graph */
@@ -39,14 +41,12 @@ typedef struct {
     uint64_t next_offset[TK_EVENT_SOURCE_CNT];
     int stage_valid;                 /* a fragment was staged */
     int stage_ok;                    /* ...and its framing is canonical */
+    int stage_gate_end;
     TkEvent stage;
+    TkGateEndMsg gate_end;
 } tkings_ctx_t;
 
 #define TKINGS_CTX_ALIGN alignof(tkings_ctx_t)
-
-static uint64_t tkings_event_count_param;
-
-void tkings_set_event_count( uint64_t event_count ) { tkings_event_count_param = event_count; }
 
 /* The canonical framing of a whole-fragment TkEvent: the shared envelope
    checks (tk_event_framing.h) and a trace id.  A pure function of the staged
@@ -64,8 +64,15 @@ tkings_during_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulon
     (void)in_idx; (void)seq;
     ctx->stage_valid = 0;
     ctx->stage_ok    = 0;
-    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
+    ctx->stage_gate_end = 0;
     ctx->stage_valid = 1;
+    if( FD_UNLIKELY( !stk_link_in_contains( &ctx->in, chunk ) ) ) return;
+    if( FD_UNLIKELY( sig==TK_LINK_SIG_GATE_END && ctx->from_gate && sz==sizeof(TkGateEndMsg) &&
+                   fd_frag_meta_ctl_som( ctl ) && fd_frag_meta_ctl_eom( ctl ) ) ) {
+        memcpy( &ctx->gate_end, stk_link_in_laddr( &ctx->in, chunk ), sizeof(ctx->gate_end) );
+        ctx->stage_gate_end = 1;
+        return;
+    }
     if( FD_UNLIKELY( sig!=TK_LINK_SIG_EVENT || sz!=TK_EVENT_SIZE ) ) return;
     if( FD_UNLIKELY( !fd_frag_meta_ctl_som( ctl ) || !fd_frag_meta_ctl_eom( ctl ) ) ) return;
     memcpy( &ctx->stage, stk_link_in_laddr( &ctx->in, chunk ), TK_EVENT_SIZE );
@@ -79,33 +86,65 @@ tkings_after_frag( tkings_ctx_t * ctx, ulong in_idx, ulong seq, ulong sig, ulong
     if( !ctx->stage_valid ) return;
     ctx->stage_valid = 0;
 
-    if( !ctx->stage_ok ) {
+    if( ctx->stage_gate_end ) {
+        if( FD_UNLIKELY( !ctx->event_count || ctx->gate_end.accepted_count!=ctx->produced || ctx->invalid ) )
+            FD_LOG_ERR(( "tkings: tkgate end count mismatch: accepted=%lu produced=%lu invalid=%lu",
+                         ctx->gate_end.accepted_count, ctx->produced, ctx->invalid ));
+    } else if( !ctx->stage_ok ) {
         ctx->invalid++;
     } else {
         TkEvent * ev = &ctx->stage;
         /* The fields later tiles own start empty, whatever the producer wrote. */
         ev->source_offset = ctx->next_offset[ev->source]++;
+        ev->global_ordinal = ctx->produced;
         ev->pipeline_hops = 1;
         ev->duplicate     = 0;
         ev->decision      = (uint8_t)POLICY_ALLOW;
         ev->event_hash    = 0UL;
         ev->case_id       = 0UL;
+        ev->capability_envelope_id = 0UL;
         memset( ev->decided_by, 0, sizeof(ev->decided_by) );
+        memset( ev->_pad0, 0, sizeof(ev->_pad0) );
         memset( ev->_pad, 0, sizeof(ev->_pad) );
+        if( ev->kind==TK_EVENT_KIND_POLICY_UPDATE ) {
+            ev->body.policy_update.result          = (uint8_t)TK_POLICY_RESULT_NONE;
+            ev->body.policy_update.applied_version = 0U;
+        }
+        if( ev->kind==TK_EVENT_KIND_ORDER_INTENT ) {
+            TkEventOrderIntent * o = &ev->body.order_intent;
+            o->policy_version        = 0U;
+            o->failed_scope          = (uint8_t)TK_ORDER_SCOPE_NONE;
+            memset( o->_pad1, 0, sizeof(o->_pad1) );
+            o->account_value_cents   = 0L;
+            o->ticker_exposure_cents = 0L;
+            o->sector_exposure_cents = 0L;
+        }
 
-        FD_LOG_DEBUG(( "tkings: after_frag published source=%lu offset=%lu", (ulong)ev->source, ev->source_offset ));
         stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, ev, TK_EVENT_SIZE );
         ctx->produced++;
     }
-    stk_publish_counter( ctx->cnc, 0UL, ctx->produced );
-    stk_publish_counter( ctx->cnc, 1UL, ctx->invalid );
+    if( ctx->event_count && ( ctx->stage_gate_end ||
+        ( !ctx->from_gate && ctx->produced+ctx->invalid==ctx->event_count ) ) ) {
+        TkEvent end;
+        memset( &end, 0, sizeof(end) );
+        end.version = TK_EVENT_WIRE_VERSION;
+        end.kind = TK_EVENT_KIND_RUN_END;
+        end.pipeline_hops = 1;
+        memcpy( end.body.run_end.next_offset, ctx->next_offset, sizeof(ctx->next_offset) );
+        end.body.run_end.next_ordinal = ctx->produced;
+        stk_link_out_publish( &ctx->out, stem, 0UL, TK_LINK_SIG_EVENT, &end, sizeof(end) );
+    }
+    stk_publish_counter( ctx->cnc, TK_CNC_TKINGS_PRODUCED, ctx->produced );
+    stk_publish_counter( ctx->cnc, TK_CNC_TKINGS_INVALID, ctx->invalid );
     /* Unreliable diagnostic link: draws no credit, STEM_BURST stays 1. */
-    stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->produced + ctx->invalid, ctx->invalid, 0UL );
-    STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->produced + ctx->invalid );
+    if( !ctx->stage_gate_end )
+        stk_diag_publish( &ctx->diag, stem, in_idx, seq, ctx->produced + ctx->invalid, ctx->invalid, 0UL );
+    if( ctx->stage_gate_end ) ctx->input_exhausted = 1;
+    else if( !ctx->from_gate ) STK_EVENT_EXHAUSTED( ctx, ctx->event_count, ctx->produced + ctx->invalid );
 }
 
 #define STEM_NAME tkings
-#define STEM_BURST (1UL)
+#define STEM_BURST (2UL)
 #define STEM_LAZY ((long)10e6)
 #define STEM_CALLBACK_CONTEXT_TYPE tkings_ctx_t
 #define STEM_CALLBACK_CONTEXT_ALIGN TKINGS_CTX_ALIGN
@@ -138,7 +177,13 @@ tkings_privileged_init( fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
     /* Its input link is tkings's only source. */
     if( FD_UNLIKELY( tile->in_cnt!=1UL ) )
         FD_LOG_ERR(( "tkings: exactly one input link, found %lu", tile->in_cnt ));
-    ctx->event_count = tkings_event_count_param;
+    ctx->event_count = tile->tickoni.event_count;
+    for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+        fd_topo_tile_t const * producer = &topo->tiles[t];
+        for( ulong o=0UL; o<producer->out_cnt; o++ )
+            if( producer->out_link_id[o]==tile->in_link_id[0] &&
+                strcmp( producer->name, TILE_ID_TKGATE )==0 ) ctx->from_gate = 1;
+    }
 }
 
 static void

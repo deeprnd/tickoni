@@ -23,11 +23,8 @@ extern void * tk_get_model_run_privileged_init( void );
 extern void * tk_get_model_run_unprivileged_init( void );
 
 extern ulong tkmodl_tile_scratch_align( void );
-extern ulong tkmodl_tile_scratch_footprint( void );
+extern ulong tkmodl_tile_scratch_footprint( ulong event_count );
 
-/* Behavior configuration.  Scratch queries stay valid before either is called
-   because the context has a fixed footprint. */
-extern void tkmodl_set_event_count( uint64_t event_count );
 
 /* Validates and stores the runtime configuration.  Returns 0 on success, or a
    nonzero TKMODL_CFG_* code (and stores nothing) if the configuration is
@@ -43,7 +40,8 @@ extern void tkmodl_set_event_count( uint64_t event_count );
 #define TKMODL_CFG_CONTENT_NO_FIXTURE 7   /* no configured fixture has this key */
 #define TKMODL_CFG_CONTENT_HASH       8   /* content does not hash to the fixture's response_hash */
 #define TKMODL_CFG_CONTENT_BOUND      9   /* empty, over the message bound, or over the store */
-#define TKMODL_CFG_CONTENT_DUPLICATE  10  /* content already installed for this fixture */
+#define TKMODL_CFG_CONTENT_DUPLICATE 10  /* content already installed for this fixture */
+#define TKMODL_CFG_ZERO_LIMIT      11  /* a required limit or allowlist count is zero (configure only) */
 extern int tkmodl_configure( TkModlRuntimeConfig const * cfg );
 
 /* Installs the captured response bytes for the fixture with this key, after

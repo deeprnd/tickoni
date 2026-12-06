@@ -4,7 +4,7 @@ const wire = @import("wire.zig");
 
 // ---------------------------------------------------------------------------
 // Protobuf field numbers (audit header). Oneof payload field = payload_base
-// + record_type (0..14).
+// + record_type (0..15).
 // ---------------------------------------------------------------------------
 const field_schema_version: u32 = 1;
 const field_run_id: u32 = 2;
@@ -103,6 +103,9 @@ pub fn formatProtobuf(
             if (!c_abi.ballet.pbPushBytes(&enc, 6, p.taxonomy_id[0..taxonomy_id_len])) return wire.status_no_space;
             if (!c_abi.ballet.pbPushUint32(&enc, 7, p.taxonomy_version)) return wire.status_no_space;
             if (!c_abi.ballet.pbPushBytes(&enc, 8, p.classification_code[0..classification_code_len])) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 9, p.account_value_cents)) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 10, p.ticker_exposure_cents)) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushInt64(&enc, 11, p.sector_exposure_cents)) return wire.status_no_space;
         },
         3 => {
             const p = &event.payload.model_call;
@@ -200,6 +203,11 @@ pub fn formatProtobuf(
             if (!c_abi.ballet.pbPushUint32(&enc, 3, p.rejected_count)) return wire.status_no_space;
             if (!c_abi.ballet.pbPushInt64(&enc, 4, p.total_allocated_cents)) return wire.status_no_space;
         },
+        15 => {
+            const p = &event.payload.agent_tier_change;
+            if (!c_abi.ballet.pbPushUint32(&enc, 1, p.previous_tier)) return wire.status_no_space;
+            if (!c_abi.ballet.pbPushUint32(&enc, 2, p.tier)) return wire.status_no_space;
+        },
         else => return wire.status_invalid_field,
     }
     if (!c_abi.ballet.pbSubmsgClose(&enc)) return wire.status_no_space;
@@ -287,7 +295,7 @@ pub fn parseProtobuf(
                 if (tlv.wire_type != c_abi.ballet.pb_wire_type_len) return wire.status_invalid_protobuf;
                 copyLenBytes(&event.header.manifest_id, &inbuf, tlv.len()) catch |err| return statusFromErr(err);
             },
-            12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 => {
+            12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 => {
                 if (tlv.wire_type != c_abi.ballet.pb_wire_type_len) return wire.status_invalid_protobuf;
                 if (c_abi.ballet.pbInbufSz(&inbuf) < tlv.len()) return wire.status_invalid_protobuf;
                 const rt = tlv.field_id - field_payload_base;
@@ -372,6 +380,18 @@ fn parsePayload(record_type: u32, inbuf: *c_abi.ballet.PbInbuf, payload: *wire.P
                 8 => {
                     if (tlv.wire_type != c_abi.ballet.pb_wire_type_len) return wire.status_invalid_protobuf;
                     copyLenBytes(&payload.policy_decision.classification_code, inbuf, tlv.len()) catch return wire.status_invalid_protobuf;
+                },
+                9 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.account_value_cents = @bitCast(tlv.varint);
+                },
+                10 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.ticker_exposure_cents = @bitCast(tlv.varint);
+                },
+                11 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.policy_decision.sector_exposure_cents = @bitCast(tlv.varint);
                 },
                 else => if (tlv.wire_type == c_abi.ballet.pb_wire_type_len) skipBytes(inbuf, tlv.len()),
             },
@@ -602,6 +622,17 @@ fn parsePayload(record_type: u32, inbuf: *c_abi.ballet.PbInbuf, payload: *wire.P
                 4 => {
                     if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
                     payload.case_completion.total_allocated_cents = @bitCast(tlv.varint);
+                },
+                else => if (tlv.wire_type == c_abi.ballet.pb_wire_type_len) skipBytes(inbuf, tlv.len()),
+            },
+            15 => switch (tlv.field_id) {
+                1 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.agent_tier_change.previous_tier = truncateChecked(u8, tlv.varint) orelse return wire.status_invalid_protobuf;
+                },
+                2 => {
+                    if (tlv.wire_type != c_abi.ballet.pb_wire_type_varint) return wire.status_invalid_protobuf;
+                    payload.agent_tier_change.tier = truncateChecked(u8, tlv.varint) orelse return wire.status_invalid_protobuf;
                 },
                 else => if (tlv.wire_type == c_abi.ballet.pb_wire_type_len) skipBytes(inbuf, tlv.len()),
             },

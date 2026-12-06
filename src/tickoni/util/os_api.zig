@@ -23,6 +23,18 @@ pub fn write(fd: c_int, buf: []const u8) usize {
     return c.writeFd(@intCast(fd), buf);
 }
 
+pub fn openLogAppend(path: []const u8) !c_int {
+    return c.openLogAppend(path);
+}
+
+pub fn writeLogLine(fd: c_int, line: []const u8) !void {
+    return c.writeLogLine(fd, line);
+}
+
+pub fn closeLog(fd: c_int) void {
+    c.closeLog(fd);
+}
+
 pub fn isatty(fd: c_int) bool {
     return c.isTerminal(@intCast(fd)) != 0;
 }
@@ -55,12 +67,12 @@ pub fn getenvLen(name: []const u8) c_long {
     return c.getenvLen(name.ptr);
 }
 
-pub fn getAffinity(pid: c_int, cpu_set: []u8) !void {
-    try c.getAffinity(pid, cpu_set);
+pub fn putEnvWithPrefix(map: *std.process.Environ.Map, prefix: []const u8) error{OutOfMemory}!void {
+    return c.putEnvWithPrefix(map, prefix);
 }
 
-pub fn setAffinity(pid: c_int, cpu_set: []const u8) !void {
-    try c.setAffinity(pid, cpu_set);
+pub fn getAffinity(pid: c_int, cpu_set: []u8) !void {
+    try c.getAffinity(pid, cpu_set);
 }
 
 pub fn processToken(id: std.process.Child.Id) usize {
@@ -77,6 +89,10 @@ pub fn processReapNoHang(process_token: usize) ProcessReapResult {
 
 pub fn processForceTerminate(process_token: usize) ProcessTerminateResult {
     return c.processForceTerminate(process_token);
+}
+
+pub fn processAbortReap() ProcessReapResult {
+    return c.processAbortReap();
 }
 
 pub fn processSuspend(process_token: usize) ProcessControlResult {

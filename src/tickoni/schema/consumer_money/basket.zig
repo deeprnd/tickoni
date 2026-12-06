@@ -534,10 +534,12 @@ fn isInCandidates(candidates: []*const cat.InstrumentEntry, entry: *const cat.In
 }
 
 fn sectorAllowed(entry: *const cat.InstrumentEntry, sectors: thesis.ClassificationRefList) bool {
-    // All of the entry's sectors must be in the allowed list.
-    // e.g. if sector filter is "information_technology" only, AMZN (which also
-    // has consumer_discretionary) and BOTZ (which also has industrials) must be
-    // rejected — not passed because they happen to carry information_technology.
+    // The entry must have a sector, and all of its sectors must be in the
+    // allowed list. An unclassified entry (every ETF) fails closed. e.g. if
+    // the sector filter is information_technology only, AMZN (which also has
+    // consumer_discretionary) must be rejected — not passed because it
+    // happens to carry information_technology.
+    if (entry.sectors.count == 0) return false;
     for (entry.sectors.values[0..entry.sectors.count]) |entry_sector| {
         var found = false;
         for (sectors.values[0..sectors.count]) |allowed| {
@@ -1014,13 +1016,13 @@ test "build: multi-theme union produces superset of single-theme baskets" { // a
 }
 
 test "build: sector filter rejects instruments outside the specified sector" { // ai_infrastructure_it_sector: only information_technology sector allowed.
-    // Cloud instruments like WCLD (cloud only, not IT sector) should be rejected
-    // while IT-sector instruments like NVDA, AMD remain eligible.
+    // ETFs such as WCLD carry no sector and are rejected, while IT-sector
+    // stocks like NVDA and AMD remain eligible.
     const intent = try thesis.normalize(thesis.fixtures.ai_infrastructure_it_sector);
     const b = try build(intent, 0);
 
     // All included instruments must be in information_technology sector.
-    const it_ref = cat.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable;
+    const it_ref = cat.sectorRef(.information_technology);
     for (b.instruments[0..b.instrument_count]) |inst| {
         const entry = cat.lookupByTicker(inst.tickerSlice()).?;
         try std.testing.expect(entry.sectors.has(it_ref));
@@ -1032,23 +1034,23 @@ test "build: industry filter rejects instruments outside the specified industry"
     var input = thesis.fixtures.ai_infrastructure;
     var industry_refs = thesis.ClassificationRefList{};
     industry_refs.append(
-        thesis.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable,
+        thesis.industryRef(.semiconductors),
     ) catch unreachable;
     input.industry_filters = industry_refs;
     const intent = try thesis.normalize(input);
     const b = try build(intent, 0);
 
     // All included instruments must match the semiconductors industry.
-    const semi_ref = cat.ClassificationRef.init("gics_industry", 2025, "semiconductors") catch unreachable;
+    const semi_ref = cat.industryRef(.semiconductors);
     for (b.instruments[0..b.instrument_count]) |inst| {
         const entry = cat.lookupByTicker(inst.tickerSlice()).?;
         try std.testing.expect(entry.industries.has(semi_ref));
     }
 
-    // BOTZ (robotics_and_ai industry, not semiconductors) should appear rejected.
+    // MSFT (software industry, not semiconductors) should appear rejected.
     var found_wrong_industry = false;
     for (b.rejected[0..b.rejected_count]) |rc| {
-        if (std.mem.eql(u8, rc.tickerSlice(), "BOTZ")) {
+        if (std.mem.eql(u8, rc.tickerSlice(), "MSFT")) {
             try std.testing.expectEqual(RejectionReason.wrong_industry, rc.reason_code);
             found_wrong_industry = true;
         }
@@ -1061,7 +1063,7 @@ test "build: sector/industry distinction — sector filter does not imply indust
     var input = thesis.fixtures.ai_infrastructure;
     var sector_refs = thesis.ClassificationRefList{};
     sector_refs.append(
-        thesis.ClassificationRef.init("gics_sector", 2025, "information_technology") catch unreachable,
+        thesis.sectorRef(.information_technology),
     ) catch unreachable;
     input.sector_filters = sector_refs;
     // No industry filter.

@@ -135,7 +135,7 @@ implementation.
 - [ ] Approval/rejection samples are captured when the story changes policy
       outcomes or approval-gated actions.
 - [ ] Metrics/diagnostics evidence (`tkmetr`/`tkdiag` output, or current
-      Phase 0 metric/diagnostic lines per [`observability.md`](observability.md)
+      payment-topology metric/diagnostic lines per [`observability.md`](observability.md)
       and [`telemetry.md`](telemetry.md)) is captured when the story adds or
       changes operator-visible runtime signals.
 - [ ] Fixtures, sample configs, or generated artifacts referenced by the

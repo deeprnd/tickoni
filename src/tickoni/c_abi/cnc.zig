@@ -14,6 +14,10 @@ pub const cnc_app_align: usize = 64;
 /// fd_cnc_app_laddr returns `((ulong)cnc) + 64UL` literally, not a
 /// sizeof-derived offset — mirrored here as the same literal.
 pub const cnc_app_offset: usize = 64;
+/// u64 counter/gauge slots in every tile CNC's app region, and its size in
+/// bytes (tk_cnc_app.h; topob.c creates each tile CNC with this app size).
+pub const app_slot_cnt: usize = @import("audit_mod").TK_CNC_APP_SLOT_CNT;
+pub const app_region_sz: usize = app_slot_cnt * 8;
 
 pub const signal_run: u64 = 0;
 pub const signal_boot: u64 = 1;
@@ -47,6 +51,11 @@ pub const Cnc = opaque {};
 // ---------------------------------------------------------------------------
 // Extern declarations — require -lfd_tango at link time
 // ---------------------------------------------------------------------------
+
+/// Every tile's CNC app slot numbers (shim/tk_cnc_app.h, through
+/// translate-c): the C publisher, tile_registry.zig and any reader of another
+/// tile's CNC name a slot the same way.
+pub const app_slot = @import("audit_mod");
 
 extern fn tk_cnc_align() usize;
 extern fn tk_cnc_footprint(app_sz: usize) usize;

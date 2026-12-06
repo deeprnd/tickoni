@@ -1,17 +1,11 @@
-/// V1.3.S2 Thesis and Money Proposal Cards
+/// V1.3.S2 Thesis Cards
 ///
 /// This module defines bounded card schemas, fail-closed builders, a small
 /// deterministic store used by the current fixture/runtime path, and a JSON
 /// export contract that a UI can render directly.
 const std = @import("std");
 const basket_mod = @import("basket");
-const impact_mod = @import("impact");
-
-// Re-export impact types so card consumers do not import impact separately.
-pub const PaymentRail = impact_mod.PaymentRail;
-pub const ApprovalState = impact_mod.ApprovalState;
-
-pub const cards_schema_version: u16 = 1;
+pub const cards_schema_version: u16 = 2;
 
 // ---------------------------------------------------------------------------
 // Capacity constants
@@ -21,12 +15,6 @@ pub const cards_schema_version: u16 = 1;
 pub const max_linked_positions: usize = basket_mod.max_basket_instruments;
 /// Maximum bytes in user_text stored in a ThesisCard.
 pub const max_user_text_len: usize = 512;
-/// Maximum bytes in the source_event field of a MoneyProposalCard.
-pub const max_source_event_len: usize = 64;
-/// Maximum bytes in the beneficiary field of a MoneyProposalCard.
-pub const max_beneficiary_len: usize = 128;
-/// Currency code slot: three-letter ISO code zero-padded to 4 bytes.
-pub const currency_len: usize = 4;
 pub const bp_denom: u32 = 10_000;
 
 pub const BuildThesisCardError = error{
@@ -44,24 +32,8 @@ pub const BuildThesisCardError = error{
     InvalidUserText,
 };
 
-pub const BuildMoneyProposalCardError = error{
-    ZeroProposalId,
-    EmptySourceEvent,
-    SourceEventTooLong,
-    EmptyBeneficiary,
-    BeneficiaryTooLong,
-    InvalidSourceEvent,
-    InvalidBeneficiary,
-    InvalidCurrencyCode,
-    NonPositiveAmount,
-    MissingEvidenceHash,
-    InvalidTimestamp,
-    ExpiredProposal,
-};
-
 pub const DecisionCardsStoreError = error{
     MissingThesisCard,
-    MissingMoneyProposalCard,
 };
 
 // ---------------------------------------------------------------------------
@@ -133,101 +105,23 @@ pub const ThesisCard = struct {
 };
 
 // ---------------------------------------------------------------------------
-// MoneyProposalCard (T2)
-// ---------------------------------------------------------------------------
-
-/// Lifecycle status of a money proposal card.
-pub const MoneyProposalStatus = enum(u8) {
-    /// Proposal is open and awaiting action or approval.
-    pending,
-    /// Proposal was approved and is ready for execution.
-    approved,
-    /// Proposal was rejected.
-    rejected,
-    /// Proposal approval window has expired.
-    expired,
-    /// Proposal was executed (future tkexec path).
-    executed,
-
-    pub fn label(self: MoneyProposalStatus) []const u8 {
-        return switch (self) {
-            .pending => "pending",
-            .approved => "approved",
-            .rejected => "rejected",
-            .expired => "expired",
-            .executed => "executed",
-        };
-    }
-};
-
-/// Persisted record for a payment or transfer proposal (T2).
-pub const MoneyProposalCard = struct {
-    /// Stable proposal identifier matching the source PendingObligation.
-    proposal_id: u64,
-    /// Financial event that triggered this proposal (e.g. "payment_failed").
-    source_event: [max_source_event_len]u8,
-    source_event_len: u8,
-    /// Human-readable beneficiary label or opaque identifier.
-    beneficiary: [max_beneficiary_len]u8,
-    beneficiary_len: u8,
-    rail: PaymentRail,
-    /// ISO 4217 currency code, zero-padded to currency_len bytes.
-    currency: [currency_len]u8,
-    amount_cents: i64,
-    approval_state: ApprovalState,
-    /// Nanosecond epoch expiry; nonzero in the current fixture flow.
-    expires_at_ns: u64,
-    /// Content-addressed hash of the evidence packet that justified this
-    /// proposal. Links the card back to auditable rationale (T5).
-    evidence_hash: u64,
-    status: MoneyProposalStatus,
-    created_at_ns: u64,
-
-    pub fn sourceEventSlice(self: *const MoneyProposalCard) []const u8 {
-        return self.source_event[0..self.source_event_len];
-    }
-
-    pub fn beneficiarySlice(self: *const MoneyProposalCard) []const u8 {
-        return self.beneficiary[0..self.beneficiary_len];
-    }
-
-    pub fn currencySlice(self: *const MoneyProposalCard) []const u8 {
-        var end: usize = currency_len;
-        while (end > 0 and self.currency[end - 1] == 0) end -= 1;
-        return self.currency[0..end];
-    }
-};
-
-// ---------------------------------------------------------------------------
 // Store and JSON contract
 // ---------------------------------------------------------------------------
 
 pub const DecisionCardsContract = struct {
     schema_version: u16 = cards_schema_version,
     thesis_card: ThesisCard,
-    money_proposal_card: MoneyProposalCard,
 };
 
-/// Minimal deterministic saved-card store for the current fixture/runtime path.
 pub const DecisionCardsStore = struct {
     thesis_card: ?ThesisCard = null,
-    money_proposal_card: ?MoneyProposalCard = null,
 
     pub fn saveThesisCard(self: *DecisionCardsStore, card: ThesisCard) void {
         self.thesis_card = card;
     }
 
-    pub fn saveMoneyProposalCard(self: *DecisionCardsStore, card: MoneyProposalCard) void {
-        self.money_proposal_card = card;
-    }
-
     pub fn snapshot(self: *const DecisionCardsStore) DecisionCardsStoreError!DecisionCardsContract {
-        const thesis_card = self.thesis_card orelse return error.MissingThesisCard;
-        const money_proposal_card = self.money_proposal_card orelse return error.MissingMoneyProposalCard;
-        return .{
-            .thesis_card = thesis_card,
-            .money_proposal_card = money_proposal_card,
-        };
+        return .{ .thesis_card = self.thesis_card orelse return error.MissingThesisCard };
     }
 };
 
@@ -252,20 +146,6 @@ pub fn allocDecisionCardsJson(
         created_at_ns: u64,
         last_checked_at_ns: u64,
     };
-    const MoneyProposalCardView = struct {
-        proposal_id: u64,
-        source_event: []const u8,
-        beneficiary: []const u8,
-        rail: []const u8,
-        currency: []const u8,
-        amount_cents: i64,
-        approval_state: []const u8,
-        expires_at_ns: u64,
-        evidence_hash: u64,
-        status: []const u8,
-        created_at_ns: u64,
-    };
-
     var linked_position_views: [max_linked_positions]LinkedPositionView = undefined;
     for (contract.thesis_card.linked_positions[0..contract.thesis_card.linked_position_count], 0..) |*position, i| {
         linked_position_views[i] = .{
@@ -288,19 +168,6 @@ pub fn allocDecisionCardsJson(
             .status = contract.thesis_card.status.label(),
             .created_at_ns = contract.thesis_card.created_at_ns,
             .last_checked_at_ns = contract.thesis_card.last_checked_at_ns,
-        },
-        .money_proposal_card = MoneyProposalCardView{
-            .proposal_id = contract.money_proposal_card.proposal_id,
-            .source_event = contract.money_proposal_card.sourceEventSlice(),
-            .beneficiary = contract.money_proposal_card.beneficiarySlice(),
-            .rail = railLabel(contract.money_proposal_card.rail),
-            .currency = contract.money_proposal_card.currencySlice(),
-            .amount_cents = contract.money_proposal_card.amount_cents,
-            .approval_state = approvalStateLabel(contract.money_proposal_card.approval_state),
-            .expires_at_ns = contract.money_proposal_card.expires_at_ns,
-            .evidence_hash = contract.money_proposal_card.evidence_hash,
-            .status = contract.money_proposal_card.status.label(),
-            .created_at_ns = contract.money_proposal_card.created_at_ns,
         },
     }, .{});
 }
@@ -372,50 +239,6 @@ pub fn buildThesisCard(
     return card;
 }
 
-/// Construct a MoneyProposalCard after proposal generation (T4).
-pub fn buildMoneyProposalCard(
-    obligation: *const impact_mod.PendingObligation,
-    source_event: []const u8,
-    beneficiary: []const u8,
-    currency: []const u8,
-    evidence_hash: u64,
-    now_ns: u64,
-) BuildMoneyProposalCardError!MoneyProposalCard {
-    try validateMoneyProposalCardInputs(
-        obligation,
-        source_event,
-        beneficiary,
-        currency,
-        evidence_hash,
-        now_ns,
-    );
-
-    var card = std.mem.zeroes(MoneyProposalCard);
-    card.proposal_id = obligation.proposal_id;
-    card.rail = obligation.rail;
-    card.amount_cents = obligation.amount_cents;
-    card.approval_state = obligation.approval_state;
-    card.expires_at_ns = obligation.expires_at_ns;
-    card.evidence_hash = evidence_hash;
-    card.created_at_ns = now_ns;
-
-    card.status = switch (obligation.approval_state) {
-        .pending => .pending,
-        .approved => .approved,
-        .rejected => .rejected,
-        .expired => .expired,
-    };
-
-    @memcpy(card.source_event[0..source_event.len], source_event);
-    card.source_event_len = @intCast(source_event.len);
-
-    @memcpy(card.beneficiary[0..beneficiary.len], beneficiary);
-    card.beneficiary_len = @intCast(beneficiary.len);
-
-    @memcpy(card.currency[0..currency.len], currency);
-    return card;
-}
-
 // ---------------------------------------------------------------------------
 // Validation helpers
 // ---------------------------------------------------------------------------
@@ -443,72 +266,11 @@ fn validateThesisCardInputs(
     if (now_ns == 0) return error.InvalidTimestamp;
 }
 
-fn validateMoneyProposalCardInputs(
-    obligation: *const impact_mod.PendingObligation,
-    source_event: []const u8,
-    beneficiary: []const u8,
-    currency: []const u8,
-    evidence_hash: u64,
-    now_ns: u64,
-) BuildMoneyProposalCardError!void {
-    if (obligation.proposal_id == 0) return error.ZeroProposalId;
-    if (source_event.len == 0) return error.EmptySourceEvent;
-    if (source_event.len > max_source_event_len) return error.SourceEventTooLong;
-    if (!isSafeIdentifier(source_event)) return error.InvalidSourceEvent;
-    if (beneficiary.len == 0) return error.EmptyBeneficiary;
-    if (beneficiary.len > max_beneficiary_len) return error.BeneficiaryTooLong;
-    if (!isSafeText(beneficiary)) return error.InvalidBeneficiary;
-    if (!isIsoCurrencyCode(currency)) return error.InvalidCurrencyCode;
-    if (obligation.amount_cents <= 0) return error.NonPositiveAmount;
-    if (evidence_hash == 0) return error.MissingEvidenceHash;
-    if (now_ns == 0) return error.InvalidTimestamp;
-    if (obligation.expires_at_ns != 0 and obligation.expires_at_ns <= now_ns) return error.ExpiredProposal;
-}
-
 fn isSafeText(value: []const u8) bool {
     for (value) |byte| {
         if (byte < 0x20 or byte == 0x7f) return false;
     }
     return true;
-}
-
-fn isSafeIdentifier(value: []const u8) bool {
-    for (value) |byte| {
-        const ok =
-            std.ascii.isAlphanumeric(byte) or
-            byte == '_' or
-            byte == '.' or
-            byte == '-' or
-            byte == ':';
-        if (!ok) return false;
-    }
-    return true;
-}
-
-fn isIsoCurrencyCode(value: []const u8) bool {
-    if (value.len != 3) return false;
-    for (value) |byte| {
-        if (byte < 'A' or byte > 'Z') return false;
-    }
-    return true;
-}
-
-fn railLabel(rail: PaymentRail) []const u8 {
-    return switch (rail) {
-        .ach => "ach",
-        .wire => "wire",
-        .card => "card",
-        .internal => "internal",
-    };
-}
-
-fn approvalStateLabel(state: ApprovalState) []const u8 {
-    return switch (state) {
-        .pending => "pending",
-        .approved => "approved",
-        .rejected => "rejected",
-        .expired => "expired",
-    };
 }
 
 // ---------------------------------------------------------------------------
@@ -543,23 +305,6 @@ fn addInstrument(
     b.instruments[i].instrument_type = .etf;
     b.instruments[i].weight_bp = 5000;
     b.instrument_count += 1;
-}
-
-fn makeObligation(
-    proposal_id: u64,
-    rail: PaymentRail,
-    amount_cents: i64,
-    approval_state: ApprovalState,
-    expires_at_ns: u64,
-) impact_mod.PendingObligation {
-    return .{
-        .proposal_id = proposal_id,
-        .rail = rail,
-        .destination_id = 42,
-        .amount_cents = amount_cents,
-        .approval_state = approval_state,
-        .expires_at_ns = expires_at_ns,
-    };
 }
 
 fn hashBytes(bytes: []const u8) u64 {
@@ -642,186 +387,27 @@ test "buildThesisCard rejects invalid inputs instead of truncating" {
     );
 }
 
-test "buildMoneyProposalCard preserves proposal fields" {
-    const expiry: u64 = 9_999_000_000;
-    const now: u64 = 5_000_000_000;
-    const ob = makeObligation(101, .ach, 124_000, .pending, expiry);
-    const card = try buildMoneyProposalCard(
-        &ob,
-        "payment_failed",
-        "supplier_acme_us",
-        "USD",
-        hashBytes("evidence.payment"),
-        now,
-    );
-
-    try testing.expectEqual(@as(u64, 101), card.proposal_id);
-    try testing.expectEqual(PaymentRail.ach, card.rail);
-    try testing.expectEqual(@as(i64, 124_000), card.amount_cents);
-    try testing.expectEqualStrings("payment_failed", card.sourceEventSlice());
-    try testing.expectEqualStrings("supplier_acme_us", card.beneficiarySlice());
-    try testing.expectEqualStrings("USD", card.currencySlice());
-    try testing.expectEqual(MoneyProposalStatus.pending, card.status);
-}
-
-test "buildMoneyProposalCard rejects malformed financial inputs" {
-    const now: u64 = 5_000_000_000;
-    const expiry: u64 = now + 1_000;
-
-    try testing.expectError(
-        error.ZeroProposalId,
-        buildMoneyProposalCard(
-            &makeObligation(0, .ach, 124_000, .pending, expiry),
-            "payment_failed",
-            "supplier_acme_us",
-            "USD",
-            hashBytes("evidence"),
-            now,
-        ),
-    );
-    try testing.expectError(
-        error.NonPositiveAmount,
-        buildMoneyProposalCard(
-            &makeObligation(1, .ach, 0, .pending, expiry),
-            "payment_failed",
-            "supplier_acme_us",
-            "USD",
-            hashBytes("evidence"),
-            now,
-        ),
-    );
-    try testing.expectError(
-        error.InvalidCurrencyCode,
-        buildMoneyProposalCard(
-            &makeObligation(1, .ach, 124_000, .pending, expiry),
-            "payment_failed",
-            "supplier_acme_us",
-            "US",
-            hashBytes("evidence"),
-            now,
-        ),
-    );
-    try testing.expectError(
-        error.MissingEvidenceHash,
-        buildMoneyProposalCard(
-            &makeObligation(1, .ach, 124_000, .pending, expiry),
-            "payment_failed",
-            "supplier_acme_us",
-            "USD",
-            0,
-            now,
-        ),
-    );
-    try testing.expectError(
-        error.ExpiredProposal,
-        buildMoneyProposalCard(
-            &makeObligation(1, .ach, 124_000, .pending, now),
-            "payment_failed",
-            "supplier_acme_us",
-            "USD",
-            hashBytes("evidence"),
-            now,
-        ),
-    );
-}
-
-test "decision cards store snapshots only after both cards are saved" {
+test "decision cards store requires a thesis card" {
     var store = DecisionCardsStore{};
     try testing.expectError(error.MissingThesisCard, store.snapshot());
 
     var basket = makeMinimalBasket(1, 2);
     addInstrument(&basket, "SOXX", "reason", 100_000);
-    store.saveThesisCard(try buildThesisCard(
-        2,
-        "test",
-        &basket,
-        1_000,
-        900,
-        hashBytes("evidence.ai"),
-        1,
-    ));
-    try testing.expectError(error.MissingMoneyProposalCard, store.snapshot());
-
-    store.saveMoneyProposalCard(try buildMoneyProposalCard(
-        &makeObligation(1, .ach, 124_000, .pending, 2),
-        "payment_failed",
-        "supplier_acme_us",
-        "USD",
-        hashBytes("evidence.money"),
-        1,
-    ));
+    store.saveThesisCard(try buildThesisCard(2, "test", &basket, 1_000, 900, hashBytes("evidence.ai"), 1));
     const snapshot = try store.snapshot();
-    try testing.expectEqual(@as(u16, cards_schema_version), snapshot.schema_version);
+    try testing.expectEqual(cards_schema_version, snapshot.schema_version);
 }
 
-test "allocDecisionCardsJson exposes a UI-renderable contract" {
+test "allocDecisionCardsJson exposes the thesis card" {
     var store = DecisionCardsStore{};
     var basket = makeMinimalBasket(0xAA, 0xBB);
     addInstrument(&basket, "SOXX", "ETF rationale", 200_000);
-
-    store.saveThesisCard(try buildThesisCard(
-        0xBB,
-        "Buy AI infra",
-        &basket,
-        1_500,
-        1_250,
-        hashBytes("evidence.positions"),
-        10,
-    ));
-    store.saveMoneyProposalCard(try buildMoneyProposalCard(
-        &makeObligation(404, .ach, 124_000, .pending, 100),
-        "payment_failed",
-        "supplier_acme_us",
-        "USD",
-        hashBytes("evidence.money"),
-        10,
-    ));
+    store.saveThesisCard(try buildThesisCard(0xBB, "Buy AI infra", &basket, 1_500, 1_250, hashBytes("evidence.positions"), 10));
 
     const snapshot = try store.snapshot();
     const json = try allocDecisionCardsJson(testing.allocator, &snapshot);
     defer testing.allocator.free(json);
-
-    const ContractWire = struct {
-        schema_version: u16,
-        thesis_card: struct {
-            thesis_id: u64,
-            user_text: []const u8,
-            basket_id: u64,
-            linked_positions: []const struct {
-                ticker: []const u8,
-                rationale: []const u8,
-                evidence_hash: u64,
-                allocation_cents: i64,
-            },
-            target_exposure_bp: u32,
-            current_exposure_bp: u32,
-            status: []const u8,
-            created_at_ns: u64,
-            last_checked_at_ns: u64,
-        },
-        money_proposal_card: struct {
-            proposal_id: u64,
-            source_event: []const u8,
-            beneficiary: []const u8,
-            rail: []const u8,
-            currency: []const u8,
-            amount_cents: i64,
-            approval_state: []const u8,
-            expires_at_ns: u64,
-            evidence_hash: u64,
-            status: []const u8,
-            created_at_ns: u64,
-        },
-    };
-
-    const parsed = try std.json.parseFromSlice(ContractWire, testing.allocator, json, .{});
-    defer parsed.deinit();
-
-    try testing.expectEqual(@as(u16, cards_schema_version), parsed.value.schema_version);
-    try testing.expectEqualStrings("Buy AI infra", parsed.value.thesis_card.user_text);
-    try testing.expectEqual(@as(usize, 1), parsed.value.thesis_card.linked_positions.len);
-    try testing.expectEqualStrings("SOXX", parsed.value.thesis_card.linked_positions[0].ticker);
-    try testing.expectEqualStrings("supplier_acme_us", parsed.value.money_proposal_card.beneficiary);
-    try testing.expectEqualStrings("ach", parsed.value.money_proposal_card.rail);
-    try testing.expectEqualStrings("pending", parsed.value.money_proposal_card.approval_state);
+    try testing.expect(std.mem.indexOf(u8, json, "\"thesis_card\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json, "\"ticker\":\"SOXX\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json, "\"money_proposal_card\"") == null);
 }

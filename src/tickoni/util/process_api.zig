@@ -95,6 +95,17 @@ pub fn classify(observation: Observation, successful_action: ?TerminationAction)
     };
 }
 
+/// The observation tryReapNoHang reports for a child that called the C
+/// runtime's abort(), as this OS reports it (tk_process_abort_reap).
+pub fn abortObservation() Observation {
+    const result = os_api.processAbortReap();
+    return switch (result.kind) {
+        1 => .{ .exited = result.exit_code },
+        2 => .{ .signaled = result.signal },
+        else => unreachable,
+    };
+}
+
 pub fn tryReapNoHang(child: *std.process.Child) PollResult {
     const id = child.id orelse return .no_child;
     const result = os_api.processReapNoHang(os_api.processToken(id));

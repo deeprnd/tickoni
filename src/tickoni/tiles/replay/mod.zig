@@ -105,19 +105,9 @@ pub fn verifyAllowedTradeWithCapsulePath(
     } else {
         divergences.note("rebalance_hash_missing", 11);
     }
-    if (capsule.expected_payment_update_hash) |expected| {
-        if (drift.hashPaymentProposalUpdate(&drift_contract.payment_proposal_update) != expected)
-            divergences.note("payment_update_hash", 13);
-    } else {
-        divergences.note("payment_update_hash_missing", 13);
-    }
     if (capsule.replay_assertions.rebalance_requires_user_action) |expected| {
         if (drift_contract.rebalance_suggestion.requires_user_action != expected)
             divergences.note("rebalance_requires_user_action", 11);
-    }
-    if (capsule.replay_assertions.payment_update_requires_user_action) |expected| {
-        if (drift_contract.payment_proposal_update.requires_user_action != expected)
-            divergences.note("payment_update_requires_user_action", 13);
     }
 
     // Load model fixture and verify substituted content hash.

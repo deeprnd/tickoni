@@ -181,10 +181,32 @@ cmd_lint_shellcheck_fd() {
   run_step "shellcheck" run_shellcheck "${files[@]}"
 }
 
+# The supervisor, its CLI and the tile bring-up path log through the leveled
+# loggers (src/tickoni/logger.zig in Zig, FD_LOG_* in C), so --verbose /
+# TK_LOG_LEVEL gate their diagnostics and stderr stays readable as operator
+# output. An unconditional std.debug.print or fprintf(stderr) bypasses that gate.
+run_supervisor_logger_check() {
+  local fail=0
+  if grep -n 'std\.debug\.print' \
+      src/app/tickoni/supervisor.zig src/app/tickoni/main.zig \
+      src/app/tickoni/tile_main.zig src/app/tickoni/tile_handoff.zig \
+      src/tickoni/runtime/cnc_counters.zig src/tickoni/runtime/topo_build.zig \
+      src/tickoni/runtime/topology_spec.zig; then
+    echo "use logger.get() (log.kvFmt/log.err), not std.debug.print, in the supervisor, CLI and tile bring-up" >&2
+    fail=1
+  fi
+  if grep -n 'fprintf( *stderr' src/tickoni/c_abi/shim/topob.c; then
+    echo "use FD_LOG_DEBUG/FD_LOG_WARNING, not fprintf(stderr), in topob.c" >&2
+    fail=1
+  fi
+  return $fail
+}
+
 cmd_lint_check_tk() {
   local cache_dir
   cache_dir="$(git rev-parse --show-toplevel)/build/.zig-cache"
   export ZIG_VERSION=$(zig version)
+  run_step "supervisor logs through the logger" run_supervisor_logger_check
   run_step "zig build check" env ZIG_LOCAL_CACHE_DIR="$cache_dir" zig build lint-check-tk -Dzig-version="$ZIG_VERSION"
 }
 

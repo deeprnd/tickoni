@@ -19,16 +19,26 @@ _contrib_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _contrib_dir not in sys.path:
     sys.path.insert(0, _contrib_dir)
 
+from setup.config import load_config, resolve_tool_path
+
 
 class Orchestrator:
     """Facade: routes commands to infra strategy modules."""
 
-    # Default paths (same as run_system_model_tests.sh).
-    LLAMA_DIR = os.environ.get("TK_LLAMA_CPP_DIR", os.path.expanduser("~/work/models/llama.cpp"))
-    MODEL_DIR = os.environ.get("TK_HF_MODEL_DIR", os.path.expanduser("~/work/models/gemma/gemma-4-E2B-it-qat-GGUF"))
-    MODEL_FILE = os.environ.get("TK_HF_MODEL_FILE", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf")
     ENDPOINT = os.environ.get("TK_LLM_ENDPOINT", "http://127.0.0.1:9931/v1")
     PORT = 9931
+
+    def __init__(self):
+        tools = load_config()["tools"]
+        llama_params = tools["llama-cpp"]["parameters"]
+        model_params = tools["hf-model"]["parameters"]
+        self.LLAMA_DIR = resolve_tool_path(
+            os.environ.get("TK_LLAMA_CPP_DIR", llama_params["install_dir"])
+        )
+        self.MODEL_DIR = resolve_tool_path(
+            os.environ.get("TK_HF_MODEL_DIR", model_params["model_dir"])
+        )
+        self.MODEL_FILE = os.environ.get("TK_HF_MODEL_FILE", model_params["model_file"])
 
     def llm_server_start(self):
         """Start llama.cpp server, wait for health, print PID."""
@@ -136,7 +146,7 @@ def main():
     orch = Orchestrator()
 
     if args.command == "llm-server-start":
-        orch.llm_server_start()
+        sys.exit(orch.llm_server_start())
     elif args.command == "llm-server-stop":
         orch.llm_server_stop()
     elif args.command == "zig-test":

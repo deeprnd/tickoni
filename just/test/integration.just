@@ -20,7 +20,8 @@ test-integration-tk:
     esac
 
 test-integration-tk-linux-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
 
 # CLI integration tests (spawn the tickoni binary).
 test-integration-cli:
@@ -57,7 +58,7 @@ test-integration-tk-infra:
     just test-integration-tk-infra-tile
     just test-integration-tk-infra-process
 
-# Infra tile lane — one test file per tile (metric, tkagnt, tkgate, tkaudt, tkdedu, tkdiag, tkings, tkmodl, tknorm, tkpoly).
+# Infra tile lane — one test file per tile (metric, tkadpt, tkagnt, tkaudt, tkcase, tkdedu, tkdiag, tkdisp, tkgate, tkings, tkmodl, tknorm, tkpoly, tkport, tkrepl, tktool).
 test-integration-tk-infra-tile:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -72,7 +73,8 @@ test-integration-tk-infra-tile:
     esac
 
 test-integration-tk-infra-tile-linux-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-tile
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-tile
 
 test-integration-tk-infra-tile-linux-arm: test-integration-tk-infra-tile-linux-x86
 
@@ -81,7 +83,8 @@ test-integration-tk-infra-tile-macos-x86: test-integration-tk-infra-tile-linux-x
 test-integration-tk-infra-tile-macos-arm: test-integration-tk-infra-tile-linux-x86
 
 test-integration-tk-infra-tile-windows-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-tile
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-tile
 
 test-integration-tk-infra-tile-windows-arm: test-integration-tk-infra-tile-windows-x86
 
@@ -100,7 +103,8 @@ test-integration-tk-infra-process:
     esac
 
 test-integration-tk-infra-process-linux-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-process
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-process
 
 test-integration-tk-infra-process-linux-arm: test-integration-tk-infra-process-linux-x86
 
@@ -109,7 +113,8 @@ test-integration-tk-infra-process-macos-x86: test-integration-tk-infra-process-l
 test-integration-tk-infra-process-macos-arm: test-integration-tk-infra-process-linux-x86
 
 test-integration-tk-infra-process-windows-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-process
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-infra-process
 
 test-integration-tk-infra-process-windows-arm: test-integration-tk-infra-process-windows-x86
 
@@ -128,7 +133,8 @@ test-integration-tk-domain:
     esac
 
 test-integration-tk-domain-linux-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-domain
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-domain
 
 test-integration-tk-domain-linux-arm: test-integration-tk-domain-linux-x86
 
@@ -137,16 +143,19 @@ test-integration-tk-domain-macos-x86: test-integration-tk-domain-linux-x86
 test-integration-tk-domain-macos-arm: test-integration-tk-domain-linux-x86
 
 test-integration-tk-domain-windows-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-domain
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk-domain
 
 test-integration-tk-domain-windows-arm: test-integration-tk-domain-windows-x86
 
 # Windows-specific integration tests.
 test-integration-tk-windows-x86:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
 
 test-integration-tk-windows-arm:
-    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
+    @mkdir -p build/logs
+    ZIG_LOCAL_CACHE_DIR={{ ZIG_CACHE }} ZIG_GLOBAL_CACHE_DIR={{ ZIG_GLOBAL_CACHE }} TK_LOG_LEVEL=0 zig build --cache-dir {{ ZIG_CACHE }} --prefix {{ ZIG_PREFIX }} -Dtest=true -Dfd-lib-dir={{ fd_tickoni_lib }} -Dzig-version="$(zig version)" test-integration-tk
 
 test-integration-all:
     {{ python }} contrib/tool/readme/run-badged-command.py integration bash -c "just test-integration-fd && just test-integration-tk && just test-integration-cli"

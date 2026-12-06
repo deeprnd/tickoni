@@ -34,6 +34,18 @@ jobs:
           git fetch origin main
           git branch --force main origin/main
 
+      # Fail closed: an unknown check would otherwise match no step below and
+      # the job would pass without running anything.
+      - name: Validate check input
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$CHECK" in
+            sanitize-fd|sanitize-tk|sanitize-qt|seccomp|proof|engine) ;;
+            *) echo "unknown security-deep check: '$CHECK'" >&2; exit 1 ;;
+          esac
+
       - name: Install just
         uses: taiki-e/install-action@just
 
@@ -50,7 +62,7 @@ jobs:
         if: inputs.check == 'sanitize-fd'
         run: just security-sanitize-check-fd
 
-      # ── Sanitize: Tickoni (gcc + Zig ReleaseSafe) ─────────────────────
+      # ── Sanitize: Tickoni C (clang + ASan/UBSan) ──────────────────────
       - name: Setup build toolchain (sanitize-tk)
         if: inputs.check == 'sanitize-tk'
         run: just setup-build-linux-x86-gcc
