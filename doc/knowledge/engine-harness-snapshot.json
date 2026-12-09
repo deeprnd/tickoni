@@ -1,11 +1,11 @@
 {
-  "commit": "b6fdfb1d283c6a10bc55f69448dda59296044957",
-  "date": "2026-12-05 13:15:08 +0200",
+  "commit": "ec5ebfc4977a07ccc93d46fc47982437d71d8ca7",
+  "date": "2026-12-09 20:22:52 +0200",
   "files": {
     "src/disco/topo/fd_topo_run.c": "961e8d279cd810dddfc6c8e4b1ed543ee92cbdac4c65643a8eeb0b38728b19c9",
     "src/disco/topo/fd_topo.h": "614e0aef6a4e31e5e702344b4e2859a14604b9ff38a9cef32f0271bda9be244c",
     "src/disco/topo/fd_topo.c": "d22af49ad53ee7779e08fac548683b21eebb06260c6bc73532c162b4acd6cb30",
-    "src/disco/stem/fd_stem.c": "52b06dcf393ad588dde8433f3eb47bc793a5fb6b18317d5662b3e2a9f901e708",
+    "src/disco/stem/fd_stem.c": "d5204e5d2e324e5a50f55ccfb2695a71a688dca255f14530e8b0d5de4e001574",
     "src/app/shared/commands/run/run.c": "6d96ec1f4cd19a026f21a8ea36595b63f631485f8b3ebce60f1a537f6e981e47",
     "src/app/shared/commands/run/run1.c": "0345b202c47067f99929dfd1ae5e1c43dfd5907d436235e42d2a782f4537f99b",
     "src/app/shared/boot/fd_boot.c": "106e21eec3f52253afde48a8432690d6ef257cf6dbc36ac407c662b9949cc9e3",
