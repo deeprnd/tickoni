@@ -81,4 +81,30 @@ pub fn strategy(
 
     const run_perf_test = shims.addPlainTestRun(b, perf_test);
     perf_step.dependOn(&run_perf_test.step);
+
+    // Park/wake baseline measurements (plan Task 2): idle cost, first-event
+    // latency, saturated throughput. Reads the wake objects and OS process
+    // stats directly, so this root imports c_abi.
+    const idle_park_baseline = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tickoni/test/perf/test_idle_park_baseline.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "runtime", .module = perf_mods.shared.runtime },
+                .{ .name = "supervisor", .module = supervisor_mod },
+                .{ .name = "ingest_harness", .module = ingest_harness_mod },
+                .{ .name = "util", .module = perf_mods.shared.util },
+                .{ .name = "topologies", .module = perf_mods.shared.topologies },
+                .{ .name = "c_abi", .module = perf_mods.shared.c_abi },
+            },
+        }),
+    });
+    link_libs.linkTickoniCodec(b, idle_park_baseline, perf_mods.fd_lib_dir);
+    firedancer.linkTickoniFiredancer(b, idle_park_baseline, perf_mods.fd_lib_dir);
+    topo_run.linkTickoniTopoRun(b, idle_park_baseline, perf_mods.fd_lib_dir);
+    idle_park_baseline.root_module.addObjectFile(.{ .cwd_relative = b.fmt("{s}/libfd_zstd.a", .{perf_mods.fd_lib_dir}) });
+
+    const run_idle_park_baseline = shims.addPlainTestRun(b, idle_park_baseline);
+    perf_step.dependOn(&run_idle_park_baseline.step);
 }
