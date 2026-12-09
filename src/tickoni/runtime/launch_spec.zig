@@ -37,7 +37,8 @@ pub const magic: u32 = 0x544b5350; // "TKSP"
 /// v3: carries the stem-tile stuck hook (`stuck_after_heartbeats`).
 /// v4: carries the allocation-guard self-test (`alloc_guard_self_test`).
 /// v5: carries the run's tick rate (`tick_per_ns`).
-pub const version: u16 = 5;
+/// v6: carries the stem idle park timeout test hook (`park_timeout_ns`).
+pub const version: u16 = 6;
 
 /// The tick rate the supervisor measured once for the run
 /// (fd_tempo_tick_per_ns): `mu` ticks per ns and its spread `sigma`. Every
@@ -125,6 +126,11 @@ pub const LaunchSpec = struct {
     /// value, stored as its integer so a stray byte is rejected on read
     /// instead of becoming an invalid enum. Read it with `allocGuardSelfTest`.
     alloc_guard_self_test: u8 = @backingInt(AllocGuardSelfTest.off),
+    /// Test-only hook (plan stem-idle-park-wake.md, lost wake-up stress test),
+    /// stem tiles: if > 0, the idle park timeout in nanoseconds instead of the
+    /// default 10 ms, so a lost wake-up shows as a delay of about this long.
+    /// 0 means the default.
+    park_timeout_ns: u64 = 0,
 
     pub fn init(fields: struct {
         tile_idx: u32,
@@ -139,6 +145,7 @@ pub const LaunchSpec = struct {
         crash_after_heartbeats: u32 = 0,
         stuck_after_heartbeats: ?u32 = null,
         alloc_guard_self_test: AllocGuardSelfTest = .off,
+        park_timeout_ns: u64 = 0,
         /// Topology channels and their resolved shared-memory handles
         /// (parallel arrays, same index in both). Bucketed here into
         /// in_links/out_links by matching tile_idx against each channel's
@@ -165,6 +172,7 @@ pub const LaunchSpec = struct {
             .crash_after_heartbeats = fields.crash_after_heartbeats,
             .stuck_after_heartbeats = fields.stuck_after_heartbeats,
             .alloc_guard_self_test = @backingInt(fields.alloc_guard_self_test),
+            .park_timeout_ns = fields.park_timeout_ns,
         };
         @memcpy(spec.shmem_path_buf[0..fields.shmem_path.len], fields.shmem_path);
         for (fields.channels, fields.link_handles) |ch, lh| {

@@ -53,6 +53,11 @@ pub const ProcessConfig = struct {
     /// identity, never by its topology position. A fault for a tile the
     /// topology does not have is refused before anything starts.
     faults: []const TileFault = &.{},
+    /// Test-build hook, every stem tile: the idle park timeout in nanoseconds
+    /// instead of the default 10 ms (LaunchSpec.park_timeout_ns). 0 means the
+    /// default. A run that raises it must raise heartbeat_stale_after_ns above
+    /// it, since an idle parked tile heartbeats once per timeout.
+    park_timeout_ns: u64 = 0,
     /// The run's event count: every event-gated tile (TileEntry.event_gated)
     /// stops once it has processed this many. The events themselves are not
     /// configuration: a producer publishes them on the ingress link. Nor is the
@@ -228,18 +233,27 @@ fn resolvedHeartbeatStaleAfterNs(config: ProcessConfig) u64 {
 
 /// Resolves one channel's mcache/dcache/fseq (created by topoWkspNew's
 /// .new callbacks) into the gaddr-based LinkHandles shape children and
-/// external producers join.
-fn channelHandles(state: *const ProcessState, ch: rt.link.Channel, i: usize) rt.link.LinkHandles {
+/// external producers join, with the wake object of every consumer tile of
+/// the link, which a producer outside the tile graph rings after publishing.
+/// Fails closed when a consumer has no wake object in the link's workspace.
+fn channelHandles(state: *const ProcessState, ch: rt.link.Channel, i: usize) !rt.link.LinkHandles {
     const built_topo = state.built_topo;
     const ids = built_topo.link_obj_id[i];
     const wksp = state.mainWksp();
-    return .{
+    var handles: rt.link.LinkHandles = .{
         .mcache_gaddr = c_abi.wksp.wkspGaddr(wksp, c_abi.topob.topoObjLaddr(built_topo.topo, ids.mcache_obj_id)),
         .dcache_gaddr = c_abi.wksp.wkspGaddr(wksp, c_abi.topob.topoObjLaddr(built_topo.topo, ids.dcache_obj_id)),
         .fseq_gaddr = c_abi.wksp.wkspGaddr(wksp, c_abi.topob.topoObjLaddr(built_topo.topo, ids.fseq_obj_id)),
         .depth = ch.depth,
         .mtu = ch.mtu,
     };
+    var wake_obj: [rt.link.LinkHandles.max_consumer_wakes]usize = undefined;
+    const wake_cnt = try c_abi.topob.topoLinkConsumerWakes(built_topo.topo, ids.mcache_obj_id, &wake_obj);
+    for (wake_obj[0..wake_cnt], 0..) |obj, k| {
+        if (c_abi.topob.topoObjWkspId(built_topo.topo, obj) != built_topo.wksp_idx) return error.WakeObjectOutsideLinkWorkspace;
+        handles.wake_gaddrs[k] = c_abi.wksp.wkspGaddr(wksp, c_abi.topob.topoObjLaddr(built_topo.topo, obj));
+    }
+    return handles;
 }
 
 fn resolvedHeartbeatStaleAfterMs(config: ProcessConfig) !u32 {
@@ -597,7 +611,7 @@ pub const Supervisor = struct {
         const log = logger.get();
         const link_handles = try self.allocator.alloc(rt.link.LinkHandles, channels.len);
         defer self.allocator.free(link_handles);
-        for (link_handles, channels, 0..) |*lh, ch, i| lh.* = channelHandles(state, ch, i);
+        for (link_handles, channels, 0..) |*lh, ch, i| lh.* = try channelHandles(state, ch, i);
 
         var self_exe_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         const self_exe_path = config.tile_exe_path orelse try util.process.selfExePath(&self_exe_path_buf);
@@ -619,6 +633,7 @@ pub const Supervisor = struct {
                 .crash_after_heartbeats = fault.crash_after_heartbeats,
                 .stuck_after_heartbeats = fault.stuck_after_heartbeats,
                 .alloc_guard_self_test = fault.alloc_guard_self_test,
+                .park_timeout_ns = config.park_timeout_ns,
                 .channels = channels,
                 .link_handles = link_handles,
             });
@@ -1034,11 +1049,12 @@ pub const Supervisor = struct {
     /// The shared-memory handles of topology channel `channel_idx`, resolved in
     /// the supervisor's own workspace join. This is how a producer outside the
     /// tile graph (a test harness, later tkrepl replay) joins a link whose
-    /// `src_idx` is `rt.link.external_src`. Null when no process-mode topology
-    /// has been started or the index is out of range.
-    pub fn linkHandles(self: *const Supervisor, channel_idx: usize) ?rt.link.LinkHandles {
-        const state = self.process_state orelse return null;
-        if (channel_idx >= self.topo.channels.len) return null;
+    /// `src_idx` is `rt.link.external_src`. Fails when no process-mode
+    /// topology has been started, the index is out of range, or a consumer of
+    /// the link has no wake object.
+    pub fn linkHandles(self: *const Supervisor, channel_idx: usize) !rt.link.LinkHandles {
+        const state = self.process_state orelse return error.NoProcessState;
+        if (channel_idx >= self.topo.channels.len) return error.ChannelOutOfRange;
         return channelHandles(state, self.topo.channels[channel_idx], channel_idx);
     }
 
@@ -1091,12 +1107,31 @@ pub const Supervisor = struct {
         if (unresolved) return error.UnresolvedChild;
     }
 
+    /// Sets HALT in every owned tile's CNC, then wakes each one, so an idle
+    /// topology shuts down without waiting out its park timeouts (plan
+    /// doc/execution/plans/stem-idle-park-wake.md, "HALT and external
+    /// producers"). The fence orders every HALT before the rings: a tile that
+    /// parked before it is rung, one that parks after it sees HALT in its
+    /// re-check. A tile whose wake object cannot be joined still sees HALT
+    /// within one park timeout.
     fn signalHalt(state: *ProcessState) void {
+        const log = logger.get();
         const halt_time = util.process.monotonicNanos();
         for (state.children, 0..) |*record, i| {
             if (record.ownership != .owned) continue;
             record.halt_timestamp = halt_time;
             if (state.cncs[state.tile_cnc_idx[i]]) |cnc| c_abi.cnc.signal(cnc, c_abi.cnc.signal_halt);
+        }
+        c_abi.wake.fence();
+        for (state.children, 0..) |*record, i| {
+            if (record.ownership != .owned) continue;
+            var w = c_abi.wake.joinTile(state.built_topo.topo, state.tile_cnc_idx[i]) catch {
+                var msg_buf: [128]u8 = undefined;
+                log.err("supervisor", "signalHalt", std.fmt.bufPrint(&msg_buf, "no wake object joined for tile {d}; it sees HALT within one park timeout", .{i}) catch "no wake object joined for a tile");
+                continue;
+            };
+            c_abi.wake.ring(&w);
+            c_abi.wake.leave(&w);
         }
     }
 

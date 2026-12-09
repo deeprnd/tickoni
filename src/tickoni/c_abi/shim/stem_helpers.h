@@ -292,6 +292,129 @@ stk_cnc_liveness(void * cnc) {
     tk_cnc_liveness_fault_check();
 }
 
+// ── Idle Park/Wake ──
+
+/* ─── Park/wake opt-in for every tk_*_stem.c ───
+
+   An idle stem tile parks in the kernel on its wake object (tk_wake.h) instead
+   of waking on a timer, and a producer that publishes to a parked tile wakes
+   it (plan doc/execution/plans/stem-idle-park-wake.md; tile-orchestration.md,
+   "Deviation: Park/Wake Instead of Pure Spin").  fd_stem.c owns the idle state
+   machine and the input re-check; this block defines its STEM_IDLE_PARK_*
+   macros once, so every tile that includes this header before fd_stem.c parks
+   with no per-tile edit.  Define STK_IDLE_PARK_NS as 0 before including this
+   header to keep a tile on the bounded backoff (decision D5).
+
+   The park state lives on STEM_(run)'s stack for the whole run:
+     self       this tile's own wake object, which it parks on;
+     peer[]     the wake object of every consumer tile of every output,
+                reliable or not (tkdiag on the diagnostic links, metric on
+                every link), each once;
+     peer_outs  for each peer, the bit set of this tile's outputs it reads;
+     out_seq    the output sequence numbers at the last ring.
+
+   Joins never fail open: a tile or consumer without a wake object, or a join
+   the OS refuses, leaves the whole tile on the backoff for the run, with a
+   warning (fd_stem treats a non-zero JOIN as "do not park"). */
+#include "tk_wake.h"
+
+#ifndef STK_IDLE_PARK_NS
+#define STK_IDLE_PARK_NS (10000000L) /* 10 ms, decision D4 (= STEM_LAZY) */
+#endif
+
+FD_STATIC_ASSERT( FD_TOPO_MAX_TILE_OUT_LINKS<=32UL, stk_park_peer_outs_is_a_uint_bitset );
+
+typedef struct {
+    tk_wake_join_t self;
+    uint           seen_seq;
+    ulong          peer_cnt;
+    tk_wake_join_t peer     [ FD_TOPO_MAX_TILES ];
+    uint           peer_outs[ FD_TOPO_MAX_TILES ];
+    ulong          out_seq  [ FD_TOPO_MAX_TILE_OUT_LINKS ];
+} stk_park_t;
+
+/* Joins the wake object of Firedancer tile `tile_id` in this process (topob.c,
+   the one place the Windows event name is formed).  0 on success, -1 when the
+   tile has no wake object, its workspace is not joined, or the OS refused. */
+extern int tk_topo_wake_join( tk_wake_join_t * j, fd_topo_t const * topo, ulong tile_id );
+
+static inline int
+stk_park_join( stk_park_t * p, fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
+    memset( p, 0, sizeof(*p) );
+    if( FD_UNLIKELY( tk_topo_wake_join( &p->self, topo, tile->id ) ) ) {
+        FD_LOG_WARNING(( "%s:%lu: no wake object joined; idling with the bounded backoff", tile->name, tile->kind_id ));
+        return -1;
+    }
+    for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+        fd_topo_tile_t const * cons = &topo->tiles[ t ];
+        uint outs = 0U;
+        for( ulong i=0UL; i<cons->in_cnt; i++ )
+            for( ulong o=0UL; o<tile->out_cnt; o++ )
+                if( cons->in_link_id[ i ]==tile->out_link_id[ o ] ) outs |= 1U<<o;
+        if( !outs ) continue;
+        if( FD_UNLIKELY( tk_topo_wake_join( &p->peer[ p->peer_cnt ], topo, t ) ) ) {
+            FD_LOG_WARNING(( "%s:%lu: consumer %s:%lu has no wake object joined; idling with the bounded backoff",
+                             tile->name, tile->kind_id, cons->name, cons->kind_id ));
+            return -1;
+        }
+        p->peer_outs[ p->peer_cnt ] = outs;
+        p->peer_cnt++;
+    }
+    return 0;
+}
+
+/* Producer side, at the top of every loop iteration: when any output advanced
+   since the last ring, one full fence (decision D3), then ring every consumer
+   of an advanced output.  tk_wake_ring touches nothing unless that consumer is
+   parked. */
+static inline void
+stk_park_ring( stk_park_t * p, ulong const * out_seq, ulong out_cnt ) {
+    uint advanced = 0U;
+    for( ulong o=0UL; o<out_cnt; o++ ) {
+        if( FD_LIKELY( out_seq[ o ]==p->out_seq[ o ] ) ) continue;
+        p->out_seq[ o ] = out_seq[ o ];
+        advanced |= 1U<<o;
+    }
+    if( FD_LIKELY( !advanced ) ) return;
+    __atomic_thread_fence( __ATOMIC_SEQ_CST );
+    for( ulong k=0UL; k<p->peer_cnt; k++ )
+        if( p->peer_outs[ k ] & advanced ) tk_wake_ring( &p->peer[ k ] );
+}
+
+/* Consumer side (plan, "The handshake"): the seq to wait on, the parked mark,
+   then a full fence before fd_stem re-checks the inputs. */
+static inline void
+stk_park_prepare( stk_park_t * p ) {
+    p->seen_seq = __atomic_load_n( &p->self.wake->seq, __ATOMIC_ACQUIRE );
+    __atomic_store_n( &p->self.wake->sleeping, 1U, __ATOMIC_RELAXED );
+    __atomic_thread_fence( __ATOMIC_SEQ_CST );
+}
+
+/* The idle park timeout override a test build installs (tango.c); returns
+   `default_ns` when none is installed. */
+extern long tk_stem_park_timeout_ns( long default_ns );
+
+/* 0 when the wait ran, -1 when the kernel wait is unavailable here. */
+static inline int
+stk_park_wait( stk_park_t * p, long timeout_ns ) {
+    return tk_wake_park( &p->self, p->seen_seq, tk_stem_park_timeout_ns( timeout_ns ) )==TK_WAKE_ERROR ? -1 : 0;
+}
+
+static inline void
+stk_park_cancel( stk_park_t * p ) {
+    __atomic_store_n( &p->self.wake->sleeping, 0U, __ATOMIC_RELEASE );
+}
+
+#if STK_IDLE_PARK_NS>0
+#define STEM_IDLE_PARK_NS                                STK_IDLE_PARK_NS
+#define STEM_IDLE_PARK_STATE                             stk_park_t
+#define STEM_IDLE_PARK_JOIN( state, topo, tile, ctx )    stk_park_join( (state), (topo), (tile) )
+#define STEM_IDLE_PARK_RING( state, out_seq, out_cnt )   stk_park_ring( (stk_park_t *)(state), (out_seq), (out_cnt) )
+#define STEM_IDLE_PARK_PREPARE( state )                  stk_park_prepare( (stk_park_t *)(state) )
+#define STEM_IDLE_PARK_WAIT( state )                     stk_park_wait( (stk_park_t *)(state), STK_IDLE_PARK_NS )
+#define STEM_IDLE_PARK_CANCEL( state )                   stk_park_cancel( (stk_park_t *)(state) )
+#endif
+
 // ── Fragment Handling ──
 
 /* ─── DURING_FRAG validation preamble ───

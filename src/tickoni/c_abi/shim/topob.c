@@ -38,6 +38,7 @@
 #include "../../../tango/dcache/fd_dcache.h"
 #include "../../../tango/fseq/fd_fseq.h"
 #include "tk_cnc_app.h"
+#include "tk_wake.h"
 #include "../topo_run/tk_tiles.h"
 
 /* ---------------------------------------------------------------------
@@ -242,8 +243,51 @@ static fd_topo_obj_callbacks_t tk_obj_cb_cnc = {
   .new       = cnc_new,
 };
 
-/* Parent-side callbacks (supervisor): includes cnc so the supervisor
-   initializes all CNC objects during Supervisor.startProcess. */
+/* Tickoni-owned "wake" object: the kernel park/wake primitive an idle stem
+   tile blocks on (plan doc/execution/plans/stem-idle-park-wake.md).  One per
+   tile, in the app workspace beside the tile's CNC.  The owner parks on it;
+   every producer of the owner's input links rings it after publishing, so
+   those producers use it writable too.  fd_topob has no built-in wake
+   concept, so this file supplies the footprint/align/new callbacks, mirroring
+   "cnc" above.
+
+   footprint and align are derived at compile time from tk_wake.h — the same
+   tk_wake_t the per-OS tk_wake_*.c implementations and test_wake.c use — so
+   this shim carries no link dependency on one platform's wake implementation
+   and the layout can never drift from the primitive it sizes.  The footprint
+   is padded to a multiple of TK_WAKE_ALIGN so fd_wksp places the object on a
+   128-byte boundary, keeping seq/sleeping on their own cache line. */
+#define TK_WAKE_FOOTPRINT  fd_ulong_align_up( (ulong)sizeof( tk_wake_t ), TK_WAKE_ALIGN )
+
+static ulong
+wake_footprint( fd_topo_t const * topo FD_FN_UNUSED, fd_topo_obj_t const * obj FD_FN_UNUSED ) {
+  return TK_WAKE_FOOTPRINT;
+}
+
+static ulong
+wake_align( fd_topo_t const * topo FD_FN_UNUSED, fd_topo_obj_t const * obj FD_FN_UNUSED ) {
+  return TK_WAKE_ALIGN;
+}
+
+/* Zeroes the object so seq, sleeping and the three counters all start at 0.
+   Registered in the supervisor-side callbacks only (TK_CALLBACKS_CHILD below
+   deliberately omits it): the supervisor initializes every wake object before
+   spawning children, and a child re-zeroing a shared wake object would wipe
+   the owner's and the producers' park/ring counters. */
+static void
+wake_new( fd_topo_t const * topo, fd_topo_obj_t const * obj ) {
+  memset( fd_topo_obj_laddr( topo, obj->id ), 0, TK_WAKE_FOOTPRINT );
+}
+
+static fd_topo_obj_callbacks_t tk_obj_cb_wake = {
+  .name      = "wake",
+  .footprint = wake_footprint,
+  .align     = wake_align,
+  .new       = wake_new,
+};
+
+/* Parent-side callbacks (supervisor): includes cnc and wake so the supervisor
+   initializes all CNC and wake objects during Supervisor.startProcess. */
 static fd_topo_obj_callbacks_t * TK_CALLBACKS[] = {
   &tk_obj_cb_mcache,
   &tk_obj_cb_dcache,
@@ -251,18 +295,21 @@ static fd_topo_obj_callbacks_t * TK_CALLBACKS[] = {
   &tk_obj_cb_metrics,
   &tk_obj_cb_tile,
   &tk_obj_cb_cnc,
+  &tk_obj_cb_wake,
   NULL,
 };
 
-/* Child-side callbacks (tile processes): excludes cnc to avoid zeroing
-   CNC app regions that the supervisor already initialized.  The
+/* Child-side callbacks (tile processes): excludes cnc and wake to avoid
+   zeroing CNC and wake regions that the supervisor already initialized.  The
    supervisor calls topoWkspNew with TK_CALLBACKS before spawning any
-   children, so all CNC objects are already initialized.  Child tiles
+   children, so all CNC and wake objects are already initialized.  Child tiles
    still need mcache/dcache/fseq/metrics/tile callbacks for their own
-   link-local objects, but must NOT call cnc_new on shared CNC objects
-   (which would zero every tile's counters).  Each tile still calls
-   cncNew in its privileged init to set signal/heartbeat for its own
-   CNC, which is separate from topoWkspNew. */
+   link-local objects, but must NOT call cnc_new or wake_new on the shared
+   objects (cnc_new would zero every tile's counters, wake_new would reset
+   every tile's park/ring counters).  Each tile still calls cncNew in its
+   privileged init to set signal/heartbeat for its own CNC, which is separate
+   from topoWkspNew.  fd_topo_wksp_new silently skips objects with no matching
+   callback, so omitting wake here is safe: children simply do not re-zero it. */
 static fd_topo_obj_callbacks_t * TK_CALLBACKS_CHILD[] = {
   &tk_obj_cb_mcache,
   &tk_obj_cb_dcache,
@@ -389,6 +436,88 @@ tk_topob_set_audit_watermark( void * topo, ulong obj_id ) {
 ulong
 tk_topo_audit_watermark_obj( fd_topo_t const * topo ) {
   return fd_pod_query_ulong( topo->props, TK_AUDIT_WATERMARK_KEY, ULONG_MAX );
+}
+
+/* The per-tile park/wake object: one "wake" object per tile, recorded in the
+   topology props under a key derived from the Firedancer tile id.  A producer
+   uses several wake objects (its own plus each consumer's), so scanning
+   uses_obj_id[] for the owner's would be ambiguous; the props key finds it
+   directly, the same pattern as the audit watermark key above.  Parent and
+   child record the same keys because both run topo_build.build.  ULONG_MAX
+   when the tile has no wake object. */
+#define TK_TILE_WAKE_KEY_FMT  "tickoni.wake.%lu"
+
+void
+tk_topob_set_tile_wake( void * topo, ulong tile_id, ulong obj_id ) {
+  /* Fail closed: a pod that cannot record the key would leave the tile unable
+     to find its own wake object at runtime, so abort here rather than defer
+     the failure (matches fd_topob.c's props inserts). */
+  FD_TEST( fd_pod_insertf_ulong( ((fd_topo_t *)topo)->props, obj_id, TK_TILE_WAKE_KEY_FMT, tile_id ) );
+}
+
+ulong
+tk_topo_wake_obj( fd_topo_t const * topo, ulong tile_id ) {
+  return fd_pod_queryf_ulong( topo->props, ULONG_MAX, TK_TILE_WAKE_KEY_FMT, tile_id );
+}
+
+/* Joins the wake object at `gaddr` in the joined workspace `wksp` in this
+   process.  The one place the wake object's Windows event name is formed:
+   "<workspace name>.wake.<gaddr in hex>".  The workspace name is the shared
+   region's own (fd_wksp_name), so every process that joins the run's
+   workspace forms the same name, and the workspace is created exclusively,
+   so the name is unique per run (tk_wake_windows.c).  Linux and macOS ignore
+   the name.  Used by the stem tiles (through tk_topo_wake_join below), the
+   supervisor and external link producers (c_abi/wake.zig).  0 on success, -1
+   on a NULL workspace, a gaddr outside it or misaligned, or an OS refusal. */
+#define TK_WAKE_EVENT_NAME_FMT "%s.wake.%lx"
+
+int
+tk_wake_join_gaddr( tk_wake_join_t * j, void * wksp_, ulong gaddr ) {
+  fd_wksp_t * wksp = (fd_wksp_t *)wksp_;
+  if( FD_UNLIKELY( !j || !wksp || !gaddr ) ) return -1;
+  tk_wake_t * w = (tk_wake_t *)fd_wksp_laddr( wksp, gaddr );
+  if( FD_UNLIKELY( !w || !fd_ulong_is_aligned( (ulong)w, TK_WAKE_ALIGN ) ) ) return -1;
+  char name[ FD_SHMEM_NAME_MAX + 32UL ];
+  if( FD_UNLIKELY( !fd_cstr_printf_check( name, sizeof(name), NULL, TK_WAKE_EVENT_NAME_FMT, fd_wksp_name( wksp ), gaddr ) ) ) return -1;
+  return tk_wake_join( j, w, name );
+}
+
+/* Joins the wake object of Firedancer tile `tile_id`, found under its props
+   key, in this process's join of the object's workspace.  -1 when the tile
+   has no wake object or that workspace is not joined here. */
+int
+tk_topo_wake_join( tk_wake_join_t * j, fd_topo_t const * topo, ulong tile_id ) {
+  ulong obj_id = tk_topo_wake_obj( topo, tile_id );
+  if( FD_UNLIKELY( obj_id==ULONG_MAX ) ) return -1;
+  fd_topo_obj_t const * obj = &topo->objs[ obj_id ];
+  return tk_wake_join_gaddr( j, topo->workspaces[ obj->wksp_id ].wksp, obj->offset );
+}
+
+/* The wake objects of every consumer tile of the link whose mcache is object
+   `mcache_obj_id`, each tile once, in tile order: the same consumer set an
+   in-graph producer finds in its stem (stem_helpers.h, stk_park_join), here for
+   a producer outside the tile graph.  Writes up to `max` object ids to
+   `out_obj_ids` and returns how many consumers the link has, so a return above
+   `max` tells the caller its buffer was too small.  ULONG_MAX when no link has
+   that mcache or a consumer has no wake object. */
+ulong
+tk_topo_link_consumer_wakes( fd_topo_t const * topo, ulong mcache_obj_id, ulong * out_obj_ids, ulong max ) {
+  ulong link_id = ULONG_MAX;
+  for( ulong l=0UL; l<topo->link_cnt; l++ )
+    if( topo->links[ l ].mcache_obj_id==mcache_obj_id ) { link_id = l; break; }
+  if( FD_UNLIKELY( link_id==ULONG_MAX ) ) return ULONG_MAX;
+  ulong cnt = 0UL;
+  for( ulong t=0UL; t<topo->tile_cnt; t++ ) {
+    fd_topo_tile_t const * tile = &topo->tiles[ t ];
+    int consumes = 0;
+    for( ulong i=0UL; i<tile->in_cnt; i++ ) consumes |= tile->in_link_id[ i ]==link_id;
+    if( !consumes ) continue;
+    ulong wake_obj = tk_topo_wake_obj( topo, t );
+    if( FD_UNLIKELY( wake_obj==ULONG_MAX ) ) return ULONG_MAX;
+    if( cnt<max ) out_obj_ids[ cnt ] = wake_obj;
+    cnt++;
+  }
+  return cnt;
 }
 
 /* Topology helper: find the object ID of the first object of type
@@ -722,6 +851,21 @@ tk_topo_tile_uses_obj( void const * topo_, ulong tile_id, ulong obj_id ) {
   for( ulong i=0UL; i<tile->uses_obj_cnt; i++ )
     if( tile->uses_obj_id[ i ]==obj_id ) return 1;
   return 0;
+}
+
+/* The shmem join mode a tile declared for an object it uses: 1 (read-write)
+   when the tile writes the object's contents, 0 (read-only) otherwise, and -1
+   when the tile does not use the object at all.  Used by tests to verify that
+   every producer of a tile's input links uses that tile's wake object
+   writable, since a producer rings the owner's seq when it publishes. */
+int
+tk_topo_tile_uses_obj_mode( void const * topo_, ulong tile_id, ulong obj_id ) {
+  fd_topo_t const * topo = (fd_topo_t const *)topo_;
+  if( tile_id>=topo->tile_cnt ) return -1;
+  fd_topo_tile_t const * tile = &topo->tiles[ tile_id ];
+  for( ulong i=0UL; i<tile->uses_obj_cnt; i++ )
+    if( tile->uses_obj_id[ i ]==obj_id ) return tile->uses_obj_mode[ i ];
+  return -1;
 }
 
 /* Whether a tile's in_idx'th input is a reliable consumer (flow-controlled by

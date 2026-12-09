@@ -192,7 +192,7 @@
 #endif
 
 /* Tickoni deviation: idle sleep (doc/knowledge/tile-orchestration.md,
-   "Deviation: Bounded Sleep Instead of Pure Spin").  Upstream fd_stem runs
+   "Deviation: Park/Wake Instead of Pure Spin").  Upstream fd_stem runs
    on a dedicated, pinned core and spins forever when idle.  Tickoni runs
    many tile processes on few retail cores, where idle spinning tiles starve
    each other of CPU.  An iteration that made no progress (its polled input
@@ -203,8 +203,9 @@
    STEM_IDLE_SLEEP_NS and each further consecutive one doubles, up to
    STEM_IDLE_SLEEP_MAX_NS: a tile that stays idle wakes about eight times less
    often, since its CPU is its wake rate times the host's cost per timer wake
-   (tile-orchestration.md, "Why the sleep backs off").  The shutdown check and
-   the housekeeping/credit events still run at the top of every iteration.
+   (tile-orchestration.md, "Deviation: Park/Wake Instead of Pure Spin").  The
+   shutdown check and the housekeeping/credit events still run at the top of
+   every iteration.
    Define STEM_IDLE_SLEEP_NS as 0 to keep upstream's pure spin. */
 #ifndef STEM_IDLE_SPIN_MAX
 #define STEM_IDLE_SPIN_MAX (4096UL)
@@ -215,7 +216,8 @@
 #endif
 
 /* Below 1 ms, so every platform's fd_log_sleep serves it at sub-millisecond
-   resolution (tile-orchestration.md, "The same deviation in fd_stem"). */
+   resolution (tile-orchestration.md, "Deviation: Park/Wake Instead of Pure
+   Spin"). */
 #ifndef STEM_IDLE_SLEEP_MAX_NS
 #define STEM_IDLE_SLEEP_MAX_NS (8L*STEM_IDLE_SLEEP_NS) /* 800 us */
 #endif
@@ -233,6 +235,204 @@
 #else
 #define STEM_PRIVATE_PROGRESS() do { (void)idle_iters; (void)idle_sleep_ns; } while(0)
 #define STEM_PRIVATE_IDLE()     do { (void)idle_iters; (void)idle_sleep_ns; } while(0)
+#endif
+
+/* ── Park/wake instead of pure spin (Tickoni deviation) ────────────────
+   doc/execution/plans/stem-idle-park-wake.md, doc/knowledge/tile-orchestration.md
+   ("Deviation: Park/Wake Instead of Pure Spin").
+
+   An idle stem tile blocks in the kernel on a word in shared memory until a
+   producer wakes it, instead of waking on a timer to check.  The kernel wait
+   and the wake are a small per-OS helper (tk_wake); the input re-check, the
+   timeout handling and when to ring all live here in fd_stem.  This file
+   references no Tickoni symbol: every piece of the park is an includer-provided
+   macro, so the upstream Firedancer tiles that #include this file, and any
+   build that leaves the park off, expand to exactly the bounded-backoff loop
+   above (decision D5).
+
+   The includer opts in by defining, before #include "fd_stem.c":
+
+     STEM_IDLE_PARK_NS      the park timeout in nanoseconds (decision D4:
+                            10 ms).  Undefined or 0 keeps the backoff.
+
+     STEM_IDLE_PARK_STATE   the includer's per-tile park state type.  It holds
+                            the joined wake objects (this tile's own plus every
+                            consumer tile of every output, reliable or not) and
+                            whatever the kernel helper needs per join.  Opaque
+                            to this file, which only ever passes it as void*.
+
+     STEM_IDLE_PARK_JOIN( state, topo, tile, ctx )
+                            Once, in STEM_(run): join this tile's own wake
+                            object and the wake object of every consumer tile
+                            of every output (deduplicated), and record which
+                            outputs each joined consumer reads.  Returns 0 on
+                            success, non-zero to fall back to the backoff for
+                            this run (a tile whose wake object is missing, or a
+                            join that failed, must not park).
+
+     STEM_IDLE_PARK_RING( state, out_seq, out_cnt )
+                            Producer side.  Called at the top of each iteration
+                            (and once when the loop exits) with the current
+                            output sequence numbers.  The includer compares
+                            them against the snapshot it keeps, and when any
+                            output advanced performs one full producer fence
+                            (decision D3) and wakes every parked consumer of
+                            the outputs that advanced.  Waking a consumer that
+                            is not parked is a no-op.
+
+     STEM_IDLE_PARK_PREPARE( state )
+                            Consumer side, before the input re-check: record
+                            the wake word value to wait on, mark this tile
+                            parked, then one full fence.  A producer that
+                            publishes after the fence sees the tile asleep and
+                            rings it; one that published before it is seen by
+                            the re-check (plan, "The handshake").
+
+     STEM_IDLE_PARK_WAIT( state )
+                            Consumer side: block in the kernel on the wake word
+                            until it changes, a producer rings it, or
+                            STEM_IDLE_PARK_NS elapses.  Evaluates to 0 when the
+                            wait ran (woken, timed out, interrupted: all mean
+                            "poll the inputs"), non-zero when the kernel wait
+                            is unavailable on this host, which drops the tile
+                            to the backoff for the rest of the run (decision
+                            D2: macOS older than 14.4).
+
+     STEM_IDLE_PARK_CANCEL( state )
+                            Consumer side, after the wait returns and on every
+                            exit from the idle path: clear the parked mark so
+                            producers stop ringing a tile that is running.
+
+   Idle state machine: spinning -> flush -> parked.
+     SPIN    counts idle iterations up to STEM_IDLE_SPIN_MAX, as the backoff
+             does.
+     FLUSH   runs every async event once before the first park: credit
+             returns to producers, credit receives, producer progress and
+             housekeeping.  No producer is then left short of credits by a
+             consumer that went to sleep, and the heartbeat is fresh.
+     PARKED  PREPARE, re-check every input and the shutdown condition, WAIT
+             only if nothing is there, CANCEL; then the housekeeping event
+             (heartbeat and metrics), then the loop polls its inputs.  A
+             timeout with still no work parks again without re-spinning.
+     OFF     the kernel wait is unavailable: the bounded backoff above, for
+             the rest of the run.  The tile still rings its consumers.
+   Any progress returns the tile to SPIN.  Backpressure, poll_in==0 and
+   charge_busy are not idle and never park.  A fragment held upstream
+   (BEFORE_FRAG < 0) is not idle either for the park: it is still in the input,
+   so the re-check would find it and the tile would spin; that path keeps the
+   bounded backoff. */
+#ifndef STEM_IDLE_PARK_NS
+#define STEM_IDLE_PARK_NS (0L)
+#endif
+
+#if STEM_IDLE_PARK_NS>0
+
+typedef enum {
+  STEM_IDLE_PARK_SPIN=0,
+  STEM_IDLE_PARK_FLUSH,
+  STEM_IDLE_PARK_PARKED,
+  STEM_IDLE_PARK_OFF
+} STEM_IDLE_PARK_STATE_E;
+
+/* Optional-callback hooks for the park macro.  A #define body is one
+   preprocessor directive, so an #ifdef cannot appear inside it; these are
+   resolved here, at the top level, and the park macro below only calls the
+   resulting macros.  Each expands to a no-op (or 0) when the includer left
+   the callback undefined. */
+#ifdef STEM_CALLBACK_METRICS_WRITE
+#define STEM_PRIVATE_PARK_METRICS_WRITE( ctx ) STEM_CALLBACK_METRICS_WRITE( ctx )
+#else
+#define STEM_PRIVATE_PARK_METRICS_WRITE( ctx ) (void)0
+#endif
+#ifdef STEM_CALLBACK_DURING_HOUSEKEEPING
+#define STEM_PRIVATE_PARK_DURING_HOUSEKEEPING( ctx ) STEM_CALLBACK_DURING_HOUSEKEEPING( ctx )
+#else
+#define STEM_PRIVATE_PARK_DURING_HOUSEKEEPING( ctx ) (void)0
+#endif
+#ifdef STEM_CALLBACK_SHOULD_SHUTDOWN
+#define STEM_PRIVATE_PARK_SHOULD_SHUTDOWN( ctx ) STEM_CALLBACK_SHOULD_SHUTDOWN( ctx )
+#else
+#define STEM_PRIVATE_PARK_SHOULD_SHUTDOWN( ctx ) 0
+#endif
+
+/* The loop's housekeeping event (heartbeat, metrics, producer progress, the
+   includer's housekeeping callback), run inline by FLUSH and after every
+   wake-up.  Mirrors the event_idx==cons_cnt branch of the loop. */
+#define STEM_PRIVATE_PARK_HOUSEKEEPING()                                             \
+  do {                                                                               \
+    FD_COMPILER_MFENCE();                                                            \
+    FD_MGAUGE_SET( TILE, HEARTBEAT_TIMESTAMP_NANOS, (ulong)fd_log_wallclock() );     \
+    FD_MGAUGE_SET( TILE, IN_BACKPRESSURE, metric_in_backp );                         \
+    FD_MCNT_INC  ( TILE, BACKPRESSURE,  metric_backp_cnt );                          \
+    FD_MCNT_ENUM_COPY( TILE, REGIME_DURATION_NANOS, metric_regime_ticks );           \
+    STEM_PRIVATE_PARK_METRICS_WRITE( ctx );                                          \
+    FD_COMPILER_MFENCE();                                                            \
+    metric_backp_cnt = 0UL;                                                          \
+    for( ulong _o=0UL; _o<out_cnt; _o++ )                                            \
+      fd_mcache_seq_update( fd_mcache_seq_laddr( out_mcache[ _o ] ), out_seq[ _o ] ); \
+    STEM_PRIVATE_PARK_DURING_HOUSEKEEPING( ctx );                                    \
+  } while(0)
+
+/* Any progress: reset the backoff and return to spinning (OFF stays OFF). */
+#define STEM_PRIVATE_PARK_PROGRESS()                                                 \
+  do {                                                                               \
+    STEM_PRIVATE_PROGRESS();                                                         \
+    idle_iters = 0UL; /* also when STEM_IDLE_SLEEP_NS==0 makes the line above a no-op */ \
+    if( FD_UNLIKELY( park && park_phase!=STEM_IDLE_PARK_SPIN && park_phase!=STEM_IDLE_PARK_OFF ) ) \
+      park_phase = STEM_IDLE_PARK_SPIN;                                              \
+  } while(0)
+
+/* One iteration with no progress and no busy work.  park is the joined wake
+   state (NULL = this run falls back to the backoff). */
+#define STEM_PRIVATE_PARK( park )                                                    \
+  do {                                                                               \
+    if( FD_UNLIKELY( !(park) || park_phase==STEM_IDLE_PARK_OFF ) ) { STEM_PRIVATE_IDLE(); break; } \
+    if( FD_UNLIKELY( park_phase==STEM_IDLE_PARK_SPIN ) ) {                           \
+      if( FD_LIKELY( idle_iters<(ulong)STEM_IDLE_SPIN_MAX ) ) { idle_iters++; break; } \
+      park_phase = STEM_IDLE_PARK_FLUSH;                                             \
+    }                                                                                \
+    if( FD_UNLIKELY( park_phase==STEM_IDLE_PARK_FLUSH ) ) {                          \
+      /* Run every async event once, in the loop's current event order. */          \
+      for( ulong _e=0UL; _e<event_cnt; _e++ ) {                                      \
+        ulong _idx = (ulong)event_map[ event_seq ];                                  \
+        if( FD_LIKELY( _idx<cons_cnt ) ) {                                           \
+          cons_seq[ _idx ] = __atomic_load_n( cons_fseq[ _idx ], __ATOMIC_ACQUIRE ); \
+        } else if( FD_LIKELY( _idx>cons_cnt ) ) {                                    \
+          STEM_(in_update)( &in[ _idx-cons_cnt-1UL ] );                              \
+        } else {                                                                     \
+          STEM_PRIVATE_PARK_HOUSEKEEPING();                                          \
+        }                                                                            \
+        event_seq++;                                                                 \
+        if( FD_UNLIKELY( event_seq>=event_cnt ) ) event_seq = 0UL;                   \
+      }                                                                              \
+      then = fd_tickcount_wide() + (fd_tick_t)fd_tempo_async_reload( rng, async_min ); \
+      park_phase = STEM_IDLE_PARK_PARKED;                                            \
+    }                                                                                \
+    /* PARKED.  PREPARE marks the tile asleep and fences; the re-check then     \
+       sees every fragment published before the fence, and every producer that \
+       publishes after it sees the tile asleep and rings it. */                  \
+    STEM_IDLE_PARK_PREPARE( park );                                                  \
+    int _work = !!STEM_PRIVATE_PARK_SHOULD_SHUTDOWN( ctx );                          \
+    for( ulong _i=0UL; !_work && _i<in_cnt; _i++ )                                   \
+      _work = fd_seq_diff( in[ _i ].seq, fd_frag_meta_seq_query( in[ _i ].mline ) )<=0L; \
+    if( FD_LIKELY( !_work ) && FD_UNLIKELY( STEM_IDLE_PARK_WAIT( park ) ) ) {        \
+      FD_LOG_WARNING(( "kernel park unavailable; idling with the bounded backoff" )); \
+      park_phase = STEM_IDLE_PARK_OFF;                                               \
+    }                                                                                \
+    STEM_IDLE_PARK_CANCEL( park );                                                   \
+    /* Housekeeping on every wake-up (heartbeat and metrics), then the loop's  \
+       normal input poll.  A timeout with still no work parks again without    \
+       re-spinning (park_phase stays PARKED). */                                 \
+    if( FD_LIKELY( !_work ) ) STEM_PRIVATE_PARK_HOUSEKEEPING();                      \
+  } while(0)
+
+/* A fragment held upstream: the bounded backoff (see above). */
+#define STEM_PRIVATE_PARK_HELD() STEM_PRIVATE_IDLE()
+
+#else
+#define STEM_PRIVATE_PARK( park )      STEM_PRIVATE_IDLE()
+#define STEM_PRIVATE_PARK_PROGRESS()   STEM_PRIVATE_PROGRESS()
+#define STEM_PRIVATE_PARK_HELD()       STEM_PRIVATE_IDLE()
 #endif
 
 #define STEM_SHUTDOWN_SEQ (ULONG_MAX-1UL)
@@ -292,6 +492,9 @@ STEM_(run1)( ulong                        in_cnt,
              long                         lazy,
              fd_rng_t *                   rng,
              void *                       scratch,
+             #if STEM_IDLE_PARK_NS>0
+             void *                       park,  /* includer's STEM_IDLE_PARK_STATE, opaque here; NULL = spin */
+             #endif
              STEM_CALLBACK_CONTEXT_TYPE * ctx ) {
   /* in frag stream state */
   ulong               in_seq; /* current position in input poll sequence, in [0,in_cnt) */
@@ -436,7 +639,18 @@ STEM_(run1)( ulong                        in_cnt,
   fd_tick_t now  = then;
   ulong idle_iters = 0UL; /* consecutive iterations without progress, see STEM_IDLE_SLEEP_NS */
   long  idle_sleep_ns = (long)STEM_IDLE_SLEEP_NS; /* the next idle sleep, see STEM_IDLE_SLEEP_MAX_NS */
+#if STEM_IDLE_PARK_NS>0
+  STEM_IDLE_PARK_STATE_E park_phase = STEM_IDLE_PARK_SPIN; /* spin -> flush -> parked, see STEM_PRIVATE_PARK */
+#endif
   for(;;) {
+
+#if STEM_IDLE_PARK_NS>0
+    /* Producer side: wake every consumer parked on an output whose sequence
+       advanced since the last ring.  One full producer fence per advanced
+       output (decision D3).  No-op when this run fell back to the backoff
+       (park==NULL) or when nothing published. */
+    if( park ) STEM_IDLE_PARK_RING( park, out_seq, out_cnt );
+#endif
 
 #ifdef STEM_CALLBACK_SHOULD_SHUTDOWN
     if( FD_UNLIKELY( STEM_CALLBACK_SHOULD_SHUTDOWN( ctx ) ) ) break;
@@ -591,7 +805,7 @@ STEM_(run1)( ulong                        in_cnt,
     if( FD_UNLIKELY( min_cr_avail<burst ) ) {
       metric_backp_cnt += (ulong)!metric_in_backp;
       metric_in_backp   = 1UL;
-      STEM_PRIVATE_PROGRESS(); /* output is waiting on credits: not idle */
+      STEM_PRIVATE_PARK_PROGRESS(); /* output is waiting on credits: not idle */
       FD_SPIN_PAUSE();
       metric_regime_ticks[2] += housekeeping_ticks;
       fd_tick_t next = fd_tickcount_wide();
@@ -606,7 +820,7 @@ STEM_(run1)( ulong                        in_cnt,
     int poll_in = 1;
     STEM_CALLBACK_AFTER_CREDIT( ctx, &stem, &poll_in, &charge_busy_after );
     if( FD_UNLIKELY( !poll_in ) ) {
-      STEM_PRIVATE_PROGRESS(); /* the tile is mid-work and paused input */
+      STEM_PRIVATE_PARK_PROGRESS(); /* the tile is mid-work and paused input */
       metric_regime_ticks[1] += housekeeping_ticks;
       fd_tick_t next = fd_tickcount_wide();
       metric_regime_ticks[4] += (ulong)(next - now);
@@ -619,8 +833,8 @@ STEM_(run1)( ulong                        in_cnt,
 
     if( FD_UNLIKELY( !in_cnt ) ) {
       int was_busy = charge_busy_before+charge_busy_after;
-      if( FD_UNLIKELY( was_busy ) ) STEM_PRIVATE_PROGRESS();
-      else                          STEM_PRIVATE_IDLE();
+      if( FD_UNLIKELY( was_busy ) ) STEM_PRIVATE_PARK_PROGRESS();
+      else                          STEM_PRIVATE_PARK( park );
       metric_regime_ticks[0] += housekeeping_ticks;
       fd_tick_t next = fd_tickcount_wide();
       if( FD_UNLIKELY( was_busy ) ) metric_regime_ticks[3] += (ulong)(next - now);
@@ -697,8 +911,8 @@ STEM_(run1)( ulong                        in_cnt,
       }
 
       /* Don't bother with spin as polling multiple locations */
-      if( FD_UNLIKELY( (diff<0L) | charge_busy_before | charge_busy_after ) ) STEM_PRIVATE_PROGRESS();
-      else                                                                     STEM_PRIVATE_IDLE(); /* caught up */
+      if( FD_UNLIKELY( (diff<0L) | charge_busy_before | charge_busy_after ) ) STEM_PRIVATE_PARK_PROGRESS();
+      else                                                                     STEM_PRIVATE_PARK( park ); /* caught up */
       *housekeeping_regime += housekeeping_ticks;
       *prefrag_regime += prefrag_ticks;
       fd_tick_t next = fd_tickcount_wide();
@@ -712,8 +926,8 @@ STEM_(run1)( ulong                        in_cnt,
     if( FD_UNLIKELY( filter<0 ) ) {
       /* The frag is held upstream until other work frees room for it, so
          holding it is not progress. */
-      if( FD_UNLIKELY( charge_busy_before | charge_busy_after ) ) STEM_PRIVATE_PROGRESS();
-      else                                                       STEM_PRIVATE_IDLE();
+      if( FD_UNLIKELY( charge_busy_before | charge_busy_after ) ) STEM_PRIVATE_PARK_PROGRESS();
+      else                                                       STEM_PRIVATE_PARK_HELD();
       metric_regime_ticks[1] += housekeeping_ticks;
       metric_regime_ticks[4] += prefrag_ticks;
       fd_tick_t next = fd_tickcount_wide();
@@ -721,7 +935,7 @@ STEM_(run1)( ulong                        in_cnt,
       now = next;
       continue;
     } else if( FD_UNLIKELY( filter>0 ) ) {
-      STEM_PRIVATE_PROGRESS(); /* the frag is consumed */
+      STEM_PRIVATE_PARK_PROGRESS(); /* the frag is consumed */
       this_in->accum[ FD_METRICS_COUNTER_LINK_FRAG_FILTERED_OFF ]++;
       this_in->accum[ FD_METRICS_COUNTER_LINK_FRAG_FILTERED_BYTES_OFF ] += (uint)this_in_mline->sz; /* TODO: This might be overrun ... ? Not loaded atomically */
 
@@ -738,7 +952,7 @@ STEM_(run1)( ulong                        in_cnt,
     }
 #endif
 
-    STEM_PRIVATE_PROGRESS();
+    STEM_PRIVATE_PARK_PROGRESS();
 
     /* We have a new fragment to mux.  Try to load it.  This attempt
        should always be successful if in producers are honoring our flow
@@ -817,6 +1031,12 @@ STEM_(run1)( ulong                        in_cnt,
     metric_regime_ticks[7] += (ulong)(next - now);
     now = next;
   }
+
+#if STEM_IDLE_PARK_NS>0
+  /* Producer side, final ring on loop exit: any output published by the last
+     iteration is made visible to parked consumers before this tile stops. */
+  if( park ) STEM_IDLE_PARK_RING( park, out_seq, out_cnt );
+#endif
 }
 
 /* ---------------------------------------------------------------------
@@ -904,6 +1124,15 @@ STEM_(run)( fd_topo_t *      topo,
 
   uchar __attribute__((aligned(FD_STEM_SCRATCH_ALIGN))) stem_scratch[ STEM_(scratch_footprint)( polled_in_cnt, tile->out_cnt, reliable_cons_cnt ) ];
 
+#if STEM_IDLE_PARK_NS>0
+  /* Join this tile's own wake object and the wake object of every consumer
+     tile of every output, once, before the loop.  A tile whose wake object is
+     missing, or a join that fails, must not park: park==NULL keeps this run on
+     the bounded backoff for its whole lifetime (decision D5). */
+  STEM_IDLE_PARK_STATE park_state;
+  void * park = ( STEM_IDLE_PARK_JOIN( &park_state, topo, tile, ctx )==0 ) ? (void *)&park_state : (void *)0;
+#endif
+
   STEM_(run1)( polled_in_cnt,
                in_mcache,
                in_fseq,
@@ -917,6 +1146,9 @@ STEM_(run)( fd_topo_t *      topo,
                STEM_LAZY,
                rng,
                stem_scratch,
+#if STEM_IDLE_PARK_NS>0
+               park,
+#endif
                ctx );
 
 #ifdef STEM_CALLBACK_METRICS_WRITE
@@ -949,8 +1181,22 @@ STEM_(run)( fd_topo_t *      topo,
 #undef STEM_IDLE_SPIN_MAX
 #undef STEM_IDLE_SLEEP_NS
 #undef STEM_IDLE_SLEEP_MAX_NS
+#undef STEM_IDLE_PARK_NS
+#undef STEM_IDLE_PARK_STATE
+#undef STEM_IDLE_PARK_JOIN
+#undef STEM_IDLE_PARK_RING
+#undef STEM_IDLE_PARK_PREPARE
+#undef STEM_IDLE_PARK_WAIT
+#undef STEM_IDLE_PARK_CANCEL
 #undef STEM_PRIVATE_PROGRESS
 #undef STEM_PRIVATE_IDLE
+#undef STEM_PRIVATE_PARK
+#undef STEM_PRIVATE_PARK_PROGRESS
+#undef STEM_PRIVATE_PARK_METRICS_WRITE
+#undef STEM_PRIVATE_PARK_DURING_HOUSEKEEPING
+#undef STEM_PRIVATE_PARK_SHOULD_SHUTDOWN
+#undef STEM_PRIVATE_PARK_HOUSEKEEPING
+#undef STEM_PRIVATE_PARK_HELD
 #undef STEM_CALLBACK_SHOULD_SHUTDOWN
 #undef STEM_CALLBACK_DURING_HOUSEKEEPING
 #undef STEM_CALLBACK_METRICS_WRITE

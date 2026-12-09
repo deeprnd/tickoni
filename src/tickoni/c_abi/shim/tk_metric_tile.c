@@ -15,9 +15,16 @@
  *   • tk_metric_run delegates through fd_tile_metric.run so the metric tile
  *     always uses the stem specialization generated with fd_metric_ctx_t and
  *     the metric callbacks.
- *   • The metric tile is an observer — it has zero mcache/dcache links
- *     and zero fseq objects, so its .in_cnt is 0 and it never produces
- *     output to the pipeline.
+ *   • The metric tile is an observer: it polls every channel it is not the
+ *     destination of as an unreliable input, through the observer-input
+ *     workspace (topo_build.zig, wireLinkObserver), so its link metrics count
+ *     every fragment.  It has no fseq of its own and never produces output to
+ *     the pipeline.
+ *   • Idle park/wake: before entering the run loop, we set the park hooks in
+ *     ctx (fd_metric_tile.h) to the stem_helpers.h park helpers, so the idle
+ *     metric tile parks on its wake object and every producer wakes it, like
+ *     every tk_*_stem.c (doc/execution/plans/stem-idle-park-wake.md, "The
+ *     metric tile").
  *   • Shutdown: before entering the run loop, we find the CNC object and set
  *     ctx->cnc. fd_metric_tile.c's STEM_CALLBACK_SHOULD_SHUTDOWN checks it
  *     for HALT on each stem iteration.
@@ -57,6 +64,47 @@ static void
 tk_metric_liveness( void * cnc ) {
   stk_cnc_liveness( cnc );
 }
+
+/* Park hooks installed in fd_metric_ctx_t.park_hooks: the stem_helpers.h
+   park helpers every tk_*_stem.c uses, behind the function pointers
+   fd_metric_tile.c calls (it is shared with the native Firedancer binaries
+   and cannot call them directly).  The state is this process's one metric
+   tile's: it lives for the whole run, so it is static rather than on the
+   stem's stack. */
+static stk_park_t tk_metric_park;
+
+static int
+tk_metric_park_join( void * state, fd_topo_t const * topo, fd_topo_tile_t const * tile ) {
+  return stk_park_join( (stk_park_t *)state, topo, tile );
+}
+
+static void
+tk_metric_park_ring( void * state, ulong const * out_seq, ulong out_cnt ) {
+  stk_park_ring( (stk_park_t *)state, out_seq, out_cnt );
+}
+
+static void
+tk_metric_park_prepare( void * state ) {
+  stk_park_prepare( (stk_park_t *)state );
+}
+
+static int
+tk_metric_park_wait( void * state, long timeout_ns ) {
+  return stk_park_wait( (stk_park_t *)state, timeout_ns );
+}
+
+static void
+tk_metric_park_cancel( void * state ) {
+  stk_park_cancel( (stk_park_t *)state );
+}
+
+static fd_metric_park_hooks_t const tk_metric_park_hooks = {
+  .join    = tk_metric_park_join,
+  .ring    = tk_metric_park_ring,
+  .prepare = tk_metric_park_prepare,
+  .wait    = tk_metric_park_wait,
+  .cancel  = tk_metric_park_cancel,
+};
 
 static ulong
 tk_metric_scratch_align( void ) {
@@ -125,6 +173,8 @@ tk_metric_run( fd_topo_t *      topo,
     void * cnc_laddr = fd_topo_obj_laddr( topo, cnc_obj_id );
     ctx->cnc = cnc_laddr;
     ctx->liveness = tk_metric_liveness;
+    ctx->park_hooks = &tk_metric_park_hooks;
+    ctx->park_state = &tk_metric_park;
 
     /* Write boot_ts to the CNC app-region so the supervisor can read it
        across the process boundary without needing to inspect scratch.

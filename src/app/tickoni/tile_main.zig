@@ -66,6 +66,8 @@ fn prepareTile(io: std.Io, allocator: std.mem.Allocator, spec: *const rt.launch_
     // Test-build liveness faults apply to whichever stem tile the supervisor
     // selected, through the shared stem liveness path (stk_cnc_liveness).
     if (rt.test_build.enabled) c_abi.cnc.setLivenessFaults(spec.crash_after_heartbeats, spec.stuck_after_heartbeats);
+    // Test-build stem idle park timeout (the lost wake-up stress test).
+    if (rt.test_build.enabled) c_abi.wake.setParkTimeout(spec.park_timeout_ns);
     if (use_alloc_guard) alloc_guard.install(spec.allocGuardSelfTest());
     // This tile's configuration handoff, if it takes one (tile_handoff.zig),
     // installed before the C harness runs; a tile that refuses its handoff

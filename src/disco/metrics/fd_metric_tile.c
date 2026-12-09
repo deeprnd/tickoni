@@ -78,9 +78,10 @@ void
 before_credit( fd_metric_ctx_t *   ctx,
                fd_stem_context_t * stem,
                int *               charge_busy ) {
-  /* Non-blocking: when idle, fd_stem's idle sleep is the bounded wait
-     (doc/knowledge/tile-orchestration.md, "The same deviation in
-     `fd_stem`").  A 1 ms poll timeout blocked about 10 ms per iteration on
+  /* Non-blocking: when idle, fd_stem's park (or, with no park hooks, its
+     bounded backoff) is the bounded wait, and this poll runs on every
+     wake-up (doc/knowledge/tile-orchestration.md, "Deviation: Park/Wake
+     Instead of Pure Spin").  A 1 ms poll timeout blocked about 10 ms per iteration on
      Windows (WSAPoll wakes on the timer tick), which stretched the
      housekeeping cycle and let metric's heartbeat age past the 100 ms stale
      threshold. */
@@ -198,6 +199,8 @@ unprivileged_init( fd_topo_t const *      topo,
   ctx->boot_ts = fd_log_wallclock_nanos();
   ctx->cnc = NULL;
   ctx->liveness = NULL;
+  ctx->park_hooks = NULL;
+  ctx->park_state = NULL;
 
   ulong scratch_top = FD_SCRATCH_ALLOC_FINI( l, scratch_align() );
   if( FD_UNLIKELY( scratch_top > (ulong)scratch + scratch_footprint( tile ) ) )
@@ -282,6 +285,39 @@ populate_allowed_fds( fd_topo_t const *      topo,
    (matches upstream behavior for Firedancer's native metric tile). */
 #define STEM_CALLBACK_SHOULD_SHUTDOWN( ctx ) \
   ( (ctx)->cnc && fd_cnc_signal_query( (fd_cnc_t *)(ctx)->cnc ) == FD_CNC_SIGNAL_HALT )
+
+/* Idle park/wake (Tickoni deviation, doc/execution/plans/stem-idle-park-wake.md,
+   "The metric tile"): fd_stem's park macros call through ctx->park_hooks,
+   which Tickoni's tk_metric_tile sets.  With the hooks NULL (native
+   Firedancer) the join fails and the stem keeps its bounded backoff.  While
+   idle, metric parks on its wake object; before_credit still polls HTTP with
+   timeout 0 on every iteration, so it runs on every wake-up and a request to
+   an idle metric tile waits at most one park timeout. */
+typedef struct {
+  fd_metric_park_hooks_t const * hooks;
+  void *                         state;
+} fd_metric_park_t;
+
+static inline int
+fd_metric_park_join( fd_metric_park_t *     park,
+                     fd_topo_t const *      topo,
+                     fd_topo_tile_t const * tile,
+                     fd_metric_ctx_t *      ctx ) {
+  if( !ctx->park_hooks ) return -1;
+  park->hooks = ctx->park_hooks;
+  park->state = ctx->park_state;
+  return park->hooks->join( park->state, topo, tile );
+}
+
+#define FD_METRIC_PARK( s ) ((fd_metric_park_t *)(s))
+
+#define STEM_IDLE_PARK_NS                              (10000000L) /* 10 ms, the stem tiles' park timeout */
+#define STEM_IDLE_PARK_STATE                           fd_metric_park_t
+#define STEM_IDLE_PARK_JOIN( s, topo, tile, ctx )      fd_metric_park_join( (s), (topo), (tile), (ctx) )
+#define STEM_IDLE_PARK_RING( s, out_seq, out_cnt )     FD_METRIC_PARK( s )->hooks->ring   ( FD_METRIC_PARK( s )->state, (out_seq), (out_cnt) )
+#define STEM_IDLE_PARK_PREPARE( s )                    FD_METRIC_PARK( s )->hooks->prepare( FD_METRIC_PARK( s )->state )
+#define STEM_IDLE_PARK_WAIT( s )                       FD_METRIC_PARK( s )->hooks->wait   ( FD_METRIC_PARK( s )->state, STEM_IDLE_PARK_NS )
+#define STEM_IDLE_PARK_CANCEL( s )                     FD_METRIC_PARK( s )->hooks->cancel ( FD_METRIC_PARK( s )->state )
 
 /* Make stem_run static to avoid duplicate symbol with the Tickoni shim
    files (tk_audit_stem.c). The test binary links both libfd_disco.a and

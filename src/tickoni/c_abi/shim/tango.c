@@ -204,5 +204,23 @@ tk_cnc_liveness_fault_check( void ) {
     for(;;) fd_log_sleep( (long)1e9 );
 }
 
+/* Idle park timeout override for fd_stem tiles (test builds only; tile_main.zig
+   installs it from the child's LaunchSpec before the C harness runs).  The
+   lost wake-up stress test raises the timeout to 1 s, so a wake-up the
+   handshake loses shows as a delay of about a second rather than 10 ms
+   (doc/execution/plans/stem-idle-park-wake.md, Task 2).  0 keeps the caller's
+   default.  Process-global state: one tile runs per process. */
+static long tk_stem_park_timeout_override_ns;
+
+void
+tk_stem_park_timeout_set( long timeout_ns ) {
+  tk_stem_park_timeout_override_ns = timeout_ns>0L ? timeout_ns : 0L;
+}
+
+long
+tk_stem_park_timeout_ns( long default_ns ) {
+  return tk_stem_park_timeout_override_ns ? tk_stem_park_timeout_override_ns : default_ns;
+}
+
 void tk_cnc_signal( fd_cnc_t * cnc, ulong signal ) { fd_cnc_signal( cnc, signal ); }
 void tk_cnc_close( fd_cnc_t * cnc ) { fd_cnc_close( cnc ); }

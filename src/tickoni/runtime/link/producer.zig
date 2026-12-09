@@ -7,6 +7,12 @@ const wait = @import("wait.zig");
 
 /// Bounded, backpressuring producer side of a reliable link: waits for the
 /// consumer's fseq progress instead of dropping when the ring is full.
+///
+/// A producer outside the tile graph (the ingest harness, the tkterm tests)
+/// wakes every consumer of the link after each publish, as an in-graph stem
+/// producer does: one fence, then a ring of each consumer's wake object, which
+/// does nothing unless that consumer is parked (plan
+/// doc/execution/plans/stem-idle-park-wake.md, "HALT and external producers").
 pub const Producer = struct {
     wksp: *c_abi.wksp.Wksp,
     mcache: [*]c_abi.queue.FragMeta,
@@ -18,6 +24,8 @@ pub const Producer = struct {
     depth: usize,
     mtu: usize,
     next_seq: u64 = 0,
+    wakes: [LinkHandles.max_consumer_wakes]c_abi.wake.Join = @splat(.{}),
+    wake_cnt: usize = 0,
 
     pub fn join(wksp: *c_abi.wksp.Wksp, handles: LinkHandles) !Producer {
         const joined = try join_mod.joinTriplet(wksp, handles);
@@ -36,7 +44,25 @@ pub const Producer = struct {
         _ = c_abi.fctl.cfgRxAdd(fctl_ptr, handles.depth, @volatileCast(joined.fseq), @ptrCast(&producer.slow_count)) orelse return error.FctlCfgRxAddFailed;
         _ = c_abi.fctl.cfgDone(fctl_ptr, 1, 0, 0, 0) orelse return error.FctlCfgDoneFailed;
         producer.cr_avail = c_abi.fctl.crMax(fctl_ptr);
+        errdefer producer.leaveWakes();
+        for (handles.wake_gaddrs) |gaddr| {
+            if (gaddr == 0) continue;
+            producer.wakes[producer.wake_cnt] = try c_abi.wake.joinGaddr(wksp, gaddr);
+            producer.wake_cnt += 1;
+        }
         return producer;
+    }
+
+    fn leaveWakes(self: *Producer) void {
+        for (self.wakes[0..self.wake_cnt]) |*w| c_abi.wake.leave(w);
+        self.wake_cnt = 0;
+    }
+
+    /// Wakes every parked consumer of the link after a publish.
+    fn ringConsumers(self: *Producer) void {
+        if (self.wake_cnt == 0) return;
+        c_abi.wake.fence();
+        for (self.wakes[0..self.wake_cnt]) |*w| c_abi.wake.ring(w);
     }
 
     fn fctlPtr(self: *Producer) *c_abi.fctl.Fctl {
@@ -44,6 +70,7 @@ pub const Producer = struct {
     }
 
     pub fn leave(self: *Producer) void {
+        self.leaveWakes();
         _ = c_abi.queue.mcacheLeave(self.mcache);
         _ = c_abi.dcache.dcacheLeave(self.dcache_base);
         _ = c_abi.fseq.fseqLeave(@volatileCast(self.fseq));
@@ -115,6 +142,7 @@ pub const Producer = struct {
         c_abi.queue.mcachePublish(self.mcache, self.depth, self.next_seq, sig, chunk, @intCast(payload.len), ctl, 0, 0);
         self.next_seq += 1;
         self.cr_avail -= 1;
+        self.ringConsumers();
     }
 
     /// Fragments published and not yet consumed, at most the link depth. A
@@ -134,5 +162,6 @@ pub const Producer = struct {
         const chunk = try self.writeSlot(payload);
         c_abi.queue.mcachePublish(self.mcache, self.depth, self.next_seq, 0, chunk, @intCast(payload.len), 0, 0, 0);
         self.next_seq += 1;
+        self.ringConsumers();
     }
 };

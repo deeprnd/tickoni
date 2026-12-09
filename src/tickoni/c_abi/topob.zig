@@ -9,10 +9,11 @@
 /// same Zig type since they're the same underlying C type.
 ///
 /// This file and shim/topob.c never expose fd_topo_obj_callbacks_t or any
-/// Firedancer object-callback type to Zig: Tickoni's own 6-entry callback
-/// array (mcache/dcache/fseq/metrics/tile/cnc — see shim/topob.c's module
-/// doc for why "tile" and "cnc" are Tickoni-owned rather than reused from
-/// src/app/shared/fd_obj_callbacks.c) lives entirely inside the C shim.
+/// Firedancer object-callback type to Zig: Tickoni's own callback arrays
+/// (mcache/dcache/fseq/metrics/tile/cnc/wake supervisor-side, minus cnc and
+/// wake child-side — see shim/topob.c's module doc for why "tile", "cnc" and
+/// "wake" are Tickoni-owned rather than reused from
+/// src/app/shared/fd_obj_callbacks.c) live entirely inside the C shim.
 ///
 /// Link requirements: -lfd_disco -lfd_ballet -lfd_waltz -lfd_tango
 /// -lfd_util and shim/topob.c at link time.
@@ -81,6 +82,7 @@ extern fn tk_topo_tile_out_cnt(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topo_tile_in_reliable(topo: *const Topo, tile_id: usize, in_idx: usize) c_int;
 extern fn tk_topo_tile_metrics_obj_id(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topo_tile_uses_obj(topo: *const Topo, tile_id: usize, obj_id: usize) c_int;
+extern fn tk_topo_tile_uses_obj_mode(topo: *const Topo, tile_id: usize, obj_id: usize) c_int;
 extern fn tk_topo_link_consumer_cnt(topo: *const Topo, link_id: usize) usize;
 extern fn tk_topo_obj_offset(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topo_obj_footprint(topo: *const Topo, tile_id: usize) usize;
@@ -96,6 +98,9 @@ extern fn tk_topo_tile_name(topo: *const Topo, tile_id: usize) [*:0]const u8;
 extern fn tk_topo_tile_kind_id(topo: *const Topo, tile_id: usize) usize;
 extern fn tk_topob_set_audit_watermark(topo: *Topo, obj_id: usize) void;
 extern fn tk_topo_audit_watermark_obj(topo: *const Topo) usize;
+extern fn tk_topob_set_tile_wake(topo: *Topo, tile_id: usize, obj_id: usize) void;
+extern fn tk_topo_wake_obj(topo: *const Topo, tile_id: usize) usize;
+extern fn tk_topo_link_consumer_wakes(topo: *const Topo, mcache_obj_id: usize, out_obj_ids: [*]usize, max: usize) usize;
 extern fn tk_topo_wksp_cnt(topo: *const Topo) usize;
 extern fn tk_topo_wksp_name(topo: *const Topo, wksp_idx: usize) ?[*:0]const u8;
 extern fn tk_topo_obj_wksp_id(topo: *const Topo, obj_id: usize) usize;
@@ -360,6 +365,15 @@ pub fn topoTileUsesObj(topo: *const Topo, tile_id: usize, obj_id: usize) bool {
     return tk_topo_tile_uses_obj(topo, tile_id, obj_id) != 0;
 }
 
+/// The shmem join mode a tile declared for an object it uses:
+/// `shmem_join_mode_read_write` when the tile writes the object's contents,
+/// `shmem_join_mode_read_only` otherwise, or -1 when the tile does not use the
+/// object. Used by tests to verify that every producer of a tile's input links
+/// uses that tile's wake object writable (it rings the owner's seq).
+pub fn topoTileUsesObjMode(topo: *const Topo, tile_id: usize, obj_id: usize) c_int {
+    return tk_topo_tile_uses_obj_mode(topo, tile_id, obj_id);
+}
+
 /// Whether the tile's `in_idx`th input is a reliable consumer (flow-controlled
 /// by its producer) rather than an unreliable one. False for an out-of-range
 /// index. Used by tests and wiring checks.
@@ -387,6 +401,34 @@ pub fn topobSetAuditWatermark(topo: *Topo, obj_id: usize) void {
 /// Object id of the audit watermark, or `not_found` if the topology has none.
 pub fn topoAuditWatermarkObj(topo: *const Topo) usize {
     return fromC(tk_topo_audit_watermark_obj(topo));
+}
+
+/// Records a tile's park/wake object in the topology props under a key derived
+/// from the Firedancer tile id, so the owner and every producer that rings it
+/// can find it without an ambiguous uses_obj_id[] type scan. Parent and child
+/// record it identically because both run topo_build.build.
+pub fn topobSetTileWake(topo: *Topo, tile_id: usize, obj_id: usize) void {
+    tk_topob_set_tile_wake(topo, tile_id, obj_id);
+}
+
+/// Object id of a tile's park/wake object, or `not_found` if the tile has
+/// none. The owner parks on it; the producers of its input links ring it after
+/// publishing.
+pub fn topoWakeObj(topo: *const Topo, tile_id: usize) usize {
+    return fromC(tk_topo_wake_obj(topo, tile_id));
+}
+
+/// The wake objects of every consumer tile of the link whose mcache is object
+/// `mcache_obj_id`, each tile once: what a producer outside the tile graph
+/// rings after publishing into that link (its destination tile, and the link
+/// observer when the topology has one). Fills `out` and returns how many;
+/// fails when no link has that mcache, a consumer has no wake object, or the
+/// link has more consumers than `out` holds.
+pub fn topoLinkConsumerWakes(topo: *const Topo, mcache_obj_id: usize, out: []usize) error{ LinkConsumerWakeMissing, TooManyLinkConsumers }!usize {
+    const n = tk_topo_link_consumer_wakes(topo, mcache_obj_id, out.ptr, out.len);
+    if (n == not_found) return error.LinkConsumerWakeMissing;
+    if (n > out.len) return error.TooManyLinkConsumers;
+    return n;
 }
 
 pub fn topoLinkConsumerCount(topo: *const Topo, link_id: usize) usize {

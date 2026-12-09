@@ -54,7 +54,28 @@ typedef struct {
      Firedancer binaries, which cannot reference Tickoni symbols, so this is a
      pointer rather than a call; it is NULL there and nothing happens. */
   void (*liveness)( void * cnc );
+  /* Optional idle park hooks, the same pattern as liveness: Tickoni's
+     tk_metric_tile sets park_hooks and park_state before the stem runs, so
+     the idle metric tile parks on its wake object and producers wake it
+     (doc/execution/plans/stem-idle-park-wake.md, "The metric tile").
+     fd_metric_tile.c maps fd_stem's STEM_IDLE_PARK_* macros onto these
+     pointers.  NULL in native Firedancer, where the stem keeps its bounded
+     backoff. */
+  struct fd_metric_park_hooks const * park_hooks;
+  void *                              park_state;
 } fd_metric_ctx_t;
+
+/* The park hooks fd_stem's STEM_IDLE_PARK_* macros call in the metric tile.
+   Each takes the embedding application's park_state; the contract of each is
+   the matching macro's in fd_stem.c.  wait returns 0 when the kernel wait
+   ran and non-zero when it is unavailable on this host. */
+typedef struct fd_metric_park_hooks {
+  int  (*join   )( void * state, fd_topo_t const * topo, fd_topo_tile_t const * tile );
+  void (*ring   )( void * state, ulong const * out_seq, ulong out_cnt );
+  void (*prepare)( void * state );
+  int  (*wait   )( void * state, long timeout_ns );
+  void (*cancel )( void * state );
+} fd_metric_park_hooks_t;
 
 /* ---------------------------------------------------------------------
    Scratch helpers — duplicated from fd_metric_tile.c for Tickoni.

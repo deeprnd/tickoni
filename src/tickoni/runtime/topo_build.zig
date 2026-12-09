@@ -206,7 +206,7 @@ pub fn build(
 
     // A fixed construction order keeps object ids, and so every offset,
     // identical across the parent and every child rebuild: workspaces, links,
-    // tiles, observer inputs, layout, CNCs, observer uses, the audit
+    // tiles, observer inputs, layout, CNCs, wakes, observer uses, the audit
     // watermark, then the channel wiring.
     var wksp_name_z_buf: [64]u8 = undefined;
     const wksp_name_z = util.toZ(&wksp_name_z_buf, workspace_name);
@@ -234,6 +234,7 @@ pub fn build(
     const cnc_obj_id = try allocator.alloc(usize, topo_desc.tiles.len);
     errdefer allocator.free(cnc_obj_id);
     createCncs(topo, topo_desc, wksp_name_z, fd_idx_by_desc, cnc_obj_id);
+    createWakes(topo, topo_desc, wksp_name_z, fd_idx_by_desc, observer_desc);
     declareMetricsObserverUses(topo, topo_desc, fd_idx_by_desc, cnc_obj_id);
     const audit_watermark_obj_id = createAuditWatermark(topo, topo_desc, wksp_name_z);
 
@@ -349,6 +350,49 @@ fn createCncs(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const
         const cnc_obj = c_abi.topob.topobObj(topo, "cnc", wksp_name_z);
         c_abi.topob.topobTileUses(topo, fd_idx, cnc_obj, true);
         cnc_obj_id[fd_idx] = cnc_obj;
+    }
+}
+
+/// One park/wake object per tile, in the app workspace beside the tile's CNC,
+/// so an idle stem tile blocks on a kernel park instead of burning a core in a
+/// bounded spin (plan doc/execution/plans/stem-idle-park-wake.md). The owner
+/// uses its wake object writable (it parks on it); every producer of the
+/// owner's input links uses it writable too, because a producer rings the
+/// owner's seq when it publishes. The link observer (metric) observes every
+/// channel it is not already the destination of, so every producer in the
+/// topology uses the observer's wake object writable. The owner is recorded in
+/// the topology props under a per-tile key (topobSetTileWake) rather than found
+/// by scanning uses_obj_id[], because a producer uses several wake objects and
+/// a type scan would be ambiguous. Wake objects are created in the fixed
+/// construction order, so parent and child derive identical ids and offsets.
+fn createWakes(topo: *Topo, topo_desc: topology.Topology, wksp_name_z: [*:0]const u8, fd_idx_by_desc: []const usize, observer_desc: ?usize) void {
+    // Phase 1: one wake object per tile. The owner uses it writable and the
+    // props key records it for the producers that ring it.
+    for (topo_desc.tiles, 0..) |_, desc_idx| {
+        const fd_idx = fd_idx_by_desc[desc_idx];
+        const wake_obj = c_abi.topob.topobObj(topo, "wake", wksp_name_z);
+        c_abi.topob.topobTileUses(topo, fd_idx, wake_obj, true);
+        c_abi.topob.topobSetTileWake(topo, fd_idx, wake_obj);
+    }
+    // Phase 2: every producer of a tile's input links uses that tile's wake
+    // object writable, because it rings the owner's seq when it publishes.
+    for (topo_desc.channels) |ch| {
+        if (!ch.hasProducerTile()) continue;
+        const dst_wake = c_abi.topob.topoWakeObj(topo, fd_idx_by_desc[ch.dst_idx]);
+        c_abi.topob.topobTileUses(topo, fd_idx_by_desc[ch.src_idx], dst_wake, true);
+    }
+    // Phase 3: the link observer observes every channel it is not already the
+    // destination of, so every producer uses the observer's wake object
+    // writable. Channels where the observer is already the destination were
+    // covered by phase 2.
+    if (observer_desc) |observer| {
+        const observer_fd = fd_idx_by_desc[observer];
+        const observer_wake = c_abi.topob.topoWakeObj(topo, observer_fd);
+        for (topo_desc.channels) |ch| {
+            if (!ch.hasProducerTile()) continue;
+            if (fd_idx_by_desc[ch.dst_idx] == observer_fd) continue;
+            c_abi.topob.topobTileUses(topo, fd_idx_by_desc[ch.src_idx], observer_wake, true);
+        }
     }
 }
 
@@ -933,4 +977,74 @@ test "build without tkdiag adds no cross-tile access" {
     const ings = tileByName(&built, tile_ids.tkings);
     const audt = tileByName(&built, tile_ids.tkaudt);
     try std.testing.expect(!c_abi.topob.topoTileUsesObj(built.topo, ings, c_abi.topob.topoTileMetricsObjId(built.topo, audt)));
+}
+
+// ---------------------------------------------------------------------------
+// Park/wake objects: one per tile, owner and producers use them writable
+// ---------------------------------------------------------------------------
+
+test "every tile has a wake object in the app workspace, used writable by its owner" {
+    const wksp = try link_mod.WorkspaceName.parse("wkinvest");
+    const names = [_]tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.metric };
+    var tiles: [names.len]tile_mod.TileDescriptor = undefined;
+    for (names, 0..) |name, i| tiles[i] = .{ .id = i, .name = name };
+    const channels = [_]link_mod.Channel{
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 128, .workspace_name = wksp },
+    };
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "wkinvest", .{ .identity = testIdentity(), .metric_port = 9091 });
+    defer built.deinit(std.testing.allocator);
+
+    // Every tile records exactly one wake object under its props key, the
+    // object lives in the app workspace beside the tile's CNC, and its owner
+    // uses it writable (it parks on it). No two tiles share a wake object.
+    var prev: ?usize = null;
+    for (names) |name| {
+        const fd_idx = tileByName(&built, name);
+        try std.testing.expect(fd_idx != c_abi.topob.not_found);
+        const wake_obj = c_abi.topob.topoWakeObj(built.topo, fd_idx);
+        try std.testing.expect(wake_obj != c_abi.topob.not_found);
+        if (prev) |p| try std.testing.expect(p != wake_obj);
+        prev = wake_obj;
+        try std.testing.expectEqual(built.wksp_idx, c_abi.topob.topoObjWkspId(built.topo, wake_obj));
+        try std.testing.expectEqual(c_abi.topob.shmem_join_mode_read_write, c_abi.topob.topoTileUsesObjMode(built.topo, fd_idx, wake_obj));
+    }
+}
+
+test "every producer of a tile's input links uses that tile's wake object writable" {
+    const wksp = try link_mod.WorkspaceName.parse("wkinvest");
+    const names = [_]tile.TileId{ tile_ids.tkings, tile_ids.tknorm, tile_ids.tkdedu, tile_ids.tkpoly, tile_ids.tkaudt, tile_ids.metric };
+    var tiles: [names.len]tile_mod.TileDescriptor = undefined;
+    for (names, 0..) |name, i| tiles[i] = .{ .id = i, .name = name };
+    const channels = [_]link_mod.Channel{
+        .{ .src_idx = 0, .dst_idx = 1, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 1, .dst_idx = 2, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 2, .dst_idx = 3, .depth = 64, .mtu = 128, .workspace_name = wksp },
+        .{ .src_idx = 3, .dst_idx = 4, .depth = 64, .mtu = 128, .workspace_name = wksp },
+    };
+    var built = try build(std.testing.allocator, .{ .tiles = &tiles, .channels = &channels }, "wkinvest", .{ .identity = testIdentity(), .metric_port = 9091 });
+    defer built.deinit(std.testing.allocator);
+
+    // Each producer uses the destination's wake object writable, since it rings
+    // the owner's seq when it publishes.
+    for (channels) |ch| {
+        const src = tileByName(&built, names[ch.src_idx]);
+        const dst = tileByName(&built, names[ch.dst_idx]);
+        const dst_wake = c_abi.topob.topoWakeObj(built.topo, dst);
+        try std.testing.expectEqual(c_abi.topob.shmem_join_mode_read_write, c_abi.topob.topoTileUsesObjMode(built.topo, src, dst_wake));
+    }
+
+    // The link observer (metric) observes every channel it is not already the
+    // destination of, so every producer also uses the observer's wake writable.
+    const metric = tileByName(&built, tile_ids.metric);
+    const metric_wake = c_abi.topob.topoWakeObj(built.topo, metric);
+    try std.testing.expect(metric_wake != c_abi.topob.not_found);
+    for (channels) |ch| {
+        const src = tileByName(&built, names[ch.src_idx]);
+        const dst = tileByName(&built, names[ch.dst_idx]);
+        if (dst == metric) continue;
+        try std.testing.expectEqual(c_abi.topob.shmem_join_mode_read_write, c_abi.topob.topoTileUsesObjMode(built.topo, src, metric_wake));
+    }
 }

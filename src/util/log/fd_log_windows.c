@@ -202,10 +202,10 @@ fd_log_wallclock_cstr( long   now,
    (about 9 to 15.6 ms unless some process raised the timer resolution), so
    a sub-millisecond request would oversleep by up to a tick.  fd_stem's idle
    sleep relies on short sleeps staying short (doc/knowledge/
-   tile-orchestration.md, "The same deviation in `fd_stem`"), so a request
-   below one millisecond waits on a per-thread high-resolution waitable timer
-   (Windows 10 1803 and later).  Returns 0 if that timer is unavailable, and
-   the caller falls back to Sleep(1). */
+   tile-orchestration.md, "Deviation: Park/Wake Instead of Pure Spin"), so a
+   request below one millisecond waits on a per-thread high-resolution
+   waitable timer (Windows 10 1803 and later).  Returns 0 if that timer is
+   unavailable, and the caller falls back to Sleep(1). */
 static FD_TL HANDLE fd_log_private_sleep_timer;
 static FD_TL int    fd_log_private_sleep_timer_unavailable;
 
