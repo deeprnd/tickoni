@@ -130,6 +130,32 @@ pub const tests = [_]CUnitTest{
         .sources = &.{"src/tickoni/test/unit/test_multipart.c"},
         .fd_libs = &.{ .fd_ballet, .fd_util },
     },
+    // tk_wake park/wake primitive (plan doc/execution/plans/stem-idle-park-wake.md,
+    // Task 2): two threads on one shared mapping with the shared flags. A wake-up
+    // reaches a parked waiter; a seq that already changed returns at once; the
+    // timeout returns; on Windows a signal sent before the wait is not lost.
+    // Includes the per-OS implementation directly (the repo's unit-test
+    // convention) and links no Firedancer libraries. Do not name this exe
+    // "*dispatch*" or "*patch*": Windows' installer-detection heuristic refuses
+    // to spawn manifest-less exes containing those words without elevation.
+    .{
+        .name = "test-wake",
+        .sources = &.{"src/tickoni/test/unit/test_wake.c"},
+        .fd_libs = &.{},
+    },
+    // fd_stem park/wake path compiled with none of the optional stem callbacks
+    // (plan doc/execution/plans/stem-idle-park-wake.md, Task 5): every tile opts
+    // in through stem_helpers.h and defines DURING_HOUSEKEEPING and
+    // SHOULD_SHUTDOWN, so the park macro's fallbacks for undefined callbacks are
+    // compiled by no tile. This TU (stub wake macros) compiles them; main()
+    // returns 0 — the value is the compile. Do not name this exe "*dispatch*" or
+    // "*patch*": Windows' installer-detection heuristic refuses to spawn
+    // manifest-less exes containing those words without elevation.
+    .{
+        .name = "test-stem-park",
+        .sources = &.{"src/tickoni/test/unit/test_stem_park.c"},
+        .fd_libs = &tile_libs,
+    },
     // P6.1 dispatcher identity: TK_POLICY_RUN resolves to a real policy tile
     // descriptor (name == TILE_ID_TKPOLY, privileged_init != NULL,
     // run != NULL). Links only tk_policy_stem.c (no topob.c or other shim
