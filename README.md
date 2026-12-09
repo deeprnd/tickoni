@@ -18,11 +18,11 @@
   <!-- badge:integration:end -->
 
   <!-- badge:security:start -->
-  <img alt="Security" src="https://img.shields.io/badge/security-unknown-lightgrey?style=flat-square" />
+  <img alt="Security" src="https://img.shields.io/badge/security-failing-red?style=flat-square" />
   <!-- badge:security:end -->
 
   <!-- badge:system:start -->
-  <img alt="System Tests" src="https://img.shields.io/badge/system%20tests-failing-red?style=flat-square" />
+  <img alt="System Tests" src="https://img.shields.io/badge/system%20tests-passing-brightgreen?style=flat-square" />
   <!-- badge:system:end -->
 
   <!-- badge:cov-tk:start -->
