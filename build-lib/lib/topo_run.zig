@@ -32,12 +32,21 @@ fn addTickoniTopoRunShims(b: *std.Build, step: *std.Build.Step.Compile) void {
         .windows => "src/tickoni/c_abi/shim/tk_os_stats_windows.c",
         else => "src/tickoni/c_abi/shim/tk_os_stats_linux.c",
     };
+    // The kernel park/wake primitive an idle stem tile blocks on (plan
+    // doc/execution/plans/stem-idle-park-wake.md).  Per-OS like tk_os_stats:
+    // futex on Linux, os_sync on macOS, a named event on Windows.
+    const wake_file = switch (target_info.os.tag) {
+        .macos => "src/tickoni/c_abi/shim/tk_wake_macos.c",
+        .windows => "src/tickoni/c_abi/shim/tk_wake_windows.c",
+        else => "src/tickoni/c_abi/shim/tk_wake_linux.c",
+    };
 
     step.root_module.addCSourceFiles(.{
         .files = &.{
             "src/tickoni/c_abi/shim/topo_run.c",
             topo_run_platform_file,
             os_stats_file,
+            wake_file,
             "src/tickoni/c_abi/shim/topob.c",
             "src/tickoni/c_abi/shim/tk_tiles.c",
             "src/tickoni/c_abi/shim/tk_metric_tile.c",

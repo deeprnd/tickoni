@@ -39,3 +39,6 @@ pub const tkings = @import("tkings.zig");
 pub const trace_id = @import("trace_id.zig");
 pub const os = @import("os.zig");
 pub const os_stats = @import("os_stats.zig");
+/// The idle park/wake primitive (shim/tk_wake.h): wake-object joins and the
+/// producer-side fence and ring for the supervisor and link producers.
+pub const wake = @import("wake.zig");
