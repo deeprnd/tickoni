@@ -232,7 +232,7 @@ pub const Harness = struct {
     pub fn startWithPreamble(self: *Harness, allocator: std.mem.Allocator, sup: *Supervisor, preamble: []const TkEvent, feed: Feed, event_count: u64) !void {
         std.debug.assert(self.thread == null);
         const wksp = sup.mainWorkspace() orelse return error.NoProcessState;
-        const handles = sup.linkHandles(try ingestInputChannel(sup.topo)) orelse return error.NoProcessState;
+        const handles = try sup.linkHandles(try ingestInputChannel(sup.topo));
         const scratch_len: usize = switch (feed) {
             .agent_requests => |s| s.shape.prompt_bytes,
             else => 0,

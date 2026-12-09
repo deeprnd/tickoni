@@ -282,3 +282,88 @@ pub fn expectEveryFrozenStemTileGoesStale(sup: *Supervisor) !void {
         if (isStem(idx, sup)) try waitStale(sup, idx);
     }
 }
+
+// ── Wake-object readers (plan doc/execution/plans/stem-idle-park-wake.md) ──
+
+/// The tile's wake object (shim/tk_wake.h). Read-only here: a test process
+/// never parks or rings, it only reports the tile's counters.
+pub const WakeCounters = c_abi.wake.Wake;
+
+/// The wake object of the tile at topology index `idx`, or null when the
+/// tile has none. Looked up by identity like `cncOf`, because the Firedancer
+/// tile index differs from the descriptor index when `topo_build` reorders
+/// tiles. Task 4 gives every tile exactly one wake object, so null here is a
+/// topology bug, not an expected state.
+pub fn wakeOf(sup: *Supervisor, idx: usize) ?*const WakeCounters {
+    const topo = sup.getTopo() orelse return null;
+    const tile = sup.topo.tiles[idx];
+    var name_buf: [8]u8 = undefined;
+    const fd_idx = c_abi.topob.topoFindTile(topo, util.toZ(&name_buf, tile.name.slice()), tile.kind_id);
+    if (fd_idx == c_abi.topob.not_found) return null;
+    const obj_id = c_abi.topob.topoWakeObj(topo, fd_idx);
+    if (obj_id == c_abi.topob.not_found) return null;
+    const laddr = c_abi.topob.topoObjLaddr(topo, obj_id);
+    return @ptrCast(@alignCast(laddr));
+}
+
+/// Window over which the idle-park assertion samples the wake counters. Long
+/// enough for many parks at the 10 ms timeout (decision D4) to land, short
+/// enough to keep the integration lane quick.
+pub const park_window_ns: u64 = 2 * std.time.ns_per_s;
+
+/// Asserts the plan's idle-park behaviour over `park_window_ns`:
+///
+///   - every stem tile's wake counters advance: `park_cnt` (the tile parked)
+///     and `timeout_cnt` (the parks ended on the timeout, since an idle tile
+///     has no producer to ring it);
+///   - every heartbeat stays fresh: no stem tile is classified stale while
+///     idle, checked throughout the window;
+///   - a tile stopped with SIGSTOP is still classified stale: parking does
+///     not exempt a tile from the staleness model.
+///
+/// RED on the bounded backoff: a tile that never parks leaves every counter
+/// at zero and the first assertion fails.
+pub fn expectIdleTopologyParks(sup: *Supervisor) !void {
+    try expectStemTilesAlive(sup);
+
+    const max_tiles = 16;
+    const tile_cnt = sup.monitor().len;
+    try std.testing.expect(tile_cnt <= max_tiles);
+    var before: [max_tiles]?WakeCounters = undefined;
+    for (&before) |*slot| slot.* = null;
+    for (0..tile_cnt) |idx| {
+        if (!isStem(idx, sup)) continue;
+        const w = wakeOf(sup, idx);
+        try std.testing.expect(w != null); // every tile has a wake object
+        before[idx] = w.?.*;
+    }
+
+    const t0 = util.process.monotonicNanos();
+    while (@as(u64, @intCast(util.process.monotonicNanos() - t0)) < park_window_ns) {
+        // Parking must not cost liveness: an idle parked tile still
+        // heartbeats from its housekeeping, so none goes stale.
+        try expectNoStemTileStale(sup);
+        util.process.sleepNanos(5 * std.time.ns_per_ms);
+    }
+
+    // Every tile is reported before failing, so one run shows all offenders.
+    var did_not_park: usize = 0;
+    for (0..tile_cnt) |idx| {
+        if (!isStem(idx, sup)) continue;
+        const b = before[idx].?;
+        const a = wakeOf(sup, idx).?;
+        const parked = a.park_cnt > b.park_cnt;
+        const timed_out = a.timeout_cnt > b.timeout_cnt;
+        if (!parked or !timed_out) did_not_park += 1;
+        std.debug.print("stem_liveness: idle {s} parked +{d}, timed out +{d} in {d} ms{s}\n", .{
+            nameOf(sup, idx),                                    a.park_cnt - b.park_cnt,
+            a.timeout_cnt - b.timeout_cnt,                       park_window_ns / std.time.ns_per_ms,
+            if (parked and timed_out) "" else " (did not park)",
+        });
+    }
+    if (did_not_park != 0) return error.IdleStemTileDidNotPark;
+
+    // A frozen tile is still classified stale while the rest park: the
+    // staleness model does not depend on a tile spinning or parking.
+    try expectFrozenTileGoesStaleAlone(sup, indexOf(sup, rt.tile_ids.tkdiag));
+}

@@ -19,6 +19,10 @@ const stdout_limit_bytes: usize = 1 << 20;
 pub const HttpResponse = struct {
     status_code: u16,
     body: []u8,
+    /// The request's own duration as the client measured it (connect to last
+    /// body byte), excluding the client process's start-up; 0 for an error
+    /// response.
+    elapsed_us: u64 = 0,
 };
 
 /// Find the metric_http_get.py script relative to the working directory.
@@ -76,6 +80,7 @@ pub fn httpGetProcess(host: []const u8, port: u16, path: []const u8, timeout_ms:
     var status_code: u16 = 0;
     var body_str: ?[]const u8 = null;
     var has_error: bool = false;
+    var elapsed_us: u64 = 0;
 
     if (obj.get("status_code")) |sc_val| {
         switch (sc_val) {
@@ -90,6 +95,12 @@ pub fn httpGetProcess(host: []const u8, port: u16, path: []const u8, timeout_ms:
             .string => |s| {
                 body_str = s;
             },
+            else => {},
+        }
+    }
+    if (obj.get("elapsed_us")) |e_val| {
+        switch (e_val) {
+            .integer => |v| elapsed_us = std.math.cast(u64, v) orelse 0,
             else => {},
         }
     }
@@ -116,6 +127,7 @@ pub fn httpGetProcess(host: []const u8, port: u16, path: []const u8, timeout_ms:
     return HttpResponse{
         .status_code = status_code,
         .body = try std.testing.allocator.dupe(u8, body_str.?),
+        .elapsed_us = elapsed_us,
     };
 }
 

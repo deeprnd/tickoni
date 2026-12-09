@@ -2,7 +2,9 @@
 """Simple HTTP GET client for metric tile integration tests.
 
 Usage: metric_http_get.py <host> <port> <path> [timeout_ms]
-Output: JSON with status_code, body, error (if any).
+Output: JSON with status_code, body, error (if any), and elapsed_us: the
+request's own duration (connect to last body byte), measured here so the
+interpreter's start-up is not part of it.
 Exit 0 on success, 1 on failure.
 """
 
@@ -11,6 +13,7 @@ import json
 import urllib.request
 import urllib.error
 import socket
+import time
 
 def main():
     if len(sys.argv) < 4:
@@ -32,12 +35,15 @@ def main():
 
     try:
         req = urllib.request.Request(url)
+        start = time.perf_counter()
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             body = resp.read().decode("utf-8", errors="replace")
+            elapsed_us = int((time.perf_counter() - start) * 1e6)
             print(json.dumps({
                 "status_code": resp.status,
                 "body": body,
                 "error": None,
+                "elapsed_us": elapsed_us,
             }))
             sys.exit(0)
     except urllib.error.HTTPError as e:

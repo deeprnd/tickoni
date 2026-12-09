@@ -1111,3 +1111,214 @@ test "metric_tile_integration: a workspace that cannot be created fails the star
     try std.testing.expect(sup.process_state == null);
     for (sup.monitor()) |h| try std.testing.expect(h.pid == null);
 }
+
+// ---------------------------------------------------------------------------
+// Idle park/wake (plan doc/execution/plans/stem-idle-park-wake.md, "The metric
+// tile"): an idle metric tile parks on its wake object like every stem tile,
+// keeps polling HTTP on every wake-up, and is woken by every producer, since
+// it observes every link.
+// ---------------------------------------------------------------------------
+
+/// Starts the event spine idle (event_count 0: no event gates, every tile
+/// idles until HALT) with its metric tile on `port`.
+fn startIdleSpine(sup: *Supervisor, run_dir: []const u8, port: u16) !void {
+    var ws_buf: [16]u8 = undefined;
+    try sup.startProcess(std.testing.io, .{
+        .run_dir = run_dir,
+        .manifest = runtime.manifest.testing,
+        .event_count = 0,
+        .heartbeat_stale_after_ns = stem_liveness.stale_after_ns,
+        .tile_exe_path = "build/zig-out/bin/tickoni-supervisor",
+        .workspace_name = util.nextWorkspaceName(&ws_buf),
+        .metric_port = port,
+    });
+}
+
+/// Waits until the metric tile has parked again since `park_cnt_before` and is
+/// parked now.
+fn waitMetricParked(wake: *const c_abi.wake.Wake, park_cnt_before: u64) !void {
+    const deadline = util.process.monotonicNanos() + 5 * std.time.ns_per_s;
+    while (@atomicLoad(u64, &wake.park_cnt, .acquire) <= park_cnt_before or @atomicLoad(u32, &wake.sleeping, .acquire) == 0) {
+        if (util.process.monotonicNanos() >= deadline) return error.MetricNeverParked;
+        util.process.sleepNanos(1 * std.time.ns_per_ms);
+    }
+}
+
+test "metric_tile_integration: an idle metric tile parks, and its heartbeat stays fresh" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
+    defer {
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.deinit();
+    }
+    try startIdleSpine(&sup, run_dir, util.nextMetricPort());
+    try stem_liveness.expectStemTilesAlive(&sup);
+
+    const metric_idx = stem_liveness.indexOf(&sup, tile_ids.metric);
+    const wake = stem_liveness.wakeOf(&sup, metric_idx) orelse return error.NoWakeObject;
+    const before = wake.*;
+    const t0 = util.process.monotonicNanos();
+    while (@as(u64, @intCast(util.process.monotonicNanos() - t0)) < 1 * std.time.ns_per_s) {
+        try stem_liveness.expectNoStemTileStale(&sup);
+        util.process.sleepNanos(5 * std.time.ns_per_ms);
+    }
+    const after = wake.*;
+    std.debug.print("metric_tile_integration: idle metric parked +{d}, timed out +{d} in 1000 ms\n", .{ after.park_cnt - before.park_cnt, after.timeout_cnt - before.timeout_cnt });
+    try std.testing.expect(after.park_cnt > before.park_cnt);
+    try std.testing.expect(after.timeout_cnt > before.timeout_cnt);
+    try expectNoCrashes(&sup, run_dir);
+}
+
+/// An HTTP request to a parked metric tile waits for its next wake-up: at most
+/// one 10 ms park timeout (about 16 ms on Windows, where the wait rounds to
+/// the timer tick), plus serving the request. The margin covers rendering
+/// /metrics and a slow CI host; set from the Task 7 measurement on linux-x86.
+const idle_http_park_timeout_us: u64 = 10_000;
+const idle_http_margin_us: u64 = 90_000;
+const idle_http_requests: usize = 10;
+
+test "metric_tile_integration: an HTTP request to an idle metric tile is answered within one park timeout" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
+    defer {
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.deinit();
+    }
+    const port = util.nextMetricPort();
+    try startIdleSpine(&sup, run_dir, port);
+    try stem_liveness.expectStemTilesAlive(&sup);
+
+    // The first request waits out the HTTP server's bootstrap; not a sample.
+    const warm = try httpGetWithRetry(METRICS_HOST, port, "/metrics", HTTP_READY_MAX_ATTEMPTS, HTTP_REQUEST_TIMEOUT_MS);
+    std.testing.allocator.free(warm.body);
+
+    const wake = stem_liveness.wakeOf(&sup, stem_liveness.indexOf(&sup, tile_ids.metric)) orelse return error.NoWakeObject;
+    var worst_us: u64 = 0;
+    for (0..idle_http_requests) |_| {
+        // Each request lands on a parked tile: nothing rings metric for an
+        // HTTP request, so it is served on the next timeout wake-up.
+        try waitMetricParked(wake, @atomicLoad(u64, &wake.park_cnt, .acquire));
+        const resp = try httpGetProcess(METRICS_HOST, port, "/metrics", HTTP_REQUEST_TIMEOUT_MS);
+        defer std.testing.allocator.free(resp.body);
+        try std.testing.expectEqual(@as(u16, 200), resp.status_code);
+        worst_us = @max(worst_us, resp.elapsed_us);
+    }
+    std.debug.print("metric_tile_integration: {d} requests to a parked metric tile, worst {d} us\n", .{ idle_http_requests, worst_us });
+    try std.testing.expect(worst_us < idle_http_park_timeout_us + idle_http_margin_us);
+    try expectNoCrashes(&sup, run_dir);
+}
+
+/// Value of the first `name` series of the metric tile's input link `link`
+/// (`link_kind="chN"`), or null.
+fn metricLinkValue(body: []const u8, name: []const u8, link: usize) ?u64 {
+    var link_label_buf: [32]u8 = undefined;
+    const link_label = std.fmt.bufPrint(&link_label_buf, "link_kind=\"ch{d}\"", .{link}) catch return null;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, name)) continue;
+        const rest = line[name.len..];
+        if (!std.mem.startsWith(u8, rest, "{kind=\"metric\"")) continue;
+        if (std.mem.indexOf(u8, rest, link_label) == null) continue;
+        const space = std.mem.lastIndexOfScalar(u8, rest, ' ') orelse return null;
+        return std.fmt.parseInt(u64, rest[space + 1 ..], 10) catch null;
+    }
+    return null;
+}
+
+/// Sum of every `name` series of the metric tile's input links.
+fn metricLinkSum(body: []const u8, name: []const u8) u64 {
+    var total: u64 = 0;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, name)) continue;
+        const rest = line[name.len..];
+        if (!std.mem.startsWith(u8, rest, "{kind=\"metric\"")) continue;
+        const space = std.mem.lastIndexOfScalar(u8, rest, ' ') orelse continue;
+        total += std.fmt.parseInt(u64, rest[space + 1 ..], 10) catch 0;
+    }
+    return total;
+}
+
+const sparse_event_count: u64 = 40;
+const sparse_gap_max_ns: u64 = 30 * std.time.ns_per_ms;
+const sparse_seed: u64 = 0x6d6574726963;
+
+test "metric_tile_integration: under sparse traffic the metric tile observes every fragment with no overrun" {
+    const shouldSkip = false;
+    if (shouldSkip) return error.SkipZigTest;
+    var tmp = util.tmpDir();
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const run_dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    var sup = try Supervisor.init(std.testing.allocator, topologies.eventSpineProcess());
+    defer {
+        sup.stopProcess() catch |err| std.log.err("teardown stop: {any}", .{err});
+        sup.deinit();
+    }
+    const port = util.nextMetricPort();
+    try startIdleSpine(&sup, run_dir, port);
+    try stem_liveness.expectStemTilesAlive(&sup);
+
+    const ingest_link = try ingest.ingestInputChannel(sup.topo);
+    const wksp = sup.mainWorkspace() orelse return error.NoProcessState;
+    var producer = try runtime.link.Producer.join(wksp, try sup.linkHandles(ingest_link));
+    defer producer.leave();
+    var backpressure: std.atomic.Value(u64) = .init(0);
+    var stop: std.atomic.Value(bool) = .init(false);
+    const whole = c_abi.multipart.ctlBits(true, true);
+
+    const policy = ingest.policyUpdateEvent(.{
+        .op = c_abi.tkpoly.op_create,
+        .max_order_notional_cents = ingest.default_policy_limit_cents,
+        .max_ticker_bps = ingest.default_max_ticker_bps,
+        .max_sector_bps = 0,
+    }, 0);
+    try producer.publishFragment(std.mem.asBytes(&policy), 0, whole, &backpressure, &stop, null);
+    var prng = std.Random.DefaultPrng.init(sparse_seed);
+    const random = prng.random();
+    for (0..sparse_event_count) |i| {
+        util.process.sleepNanos(random.uintAtMost(u64, sparse_gap_max_ns));
+        const order = ingest.orderEvent(.{ .event_count = sparse_event_count, .policy_limit_cents = ingest.default_policy_limit_cents }, i + 1);
+        try producer.publishFragment(std.mem.asBytes(&order), 0, whole, &backpressure, &stop, null);
+    }
+    const published = sparse_event_count + policy_events;
+    try stem_liveness.waitAudited(&sup, published);
+
+    // metric publishes its link counters at its housekeeping (every async
+    // event once before it parks), so poll until the ingest link's count
+    // reaches what was published, then read every overrun counter.
+    var consumed: ?u64 = null;
+    var body_buf: ?[]u8 = null;
+    defer if (body_buf) |b| std.testing.allocator.free(b);
+    const deadline = util.process.monotonicNanos() + 5 * std.time.ns_per_s;
+    while (true) {
+        const resp = try httpGetWithRetry(METRICS_HOST, port, "/metrics", HTTP_READY_MAX_ATTEMPTS, HTTP_REQUEST_TIMEOUT_MS);
+        if (body_buf) |b| std.testing.allocator.free(b);
+        body_buf = resp.body;
+        consumed = metricLinkValue(resp.body, "link_frag_consumed_total", ingest_link);
+        if (consumed != null and consumed.? >= published) break;
+        if (util.process.monotonicNanos() >= deadline) break;
+        util.process.sleepNanos(20 * std.time.ns_per_ms);
+    }
+    const body = body_buf.?;
+    std.debug.print("metric_tile_integration: metric observed {?d} of {d} fragments on ch{d}\n", .{ consumed, published, ingest_link });
+    try std.testing.expectEqual(@as(?u64, published), consumed);
+    try std.testing.expectEqual(@as(u64, 0), metricLinkSum(body, "link_link_polling_overrun_total"));
+    try std.testing.expectEqual(@as(u64, 0), metricLinkSum(body, "link_frag_polling_overrun_total"));
+    try std.testing.expectEqual(@as(u64, 0), metricLinkSum(body, "link_link_reading_overrun_total"));
+    try std.testing.expectEqual(@as(u64, 0), metricLinkSum(body, "link_frag_reading_overrun_total"));
+    try expectNoCrashes(&sup, run_dir);
+}

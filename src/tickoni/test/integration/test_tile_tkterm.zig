@@ -103,7 +103,7 @@ test "tkterm drops a short fragment and continues to forward the next event" {
     defer run.deinit();
     defer run.stop();
     const wksp = run.sup.mainWorkspace() orelse return error.NoWorkspace;
-    const handles = run.sup.linkHandles(try ingest.ingestInputChannel(run.sup.topo)) orelse return error.NoLink;
+    const handles = try run.sup.linkHandles(try ingest.ingestInputChannel(run.sup.topo));
     var producer = try rt.link.Producer.join(wksp, handles);
     var waits: std.atomic.Value(u64) = .init(0);
     var stop: std.atomic.Value(bool) = .init(false);
