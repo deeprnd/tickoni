@@ -90,6 +90,53 @@ The repository currently has:
   `contrib/tool/readme/compare_build_artifact_conformance.py` (ignores platform-specific fields)
 - Aggregate gates that compose build, quality, security, and test checks
 
+## Idle Park/Wake Tests
+
+The park/wake plan
+([`plans/stem-idle-park-wake.md`](plans/stem-idle-park-wake.md), Task 2) adds
+these tests to the existing lanes; the lanes and recipes do not change.
+
+- `test-unit-tk` (all six targets):
+  - `test-wake` (`src/tickoni/test/unit/test_wake.c`), two threads on one
+    shared mapping with the shared flags: a wake-up reaches a parked waiter; a
+    `seq` that has already changed returns at once (and counts as a ring); the
+    timeout returns; on Windows a signal sent before the wait is not lost.
+  - `test-stem-park` (`src/tickoni/test/unit/test_stem_park.c`): `fd_stem.c`
+    compiles with the park path on and none of the optional stem callbacks
+    defined.
+  - `topo_build`: every tile has exactly one wake object under its props key;
+    every producer of a tile's input links uses that tile's wake object
+    writable.
+- `test-integration-tk-infra-process` (`test_stem_heartbeat.zig`, with
+  `stem_liveness.zig`):
+  - an idle topology parks (the park and timeout counters advance); every
+    heartbeat stays fresh and no tile is stale; a tile stopped with SIGSTOP is
+    still classified stale.
+  - Cross-process wake-up: an external `link.Producer` publishes into a parked
+    tile; the tile's `rung_cnt` advances and the fragment is consumed.
+  - HALT of a fully parked topology completes within 1 s with a 3 s park
+    timeout, so a HALT the supervisor does not ring would outlast the stop
+    grace.
+  - Lost wake-up stress test: a 1 s park timeout (the test-build hook
+    `ProcessConfig.park_timeout_ns`, carried to each tile in its `LaunchSpec`
+    like the liveness faults) and a stale threshold above it; 1,000 single
+    fragments at random 0–30 ms gaps, each audited within 100 ms of its
+    publish, so a lost wake-up (about 1 s) is unmistakable.
+- `test-integration-tk-infra-tile` (`test_tile_metric.zig`):
+  - an idle metric tile parks: its counters advance and its heartbeat stays
+    fresh;
+  - an HTTP request to the parked tile is answered within one park timeout
+    plus a 90 ms margin;
+  - under sparse traffic, its observer count on the ingest link matches the
+    fragments published, with no overrun on any of its links.
+- `test-perf-tk` (`src/tickoni/test/perf/test_idle_park_baseline.zig`), on the
+  event spine process topology (no payment topology exists):
+  - idle cost: 10 s idle, with per-tile CPU time (from `tk_os_stats`) and
+    wake-ups per second (from the wake counters);
+  - first-event latency through the event spine, both after 1 s idle and with
+    events at fixed 10 ms gaps;
+  - saturated throughput, for decision D3's regression budget.
+
 ## Test Commands
 
 CI uses the platform-qualified forms of these recipes. The bare forms below

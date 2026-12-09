@@ -253,6 +253,23 @@ and moves the CNC `BOOT -> RUN` on its first loop iteration, from
 tile `.stale` when its heartbeat stops. See [`knowledge/tile-orchestration.md`](../knowledge/tile-orchestration.md),
 "Health And Lifecycle", for the clock, units and the staleness budget.
 
+Under the approved park/wake design
+([`plans/stem-idle-park-wake.md`](plans/stem-idle-park-wake.md), 2026-12-07),
+every link's consumer is woken by its producer: a producer that publishes into
+a link bumps the wake word of every parked consumer of that link — the
+destination tile, and `metric` when the topology has one, because it observes
+every channel — so an idle topology delivers the first event after a quiet
+spell in microseconds instead of waiting for a timer. Each tile's wake object
+carries park, rung and timeout counters, and those counters are part of each
+tile's health evidence next to the CNC heartbeat: an idle tile that stops
+parking, or that parks without ever waking, is visible from its counters the
+way a stopped heartbeat is. The supervisor's `signalHalt` wakes every tile
+after setting HALT, so a fully parked topology shuts down at once. The design,
+the per-OS wake mechanics and the owner decisions D1–D5 are in the plan; the
+idle behaviour itself is documented in
+[`knowledge/tile-orchestration.md`](../knowledge/tile-orchestration.md),
+"Deviation: Park/Wake Instead of Pure Spin".
+
 The Tickoni-authored stem tiles follow the same test/FFI pattern (see
 [`contribution/tickoni.md`](contribution/tickoni.md), "Stem Tile Test And FFI
 Pattern"): the identical `tk_get_<tile>_run_*` accessor set in the tile's
