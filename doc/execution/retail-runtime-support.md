@@ -27,6 +27,13 @@ Native ARM64 Zig on Windows requires Windows 11. WSL2, VMs and containers are
 not a separate support class: Tickoni runs as the platform its process sees.
 Native portable Tickoni needs no WSL2, Docker Desktop or VM.
 
+On macOS older than 14.4 the idle stem tile park is unavailable (the kernel
+wait `os_sync_wait_on_address` is public since 14.4), so the runtime weak-links
+the API and falls back to the bounded backoff sleep. This changes no product
+behavior and no platform minimum; see
+[`platform-tiers.md`](../knowledge/platform-tiers.md) and
+[`plans/stem-idle-park-wake.md`](plans/stem-idle-park-wake.md).
+
 Linux-only features (seccomp/Landlock sandboxing, namespaces, AF_PACKET/XDP
 networking, huge pages, CPU pinning) are not part of retail Tickoni on any
 platform. They are postponed to a future server-only version.

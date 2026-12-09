@@ -277,11 +277,14 @@ The stem loop (`fd_stem.c` `stem_run1`) interleaves the following every iteratio
 5. **Fragment processing** — `BEFORE_FRAG` → `DURING_FRAG` → `AFTER_FRAG`
    callbacks. These are the only place tile-specific logic executes.
 6. **Output publication** — publish to downstream via `fd_stem_publish`.
-7. **Idle sleep (Tickoni deviation)** — after `STEM_IDLE_SPIN_MAX`
-   consecutive idle iterations, an idle iteration ends with a bounded
-   `fd_log_sleep` instead of spinning on, starting at `STEM_IDLE_SLEEP_NS`
-   and doubling per idle sleep up to `STEM_IDLE_SLEEP_MAX_NS`. See
-   "Deviation: Bounded Sleep Instead of Pure Spin" below.
+7. **Idle park (Tickoni deviation)** — after `STEM_IDLE_SPIN_MAX`
+   consecutive idle iterations, the tile flushes its async events once and
+   then **parks**: it blocks in the kernel on its wake word with a 10 ms
+   timeout instead of spinning on. A producer that publishes to a parked
+   tile wakes it. See "Deviation: Park/Wake Instead of Pure Spin" below.
+   With the park macros disabled, the tile falls back to the bounded
+   `fd_log_sleep` backoff (`STEM_IDLE_SLEEP_NS` doubling up to
+   `STEM_IDLE_SLEEP_MAX_NS`).
 
 Every iteration boundary is an interleaving point for shutdown, health, and
 backpressure. A tile cannot get stuck because there is no blocking point
@@ -323,7 +326,14 @@ adhere to the same discipline:
 - **CaseOps (`tkcase`, `tkdisp`):** All processing is in-memory against
   Tickoni-owned shared memory. No file or network I/O in the hot path.
 
-### Deviation: Bounded Sleep Instead of Pure Spin
+### Deviation: Park/Wake Instead of Pure Spin
+
+> This section supersedes the former "Bounded Sleep Instead of Pure Spin"
+> description. The bounded backoff sleep remains, as the fallback path
+> described below. Design, owner decisions D1–D5, and the measured numbers
+> (recorded by Task 7 of the plan):
+> [`plans/stem-idle-park-wake.md`](../execution/plans/stem-idle-park-wake.md),
+> approved 2026-12-07.
 
 Firedancer tiles are pinned to dedicated, isolated cores. `FD_MCACHE_WAIT`
 spins for the entire `poll_max` budget on that core and then returns. The
@@ -335,80 +345,154 @@ guarantee tile-to-core exclusivity: multiple tile processes may share a core.
 If each tile process spins for the full poll budget when genuinely idle, `N`
 idle links can still burn `N` cores even though no work is being done.
 
-The link primitives (`consumer.zig`, `producer.zig`) use a **hybrid pattern**:
+**Park/wake (the idle behavior).** A stem tile that has used up its spin
+budget (`STEM_IDLE_SPIN_MAX`, 4096) and found no work first flushes its
+async events once (credit returns, credit receives, producer progress,
+housekeeping), then **parks**: it blocks in the kernel on a wake word in the
+shared app workspace, with a 10 ms timeout (decision D4, the same as
+`STEM_LAZY`). A producer that publishes to a parked tile wakes it: one full
+fence per loop iteration that published (decision D3), then a bump of the
+consumer's wake word for every parked consumer of the outputs that advanced.
+The wake-up carries no data; it only means "go and look". Fragments still
+travel only through the tango mcache and dcache, and after every wake-up the
+tile polls its inputs exactly as it does when busy. Correctness never
+depends on the wake-up: a missed signal, a spurious wake-up, an interrupted
+wait or a producer that dies mid-signal costs at most one park timeout, and
+never a fragment. A tile with work never parks: backpressure, `poll_in = 0`
+and `charge_busy` are not idle, as before. Any progress returns the tile to
+spinning.
 
-```
-1. Spin `spin_poll_max` (4096) iterations via spinPause()
-2. Check stop/halt and update heartbeat via cnc
-3. sleepNanos(idle_sleep_ns) — 100μs on Linux
-4. Loop back to step 1
-```
+Before it waits, a parking tile marks itself parked, fences, and re-checks
+every input and its shutdown condition; it waits only if none has work. A
+fragment published before the fence is found by the re-check; a producer
+that publishes after it sees the tile parked and wakes it. A fragment held
+upstream (`BEFORE_FRAG` returns a negative filter, as tkaudt and tkagnt do
+while an earlier case or run is pending) is still in the input, so the
+re-check would always find it; that path keeps the bounded backoff below
+instead of parking, as it did before park/wake.
 
-This trades ~100μs of added idle latency for a single core shared across
-many tiles. The sleep is **bounded and interruptible** — the stop and halt
-checks run on every iteration (after each sleep returns), so a shutdown
-signal cannot be missed. The 100μs sleep is the housekeeping and stop-check
-point, replacing Firedancer's per-tile-housekeeping on a dedicated core.
+The link primitives (`consumer.zig`, `producer.zig`) keep their **hybrid
+pattern** for credit waits — spin, heartbeat check, bounded sleep — because
+`wait.zig` waits for credits inside one process's view of a link, not for a
+tile's whole input set. What the plan adds there is only the wake: an
+external `link.Producer` (the ingest harness, the tkterm tests) wakes every
+consumer of the link it publishes into, the destination tile and `metric`
+when the topology has one, the same way a stem tile does.
 
-Firedancer's `FD_MCACHE_WAIT` achieves its "no sleep" guarantee by running
-on a pinned core where spinning is a resource cost the system has already
-paid. Tickoni's shared-core model cannot make that trade — it must sleep
-during idle to keep the total tile-to-core ratio manageable. This is a
-conscious architectural relaxation, not an oversight: it is documented in
-`wait.zig` and enforced in the link primitives.
+Every stem tile parks, `metric` included (owner decision, 2026-12-06).
+`metric` is a polled, unreliable consumer of every channel through the
+observer-input workspace (`wireLinkObserver` in `topo_build.zig`), so
+producers wake it like any other consumer; without that, a burst arriving
+while it is parked could overrun its observer inputs before the timeout. It
+also serves HTTP: it keeps polling `fd_http_server` with timeout 0 on every
+wake-up rather than waiting on the socket, so a Prometheus request to an
+idle metric tile waits up to one park timeout (about 10 ms, about 16 ms on
+Windows where the wait rounds to the timer tick). A request that arrives
+while metric is busy is served at once. Prometheus scrapes every few
+seconds, so the bound does not matter in practice.
 
-**The same deviation in `fd_stem`.** Every stem tile (all `tk_*_stem.c`
-tiles and `metric`) runs `src/disco/stem/fd_stem.c`, and upstream `fd_stem`
-never sleeps: an idle stem loop spins on `FD_SPIN_PAUSE` and burns a full
-core. The event spine (`eventSpineProcess()`) is nine stem-loop processes, so on a 4-core retail
-host the idle tiles alone oversubscribe the CPU, a runnable tile can wait
-more than 100 ms for a time slice, and the supervisor correctly classifies
-it stale (the integration lane saw this on a 4-vCPU Windows ARM host). Tickoni's
-copy of `fd_stem.c` therefore applies the hybrid pattern in the loop
-itself, so every stem tile gets it without per-tile code:
+A callback must not do its own blocking idle wait. The stem's park is that
+wait. Upstream's metric tile polled its HTTP server with a 1 ms timeout to
+save CPU, and on Windows `WSAPoll` wakes on the timer tick, so each
+iteration blocked about 10 ms (measured; up to 34 ms) and metric's heartbeat
+aged past 100 ms. `fd_metric_tile.c` polls with timeout 0 and sets
+`charge_busy` when it serves, like every other callback — that discipline is
+unchanged by park/wake; the poll now simply runs on every wake-up.
 
-- An iteration is **idle** when it polled an input and found nothing new
-  (caught up), or the tile has no inputs, and no `BEFORE_CREDIT` /
-  `AFTER_CREDIT` callback set `charge_busy`. Any fragment, overrun or busy
-  callback resets the idle count. Backpressure and `poll_in = 0` are not
-  idle: there is work waiting, so they never sleep.
-- After `STEM_IDLE_SPIN_MAX` (4096) consecutive idle iterations, each
-  further idle iteration ends with an `fd_log_sleep`. The first sleep is
-  `STEM_IDLE_SLEEP_NS` (100 μs, the same value as `wait.idle_sleep_ns`), and
-  each further consecutive idle sleep doubles it, up to
-  `STEM_IDLE_SLEEP_MAX_NS` (800 μs, reached after 700 μs of sleeping). Any
-  progress resets both the spin count and the sleep. A burst of work is still
-  picked up by spinning, with no sleep latency, until the loop has been idle
-  for the spin budget again; a frag that arrives at a tile idle for longer
-  waits at most one 800 μs sleep at that hop.
-- **Why the sleep backs off.** An idle tile's CPU is its wake rate times the
-  cost of one wake, and the cost of a wake depends on the host, not on
-  Tickoni. A fixed 100 μs sleep wakes about 7,700 times a second (about 130 μs
-  measured per sleep on Apple silicon macOS), and the measured idle cost per
-  tile was then about 1 % of a core on the Apple silicon macOS runners, 3 to
-  5 % on the Linux runners and 16 % on the Intel macOS runners (25 % for
-  `metric`, which also polls its HTTP server once per wake): at that wake
-  rate, a timer wake of the Intel macOS virtual machine costs an estimated
-  20 μs, against about 2 μs measured on Apple silicon. Ten idle tiles on a 4-vCPU
-  Intel macOS runner then burnt 1.6 cores doing nothing. Backing off to
-  800 μs cuts the wake rate of a tile that stays idle by about eight times on
-  every host, so the idle cost no longer depends on how expensive the host's
-  timer wakes are. The cap stays below 1 ms so that every platform's
-  `fd_log_sleep` serves it at sub-millisecond resolution (see below).
-- The shutdown check and the housekeeping/credit events still run at the top
-  of every iteration, so HALT is observed within one sleep and the heartbeat
-  keeps advancing (see the staleness budget below).
-- A stem that must never sleep defines `STEM_IDLE_SLEEP_NS` as `0` before
-  including `fd_stem.c`. No Tickoni tile does.
-- A callback must not do its own blocking idle wait. The stem's idle sleep
-  is that wait. Upstream's metric tile polled its HTTP server with a 1 ms
-  timeout to save CPU, and on Windows `WSAPoll` wakes on the timer tick, so
-  each iteration blocked about 10 ms (measured; up to 34 ms) and metric's
-  heartbeat aged past 100 ms. `fd_metric_tile.c` now polls with timeout 0 and
-  sets `charge_busy` when it serves, like every other callback.
+**Per-OS mechanics** (one small C helper, one file per OS, mirroring
+`tk_os_stats_*.c`; `tk_wake_join` / `tk_wake_park` / `tk_wake_ring`):
+
+- **Linux:** a shared (non-private) `futex` wait and wake on the wake word.
+  The kernel identifies the wait by the shared page, so tiles that map the
+  workspace at different addresses wait on the same word. When per-tile
+  seccomp arrives, `futex` must be on every tile's allow list.
+- **macOS:** `os_sync_wait_on_address` with the `SHARED` flag (public since
+  macOS 14.4; the header ships with Zig, so cross-compiling works). On
+  macOS older than 14.4 the helper weak-links the API and falls back to the
+  bounded backoff sleep (decision D2 (b)): no platform minimum changes, and
+  the fallback is today's code. CI (macOS 15 and 26) runs the park path.
+- **Windows:** a named auto-reset event per tile, named
+  `<workspace name>.wake.<gaddr>` from the shared workspace's own name and
+  the wake object's address in it, in the same session namespace the
+  workspace's named file mapping uses. One function forms the name
+  (`tk_wake_join_gaddr` in `topob.c`), for the tiles, the supervisor and
+  external producers alike. `WaitOnAddress` is process-private, so it cannot work
+  here. An auto-reset event remembers a signal that lands just before the
+  wait, so no wake-up is lost; `seq` is still bumped, so the protocol and
+  the tests are the same on every OS. The wait timeout rounds up to the
+  timer tick (up to about 16 ms); a wake-up from `SetEvent` is not tied to
+  the tick.
+
+**The fallback: bounded backoff sleep.** With the park macros undefined or
+0, or the metric park hooks left NULL, the loop behaves exactly as the old
+backoff did: each idle iteration after the spin budget ends with an
+`fd_log_sleep`, starting at `STEM_IDLE_SLEEP_NS` (100 μs) and doubling up
+to `STEM_IDLE_SLEEP_MAX_NS` (800 μs). This path is kept as a compile-time
+switch (decision D5) for native Firedancer builds of the metric tile, for
+macOS older than 14.4 under D2 (b), and as the one-line rollback switch.
+The backoff's own history explains why its cap stays below 1 ms: an idle
+tile's CPU is its wake rate times the cost of one wake, and the cost of a
+wake depends on the host. A fixed 100 μs sleep wakes about 7,700 times a
+second (about 130 μs measured per sleep on Apple silicon macOS), and the
+measured idle cost per tile was then about 1 % of a core on the Apple
+silicon macOS runners, 3 to 5 % on the Linux runners and 16 % on the Intel
+macOS runners (25 % for `metric`, which also polls its HTTP server once per
+wake): at that wake rate, a timer wake of the Intel macOS virtual machine
+costs an estimated 20 μs, against about 2 μs measured on Apple silicon. Ten
+idle tiles on a 4-vCPU Intel macOS runner then burnt 1.6 cores doing
+nothing. Backing off to 800 μs cuts the wake rate of a tile that stays idle
+by about eight times on every host. The cap stays below 1 ms so that every
+platform's `fd_log_sleep` serves it at sub-millisecond resolution (see
+below). Park/wake removes this trade for the primary path: an idle tile
+wakes about 100 times a second on the timeout alone, and the first event
+after a quiet spell crosses each tile in tens of microseconds instead of up
+to 0.8 ms.
+
+**Measured (2026-12-09, linux-x86, 6 cores; plan Task 7).** Same-day
+comparison against the backoff (the D5 rollback switch), 10-tile event spine:
+
+| | Backoff | Park/wake |
+|---|---|---|
+| Idle CPU, aggregate | 29–32 % of one core | 6.6–7.0 % |
+| Idle CPU per pipeline tile | about 3 % | about 0.5 % |
+| Idle wake-ups per tile | — | 99/s (the 10 ms timeout) |
+| First event after 1 s idle, publish to audited | 3.3–4.9 ms | 0.8–0.9 ms (one run 2.5 ms) |
+| Events at 10 ms gaps, median | 4.3–4.8 ms | 0.7–1.0 ms |
+| Back-to-back drain | 1,231–1,335 events/s | 1,104–1,162 events/s |
+| HALT of a parked topology | — | 30–73 ms |
+| HTTP request to a parked metric tile | — | at most 26.9 ms |
+
+The drain regression exceeds decision D3's 2 % budget and is open with the
+owner; removing the producer fence does not recover it (plan, Task 7).
+
+**Shutdown and HALT.** The shutdown check and the housekeeping/credit events
+still run at the top of every iteration. A parked tile observes HALT at once:
+the supervisor's `signalHalt` sets HALT and then wakes every tile, so an
+idle topology shuts down without waiting for timeouts. The housekeeping
+event (heartbeat and metrics) runs on every wake-up, including the timeout
+wake-ups, so the heartbeat keeps advancing while parked (see the staleness
+budget below).
+
+**Time-driven work.** A parked tile still re-checks its timers at least once
+per park timeout, so a timer fires at most one park timeout late. Audited
+2026-12-09 (plan Task 5); no tile needs finer timing than 10 ms while idle:
+
+| Tile | Time-driven work | Period or deadline | Late by at most one park timeout |
+|---|---|---|---|
+| tkagnt | model-wait deadline per run (`AFTER_CREDIT`) | `timeout_ms` of the request, 10 s by default | fine |
+| tkagnt | drain deadline, then the grace | 10 s, then 5 s | fine |
+| tkagnt, tkmodl | partial multipart receive timeout (`tk_mp_rx_poll`) | 2 s (`TK_MP_PARTIAL_TIMEOUT_MS`) | fine |
+| tkdiag | OS-stats and aggregate report (`BEFORE_CREDIT`) | every 100 ms | fine: up to 10 % jitter |
+| metric | HTTP poll (`BEFORE_CREDIT`) | on every wake-up | a request waits up to one park timeout |
+| tkdisp | queued requests (`AFTER_CREDIT`) | driven by inputs, not time | fine: results wake it |
+| every other stem tile | none | — | — |
+
+A tile that comes to need finer timing than the park timeout while idle
+stays out of park by setting `charge_busy` while its timer is close, which
+is the existing mechanism.
 
 `fd_log_sleep` must honour sub-millisecond requests on every platform for
-this to work. On Windows, `Sleep()` takes whole milliseconds and its
+the fallback to work. On Windows, `Sleep()` takes whole milliseconds and its
 granularity is the system timer tick (about 9 to 15.6 ms), so
 `fd_log_windows.c` serves sleeps below one millisecond from a
 high-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`,
@@ -421,9 +505,12 @@ where that timer is unavailable.
   tile process's only execution context and prevent shutdown/heartbeat from
   interleaving. The explicitly bounded idle sleep described above is allowed
   because every iteration rechecks CNC HALT and health.
-- `pthread_cond_wait()` or an unbounded `futex()` wait — blocks that execution
-  context. The stem loop cannot observe shutdown or health changes while it is
-  waiting.
+- `pthread_cond_wait()` or an **unbounded** `futex()` / address wait — blocks
+  that execution context with no bound on how long the tile is unreachable,
+  so shutdown and health changes cannot be observed. A **bounded** park is
+  allowed: the stem's park/wake wait carries a 10 ms timeout, observes HALT
+  on every wake-up, and writes the heartbeat on every wake-up, so it is the
+  idle discipline itself, not an exception to it.
 - `read()` on a blocking socket or pipe — blocks on EOF or no-data. Use
   `FD_MCACHE_WAIT` on a shared-memory ring buffer instead.
 - Synchronous file I/O in the hot path — disk latency varies wildly and can
@@ -809,9 +896,15 @@ stays below `4 * STEM_LAZY` plus the longest callback (below `2 * STEM_LAZY`
 for a tile with no links, such as `tkdiag` in a topology without diagnostic
 links) and averages about `STEM_LAZY`.
 Every Tickoni stem tile sets
-`STEM_LAZY` to 10 ms, so the worst gap is about 40 ms. The idle sleep (see
-"The same deviation in `fd_stem`") runs at most one async event per sleep, so
-for an idle tile the cycle is also bounded by `event_cnt` sleeps. With the
+`STEM_LAZY` to 10 ms, so the worst busy gap is about 40 ms. An idle tile now
+**parks** (see "Deviation: Park/Wake Instead of Pure Spin") and writes its
+heartbeat on every wake-up, timeout wake-up included: the heartbeat age of an
+idle tile is at most one park timeout (10 ms, decision D4) plus timer slack —
+about 10 ms on Linux and macOS, and up to about 16 ms on Windows, where the
+wait rounds to the timer tick. It no longer depends on `event_cnt`. With the
+backoff fallback active instead (park macros off, or macOS older than 14.4),
+the old bound applies: the idle sleep runs at most one async event per sleep,
+so for an idle tile the cycle is bounded by `event_cnt` sleeps. With the
 idle sleep capped at 800 μs (about 1 ms with the host's timer slack, as the
 Windows high-resolution timer already measured) and `event_cnt` of 20 or
 fewer, two cycles stay below about 40 ms as well. A
@@ -819,9 +912,12 @@ millisecond-granularity `Sleep(1)` of 9 to 15.6 ms would not stay below that:
 two cycles of a 7-event tkdiag would be 126 ms or more, which is why
 `fd_log_sleep` must not round sub-millisecond sleeps up to a timer tick. The supervisor's default
 stale threshold is 100 ms (five times the 20 ms heartbeat interval), which
-leaves a factor of 2.5 at the worst case. Measured on an idle payment
-pipeline, about 175 supervisor samples per tile gave a mean heartbeat age of 8 ms
-and a maximum of 25 ms for tknorm, tkdedu, tkpoly and tkaudt. A configured
+leaves a factor of 2.5 at the worst busy case and more margin than that for
+an idle tile under park/wake. Measured on an idle payment pipeline under the
+backoff idle, about 175 supervisor samples per tile gave a mean heartbeat age of 8 ms
+and a maximum of 25 ms for tknorm, tkdedu, tkpoly and tkaudt; Task 7 of
+[`plans/stem-idle-park-wake.md`](../execution/plans/stem-idle-park-wake.md)
+will record the park/wake measurements here. A configured
 `heartbeat_stale_after_ns` of 40 ms or less can classify a healthy stem tile
 stale; that is a misconfiguration, not a tile fault, and changing a tile's
 `STEM_LAZY` changes the bound. A callback that blocks for longer than the

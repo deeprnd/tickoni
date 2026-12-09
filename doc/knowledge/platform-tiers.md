@@ -60,6 +60,19 @@ Rules that follow from this contract:
   layer (`src/tickoni/c_abi/shim/`, `src/tickoni/util/`) behind a single
   interface. Tile, policy, audit, replay, API and test code must not branch on
   the host OS.
+- **The idle park/wake has one documented host fallback.** An idle stem tile
+  parks on a kernel wait on a word in the shared workspace and is woken by its
+  producers (see
+  [`plans/stem-idle-park-wake.md`](../execution/plans/stem-idle-park-wake.md),
+  "How Each OS Parks and Wakes"). The wait lives behind one shim interface with
+  one implementation per OS, like every other portable capability. On macOS
+  older than 14.4 the kernel wait (`os_sync_wait_on_address`, public since
+  14.4) is unavailable, so the helper weak-links the API and falls back to the
+  bounded backoff sleep — the pre-park idle behavior (decision D2, 2026-12-07).
+  No platform minimum changes, and the fallback changes no product behavior:
+  correctness, heartbeat freshness, HALT handling and the audit/replay results
+  are identical on both paths; only the idle CPU cost and the first-event
+  latency after a quiet spell differ. CI (macOS 15 and 26) runs the park path.
 - **No OS-specific tests.** Integration and unit tests run on every platform and
   must not carry OS guards or platform skips. A test that fails on one platform
   is a bug to root-cause and fix. The one OS-flavored area is freezing and
