@@ -1,17 +1,52 @@
 # Plan: Park/Wake for Idle Stem Tiles
 
-> **Status:** Proposed, 2026-12-06. Not approved. This plan changes how a tile
-> behaves when idle and adds a wake path to every link. Both are on the
-> AGENTS.md "Ask Before You Change" list (tile lifecycle, link semantics), so
-> implementation starts only after the owner decisions in Task 0 are recorded
-> here.
+> **Status:** Approved, 2026-12-07. Decisions D1–D5 recorded below by the
+> owner. Implementation starts only after the Task 0 verification (decisions
+> recorded here) — done.
 >
-> **Decisions:** pending (see Task 0). Already decided by the owner on
+> Task 5 and Task 6 verification — done on linux-x86, 2026-12-09: every stem
+> tile parks (about 100 parks and 100 timeouts per second per idle tile);
+> `test-integration-tk-infra-process` (heartbeat binary 9 passed, 0 skipped:
+> idle park, cross-process wake, lost wake-up stress, HALT),
+> `test-integration-tk-infra-tile` (the three metric park tests included),
+> `test-integration-tk-domain`, `test-unit-tk` and `test-unit-fd` pass; the
+> stress and HALT tests were shown RED with the Zig ring disabled. Native
+> `fd_metric_tile.o` carries no Tickoni symbol. Six-target verification still
+> pending (CI). See "Implementation notes" below for what the implementation
+> settled that the design left open.
+>
+> Task 4 verification — done on linux-x86, 2026-12-08: the two new `topo_build`
+> wake-object tests pass in the `test-unit-tk` chain (topo_build: all 89 tests
+> pass); the existing topology and workspace tests are unchanged and pass; the
+> `tk_wake` unit test passes. Six-target verification still pending.
+>
+> Task 2 verification — done on linux-x86, 2026-12-08: the perf baseline is
+> recorded in the Task 2 section; the two new park integration tests fail on
+> today's code (RED demonstrated with the gates flipped off, one run each) and
+> are gated with `shouldSkip` until Tasks 5/6; the
+> `test-integration-tk-infra-process` lane passes with them skipped (heartbeat
+> binary: 5 passed, 2 skipped, 0 failed). The unit tests (item 2) were
+> delivered under Tasks 3/4. Six-target verification still pending.
+>
+> **Decisions (owner, 2026-12-07):**
+> - D1: Approved. Park/wake changes how tiles idle and adds a wake path to
+>   every link.
+> - D2: (b) Weak-link `os_sync_wait_on_address` and fall back to today's
+>   bounded backoff on macOS older than 14.4. No platform minimum changes;
+>   CI (macOS 15 and 26) runs the park path.
+> - D3: (a) One full producer fence per loop iteration that published, so no
+>   wake-up is ever lost, with at most 2 % regression on the saturated
+>   payment pipeline. Fall back to (b) only if Task 7 exceeds that budget.
+> - D4: Park timeout 10 ms, the same as `STEM_LAZY`.
+> - D5: Keep the compile-time switch back to the backoff (native Firedancer
+>   builds of metric, macOS older than 14.4 under D2 (b), rollback switch).
+>
+> Already decided by the owner on
 > 2026-12-06: the metric tile is in scope, and `fd_metric_tile.c` may be
 > changed to call Tickoni code even though it comes from upstream Firedancer.
 >
 > **Related:** [tile-orchestration.md](../../knowledge/tile-orchestration.md)
-> ("Non-Blocking I/O Discipline", "Deviation: Bounded Sleep Instead of Pure
+> ("Non-Blocking I/O Discipline", "Deviation: Park/Wake Instead of Pure
 > Spin", "Staleness budget"), [tile-delivery-status.md](../tile-delivery-status.md),
 > [testing-tickoni.md](../testing-tickoni.md),
 > [platform-tiers.md](../../knowledge/platform-tiers.md).
@@ -472,6 +507,72 @@ Verify:
 - the new tests that assert park behaviour fail on today's code;
 - the perf tests report the baseline.
 
+**Baseline — recorded 2026-12-08, linux-x86** (`test-perf-tk`,
+`src/tickoni/test/perf/test_idle_park_baseline.zig`). The perf lane is
+Linux-only by design, so these are the linux-x86 numbers; the other five
+targets are captured by CI. The plan names a "payment pipeline"; no payment
+topology exists, so the full event-spine process topology
+(`topologies.eventSpineProcess`, 10 tiles) stands in — it is the only complete
+pipeline and is what the existing placement perf test uses.
+
+Idle cost — event spine idle for 10 s, per-tile CPU from `tk_os_stats`, wake
+counters from each tile's wake object:
+
+| tile | CPU over 10 s | % of one core |
+|---|---|---|
+| tkings | 60 ms | 0.60 |
+| tknorm | 50 ms | 0.50 |
+| tkdedu | 50 ms | 0.50 |
+| tkpoly | 50 ms | 0.50 |
+| tkaudt | 50 ms | 0.50 |
+| tkrepl | 60 ms | 0.60 |
+| metric | 290 ms | 2.90 |
+| tkdiag | 110 ms | 1.10 |
+| tkgate | 60 ms | 0.60 |
+| tkport | 50 ms | 0.50 |
+| **TOTAL** | **830 ms** | **8.30** |
+
+Per-tile CPU is quantised to the OS process-stats tick (about 10 ms here), so
+the small tiles read 50–60 ms. Wake counters (`park_cnt`, `rung_cnt`,
+`timeout_cnt`) all read zero: no tile parks until Task 5 wires `fd_stem` to
+`tk_wake`, so wake-ups per second is 0 today and becomes meaningful after
+Task 5/6. This 8.30% aggregate is the number Task 7 reduces.
+
+First-event latency (publish-to-audited through the spine):
+- after a 1 s quiet spell: 6,686 µs
+- at fixed 10 ms gaps (20 events): median 4,233 µs, max 7,034 µs
+
+Saturated throughput (D3's budget baseline): 257 events back-to-back in
+370 ms = 693.5 events/s.
+
+**Integration tests — recorded 2026-12-08, linux-x86**
+(`test-integration-tk-infra-process`).
+
+`stem_liveness.zig` gained the wake-object readers (`wakeOf`,
+`expectIdleTopologyParks`, which also runs the existing SIGSTOP-stale check
+after the park window); `test_stem_heartbeat.zig` gained two tests: "an idle
+topology parks: wake counters advance while every heartbeat stays fresh" and
+"an external publish wakes a parked tile and the fragment is consumed". Both
+are gated with `shouldSkip = true` until Task 5 (tiles park) and Task 6
+(producers ring). The Verify bar below requires them to fail on today's code
+and the runner has no expected-failure mechanism, so the gate keeps the lane
+green while RED is demonstrated on demand by flipping the gate off.
+
+RED (gates flipped off, one run each):
+- the idle-park test fails with `IdleStemTileDidNotPark`; every one of the 10
+  stem tiles prints `parked +0, timed out +0 (did not park)` over the 2 s
+  window;
+- the cross-process test fails with `TileNeverParked`: no tile ever sets
+  `sleeping`, so the 5 s park wait expires even after a published fragment.
+
+GREEN (gates on): the lane passes end to end — the heartbeat binary reports
+`5 passed; 2 skipped; 0 failed` and the full lane exits 0.
+
+Deferred, per the plan's own task dependencies: the lost-wakeup stress test
+needs the 1 s park-timeout test build that arrives with Task 5; the metric
+tile's park/HTTP-margin test needs Task 7's margin; the HALT promptness bound
+is set from Task 7 measurements.
+
 ### Task 3: Per-OS wake helper and build wiring
 
 `tk_wake.h`, the three `tk_wake_*.c` files, and compiling them for each target.
@@ -481,6 +582,11 @@ Verify: the Task 2 unit tests pass on all six targets.
 
 `topob.c`, `topob.zig` and `topo_build.zig`. Verify: the new topology unit
 tests pass, and the existing topology and workspace tests are unchanged.
+
+Verification — done on linux-x86, 2026-12-08 (see status block). The two new
+`topo_build` wake-object tests pass; topo_build is all 89 tests; the existing
+topology and workspace tests are unchanged and pass; `tk_wake` passes. The
+remaining targets are covered by the Task 2/3 six-target run.
 
 ### Task 5: Park and wake in `fd_stem` and the metric tile
 
@@ -502,6 +608,41 @@ Verify:
 `handles.zig`, `factory.zig`, `producer.zig`, `wake.zig` and `supervisor.zig`.
 Verify: the cross-process wake-up, HALT and stress tests pass.
 
+**Implementation notes (2026-12-09).** Points the design left open, settled
+in Tasks 5 and 6:
+
+- *Re-check before the wait.* `fd_stem` re-checks every input and the
+  shutdown condition between PREPARE (mark parked, full fence) and WAIT, as
+  "The handshake" requires; the macro contract gained that ordering, and
+  `STEM_IDLE_PARK_JOIN` gained the stem `ctx` (the metric tile needs it to
+  find its hooks).
+- *Held fragments.* A fragment held upstream (`BEFORE_FRAG` < 0: tkaudt,
+  tkagnt) stays in its input, so the re-check would always find it and the
+  tile would spin. That path keeps the bounded backoff, as it behaved before
+  park/wake. Recorded in tile-orchestration.md.
+- *Kernel wait unavailable.* When `tk_wake_park` reports the wait cannot run
+  (macOS older than 14.4 under D2 (b)), the tile logs one warning and idles on
+  the bounded backoff for the rest of the run; it keeps ringing its consumers.
+- *Windows event name.* `<workspace name>.wake.<gaddr>`, formed in one place
+  (`tk_wake_join_gaddr`, `topob.c`) from the shared workspace's own name and
+  the wake object's address, so the stem tiles (by tile id), the supervisor and
+  external producers (by gaddr from `LinkHandles`) form the same name.
+- *Counting.* A wait that finds `seq` already changed counts as a ring on every
+  OS (only a ring bumps `seq`); Linux previously did not count it.
+- *External producers.* `LinkHandles` carries the wake objects of every
+  consumer tile of the link (`wake_gaddrs`, at most 2: the destination and
+  metric), resolved by the supervisor from the topology
+  (`tk_topo_link_consumer_wakes`); `link.Producer` fences once and rings them
+  after every publish. `factory.zig` needed no change: a link made outside a
+  topology has no consumers to wake. `Supervisor.linkHandles` now fails
+  (instead of returning null) and fails closed when a consumer has no wake
+  object.
+- *Stress-test build.* The 1 s park timeout is a test-build hook
+  (`ProcessConfig.park_timeout_ns` → `LaunchSpec.park_timeout_ns`, v6 →
+  `tk_stem_park_timeout_set` in `tango.c`), the same mechanism as the
+  liveness faults, rather than a second binary. The HALT test uses 3 s, so a
+  missing HALT ring outlasts the supervisor's stop grace.
+
 ### Task 7: Measure and record
 
 Run the perf tests on all six targets and compare them with the Task 2
@@ -510,6 +651,45 @@ backoff numbers are recorded there. Verify:
 - idle wake-ups per tile are about one per park timeout (≈100/s at 10 ms);
 - throughput stays within D3's budget;
 - first-event latency is below the baseline.
+
+**Measured — 2026-12-09, linux-x86 (6 cores), `test-perf-tk`.** The Task 2
+baseline above was taken on a different day and its idle CPU does not
+reproduce (the backoff measured 29–32 % aggregate today against 8.3 % then),
+so the comparison below is same-day: the backoff column is this build with
+the D5 rollback switch (`STK_IDLE_PARK_NS 0`: every stem tile on the backoff,
+`metric` still parking through its hooks), two runs each.
+
+| | Backoff (rollback) | Park/wake |
+|---|---|---|
+| Idle CPU, 10-tile spine, aggregate | 29.2 / 30.5 / 32.0 % of one core | 6.6 / 6.7 / 6.8 / 7.0 % |
+| Idle CPU per pipeline tile | 2.9–3.1 % | 0.4–0.6 % |
+| Idle CPU, tkdiag | 5.0 % | 2.4 % |
+| Idle wake-ups per tile | backoff sleeps (not counted) | 99/s (one per 10 ms timeout, 0 rung) |
+| First event after 1 s idle | 3,317 / 4,804 / 4,892 µs | 830 / 823 / 909 / 2,541 µs |
+| Events at 10 ms gaps, median | 4,298 / 4,815 / 4,841 µs | 734 / 782 / 977 / 978 µs |
+| Saturated drain, events/s | 1,231 / 1,273 / 1,335 | 1,104 / 1,159 / 1,162 |
+
+From the integration tests on the same host: HALT of a parked topology 30–73
+ms (bound 1 s); an HTTP request to a parked metric tile at worst 26.9 ms (bound
+10 ms + 90 ms); 1,000 sparse events with a 1 s park timeout, worst
+publish-to-audited 8.1–13.4 ms (no wake-up lost).
+
+Verify results:
+- idle wake-ups: **met** (99/s per tile);
+- first-event latency: **met** (about 5× lower);
+- throughput: **not met.** The drain is 6–13 % slower than the backoff,
+  against D3's 2 % budget. D3's fallback (b), no producer fence, does not
+  recover it: measured the same way it drains 1,135 / 1,127 events/s. The
+  fence is not the cost. Per-tile CPU over the drain points at the observers
+  rung on every fragment (the risk table's last row): tkdiag 29.1 % of a core
+  against 11.2 % on the backoff, metric 53.1 % against 42.3 %, tkaudt 14.5 %
+  against 4.7 %, on a 6-core host running ten tiles and the harness. The
+  measured "saturated" drain runs at about 1,200 events/s, so tiles idle
+  between events and every hop pays a wake-up. **Open for the owner:** accept,
+  or change how unreliable observers are woken (for example, not ringing
+  `metric` and tkdiag per fragment and letting them catch up on their
+  timeout, at the cost of overrun risk on their inputs). Six-target numbers
+  are pending CI.
 
 ---
 
